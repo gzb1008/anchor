@@ -79,6 +79,9 @@ public sealed class AnchorStore
             if (string.IsNullOrWhiteSpace(config.Ai.Model)) config.Ai.Model = AiJudgeConfig.DefaultModel;
             config.Ai.ApiKey ??= "";
             config.Ai.TimeoutSeconds = Math.Clamp(config.Ai.TimeoutSeconds, 1, 120);
+            config.Ai.MaxRounds = Math.Clamp(config.Ai.MaxRounds, 1, 10);
+            config.NightLock ??= new NightLockConfig();
+            RuleEvaluator.SanitizeNightLock(config.NightLock);
             return config;
         }
         catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)

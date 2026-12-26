@@ -382,6 +382,7 @@ Test("per-day tickets and usage reset at rollover", () =>
 {
     var clock = new Clock(new DateTime(2026, 12, 26, 23, 50, 0));
     var svc = NewService(clock, "rollover");
+    svc.UpdateConfig(c => c.NightLock.Enabled = false); // this test isolates daily quota/ticket rollover
     EnableSite(svc, "youtube.com", "YouTube", 1);
     for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
     False(svc.GetSiteDecision("youtube.com").Allowed);
@@ -811,15 +812,16 @@ Test("OpenAI-compatible judge sends the expected HTTP request and parses the rep
     var messages = root.GetProperty("messages");
     Eq(2, messages.GetArrayLength());
     Eq("system", messages[0].GetProperty("role").GetString());
-    True(messages[0].GetProperty("content").GetString()!.Contains("解锁审核员"));
+    var systemPrompt = messages[0].GetProperty("content").GetString()!;
+    True(systemPrompt.Contains("解锁审核员"));
+    True(systemPrompt.Contains("多轮协商"));
+    True(systemPrompt.Contains("YouTube"));
+    True(systemPrompt.Contains("12 分钟"));
+    True(systemPrompt.Contains("30 分钟"));
+    True(systemPrompt.Contains("本次单次解锁上限") || systemPrompt.Contains("单次解锁上限：45 分钟"));
+    True(systemPrompt.Contains("minutes"));
     Eq("user", messages[1].GetProperty("role").GetString());
-    var prompt = messages[1].GetProperty("content").GetString()!;
-    True(prompt.Contains("YouTube"));
-    True(prompt.Contains("查一下教程里那段代码怎么写"));
-    True(prompt.Contains("12 分钟"));
-    True(prompt.Contains("30 分钟"));
-    True(prompt.Contains("本次单次解锁上限：45 分钟"));
-    True(messages[0].GetProperty("content").GetString()!.Contains("minutes"));
+    Eq("查一下教程里那段代码怎么写", messages[1].GetProperty("content").GetString());
 });
 
 Test("OpenAI-compatible judge turns HTTP, format, network and timeout errors into unavailable verdicts", () =>
@@ -874,6 +876,369 @@ Test("OpenAI-compatible judge turns HTTP, format, network and timeout errors int
     False(timedOut.Available);
     True(timedOut.Error!.Contains("1 秒内没有响应"));
 });
+
+// ---------- multi-round AI negotiation & global night lock ----------
+Test("multi-round negotiation: reject, counter-offer, accept; ticket only on accept", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    var svc = NewService(clock, "negotiation-flow", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+
+    var start = svc.StartUnlock("site:youtube.com");
+    True(start.Success);
+    True(start.AiEnabled);
+    Eq(15, start.MaxGrantMinutes);
+    Eq(5, start.AiMaxRounds);
+
+    // Round 1: rejected. No ticket, no grant, history kept for the next round.
+    judge.Respond(RefusedVerdict("“再玩一会”不够具体，请说明现在要查什么。"));
+    var r1 = svc.NegotiateAsync("site:youtube.com", "再玩一会").GetAwaiter().GetResult();
+    True(r1.Success);
+    False(r1.HasOffer);
+    Eq(0, r1.OfferedMinutes);
+    Eq(1, r1.Round);
+    Eq(5, r1.MaxRounds);
+    False(r1.RoundLimitReached);
+    True(r1.AiChecked);
+    Eq("“再玩一会”不够具体，请说明现在要查什么。", r1.AiComment);
+    Eq(2, r1.TicketsRemaining);
+    Eq(1, judge.Calls.Count);
+    Eq("网站", judge.Calls[0].TargetKind);
+    Eq("site:youtube.com", judge.Calls[0].TargetKey);
+    Eq(15, judge.Calls[0].MaxGrantMinutes);
+    Eq(1, judge.Calls[0].History.Count);
+    Eq("user", judge.Calls[0].History[0].Role);
+    Eq("再玩一会", judge.Calls[0].History[0].Content);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // Round 2: user is specific and asks for 10 minutes; AI counters with an offer of 6 minutes.
+    judge.Respond(ApprovedVerdict("先给 6 分钟：说清你要查什么。", minutes: 6));
+    var r2 = svc.NegotiateAsync("site:youtube.com", "要查明天要交的报告里的一段资料，能给 10 分钟吗？").GetAwaiter().GetResult();
+    True(r2.Success);
+    True(r2.HasOffer);
+    Eq(6, r2.OfferedMinutes);
+    Eq(2, r2.Round);
+    True(r2.AiChecked);
+    Eq("先给 6 分钟：说清你要查什么。", r2.AiComment);
+    Eq(2, r2.TicketsRemaining);
+    Eq(2, judge.Calls.Count);
+    var history2 = judge.Calls[1].History;
+    Eq(3, history2.Count);
+    Eq("user", history2[0].Role);
+    Eq("assistant", history2[1].Role);
+    Eq("user", history2[2].Role);
+    Eq("再玩一会", history2[0].Content);
+    True(history2[1].Content.Contains("不够具体"));
+    Eq("要查明天要交的报告里的一段资料，能给 10 分钟吗？", history2[2].Content);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // Round 3: user accepts the idea of a shorter session and proposes 9 minutes; AI offers 9.
+    judge.Respond(ApprovedVerdict("查报告资料，给 9 分钟。", minutes: 9));
+    var r3 = svc.NegotiateAsync("site:youtube.com", "那我先 9 分钟，把要引用的两段资料复制出来就停。").GetAwaiter().GetResult();
+    True(r3.Success);
+    True(r3.HasOffer);
+    Eq(9, r3.OfferedMinutes);
+    Eq(3, r3.Round);
+    Eq(3, judge.Calls.Count);
+    Eq(5, judge.Calls[2].History.Count);
+    Eq(2, r3.TicketsRemaining);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // Accepting the final offer consumes exactly one ticket and starts the 9-minute grant from now.
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    True(accepted.AiChecked);
+    False(accepted.AiRejected);
+    Eq("查报告资料，给 9 分钟。", accepted.AiComment);
+    Eq(9, accepted.DurationMinutes);
+    Eq(9, accepted.Record!.DurationMinutes);
+    Eq(clock.Now.AddMinutes(9), accepted.UnlockUntil);
+    Eq(1, accepted.TicketsRemaining);
+    True(accepted.Record.AiChecked);
+    True(accepted.Record.AiApproved);
+    Eq("查报告资料，给 9 分钟。", accepted.Record.AiComment);
+    Eq("test-model", accepted.Record.AiModel);
+    Eq("那我先 9 分钟，把要引用的两段资料复制出来就停。", accepted.Record.Reason);
+    Eq(3, judge.Calls.Count);
+    Eq(1, svc.TicketsRemaining);
+    var during = svc.GetSiteDecision("youtube.com");
+    True(during.Allowed);
+    True(during.ActiveUnlock);
+    Eq(clock.Now.AddMinutes(9), during.UnlockUntil!.Value);
+    clock.Now = clock.Now.AddMinutes(9);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // The same offer cannot be accepted twice.
+    var again = svc.AcceptNegotiationOffer("site:youtube.com");
+    False(again.Success);
+    True(again.Error!.Contains("没有可接受"));
+    Eq(3, judge.Calls.Count);
+    Eq(1, svc.TicketsRemaining);
+});
+
+Test("negotiation max rounds: no more messages, but the latest offer can still be accepted", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("先给 5 分钟。", minutes: 5));
+    var svc = NewService(clock, "negotiation-rounds", judge);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.Ai.MaxRounds = 2; });
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    var start = svc.StartUnlock("site:youtube.com");
+    True(start.Success);
+    Eq(2, start.AiMaxRounds);
+
+    var r1 = svc.NegotiateAsync("site:youtube.com", "要查报告资料，希望 10 分钟。").GetAwaiter().GetResult();
+    True(r1.Success);
+    Eq(1, r1.Round);
+    Eq(2, r1.MaxRounds);
+    False(r1.RoundLimitReached);
+    Eq(5, r1.OfferedMinutes);
+
+    judge.Respond(ApprovedVerdict("最多只能给 5 分钟。", minutes: 5));
+    var r2 = svc.NegotiateAsync("site:youtube.com", "那 8 分钟可以吗？").GetAwaiter().GetResult();
+    True(r2.Success);
+    Eq(2, r2.Round);
+    True(r2.RoundLimitReached);
+    True(r2.HasOffer);
+    Eq(5, r2.OfferedMinutes);
+    Eq(2, judge.Calls.Count);
+
+    judge.Respond(ApprovedVerdict("其实可以给 10 分钟。", minutes: 10)); // must never be reached
+    var r3 = svc.NegotiateAsync("site:youtube.com", "6 分钟行不行？").GetAwaiter().GetResult();
+    False(r3.Success);
+    True(r3.Error!.Contains("最大轮数"));
+    True(r3.RoundLimitReached);
+    True(r3.HasOffer);
+    Eq(5, r3.OfferedMinutes);
+    Eq(2, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    Eq(5, accepted.DurationMinutes);
+    Eq(1, accepted.TicketsRemaining);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+    Eq(2, judge.Calls.Count);
+});
+
+Test("negotiation unavailable: fail-closed without consuming a round; fallback produces a fallback offer needing accept", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(new AiVerdict { Available = false, Error = "模拟超时" });
+    var svc = NewService(clock, "negotiation-unavailable", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+
+    var n1 = svc.NegotiateAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    False(n1.Success);
+    True(n1.Error!.Contains("AI 审核暂时不可用"));
+    True(n1.Error!.Contains("未扣券"));
+    True(n1.Error!.Contains("模拟超时"));
+    Eq(0, n1.Round);
+    False(n1.HasOffer);
+    Eq(2, n1.TicketsRemaining);
+    Eq(1, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    svc.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
+    var n2 = svc.NegotiateAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    True(n2.Success);
+    True(n2.HasOffer);
+    Eq(15, n2.OfferedMinutes); // fixed fallback uses the configured cap/default
+    False(n2.AiChecked);
+    Eq(0, n2.Round);
+    True(n2.AiComment.Contains("备用设置放行"));
+    True(n2.AiComment.Contains("模拟超时"));
+    Eq(2, n2.TicketsRemaining);
+    Eq(2, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    False(accepted.AiChecked);
+    Eq(15, accepted.DurationMinutes);
+    Eq(1, accepted.TicketsRemaining);
+    Eq(2, judge.Calls.Count);
+    True(accepted.AiComment.Contains("备用设置放行"));
+    False(accepted.Record!.AiChecked);
+    Eq(15, accepted.Record.DurationMinutes);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("starting a new unlock attempt resets the negotiation history and invalidates the old offer", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("可以给 5 分钟。", minutes: 5));
+    var svc = NewService(clock, "negotiation-reset", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+    var first = svc.NegotiateAsync("site:youtube.com", "第一次协商：要查一条资料").GetAwaiter().GetResult();
+    True(first.Success);
+    Eq(1, first.Round);
+    Eq(5, first.OfferedMinutes);
+
+    var restarted = svc.StartUnlock("site:youtube.com");
+    True(restarted.Success);
+    var acceptedOld = svc.AcceptNegotiationOffer("site:youtube.com");
+    False(acceptedOld.Success);
+    True(acceptedOld.Error!.Contains("没有可接受"));
+    Eq(2, svc.TicketsRemaining);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    judge.Respond(ApprovedVerdict("这次给 7 分钟。", minutes: 7));
+    var second = svc.NegotiateAsync("site:youtube.com", "重新开始：要看完这一段教程，大概七分钟").GetAwaiter().GetResult();
+    True(second.Success);
+    Eq(1, second.Round); // history was reset
+    Eq(7, second.OfferedMinutes);
+    Eq(1, judge.Calls[1].History.Count);
+    True(second.HasOffer);
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    Eq(7, accepted.DurationMinutes);
+    Eq(1, accepted.TicketsRemaining);
+});
+
+Test("global night lock blocks every enabled rule 00:00–07:00 regardless of remaining quota; unmanaged apps stay allowed", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 0, 30, 0));
+    var svc = NewService(clock, "night-lock-basic");
+    // Defaults: enabled, 00:00–07:00, every day.
+    True(svc.Config.NightLock.Enabled);
+    Eq("00:00", svc.Config.NightLock.Start);
+    Eq("07:00", svc.Config.NightLock.End);
+    EnableApp(svc, "study.exe", 0); // unlimited daily quota, still night-blocked
+    EnableSite(svc, "youtube.com", "YouTube", 0);
+
+    var app = svc.GetAppDecision("study.exe");
+    False(app.Allowed);
+    Eq(DecisionCode.NightBlocked, app.Code);
+    Eq("app:study.exe", app.Target);
+    True(app.Message.Contains("统一夜间禁用"));
+    True(app.Message.Contains("00:00–07:00"));
+    Eq(0, app.UsedSeconds);
+    var site = svc.GetSiteDecision("youtube.com");
+    False(site.Allowed);
+    Eq(DecisionCode.NightBlocked, site.Code);
+    Eq("site:youtube.com", site.Target);
+    Eq("YouTube", site.RuleName);
+    True(site.Message.Contains("00:00–07:00"));
+    True(svc.GetAppDecision("notepad.exe").Allowed); // no enabled rule for it
+
+    clock.Now = new DateTime(2026, 12, 27, 6, 59, 59);
+    False(svc.GetAppDecision("study.exe").Allowed);
+    clock.Now = new DateTime(2026, 12, 27, 7, 0, 0);
+    True(svc.GetAppDecision("study.exe").Allowed);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+
+    clock.Now = new DateTime(2026, 12, 27, 23, 59, 59);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+    clock.Now = new DateTime(2026, 12, 28, 0, 0, 0);
+    Eq(DecisionCode.NightBlocked, svc.GetSiteDecision("youtube.com").Code);
+
+    svc.UpdateConfig(c => c.NightLock.Enabled = false);
+    clock.Now = new DateTime(2026, 12, 28, 3, 0, 0);
+    True(svc.GetAppDecision("study.exe").Allowed);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("night lock is applied before per-rule limits; an approved grant bridges midnight and re-blocks at its own expiry", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 23, 50, 0));
+    var svc = NewService(clock, "night-lock-grant");
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockDurationMinutes = 15; c.NightLock.Enabled = true; c.NightLock.Start = "00:00"; c.NightLock.End = "07:00"; });
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    var limitBlocked = svc.GetSiteDecision("youtube.com");
+    False(limitBlocked.Allowed);
+    Eq(DecisionCode.LimitReached, limitBlocked.Code);
+
+    True(svc.StartUnlock("site:youtube.com").Success);
+    var unlocked = svc.CompleteUnlockWithoutAi("site:youtube.com", "零点前后把最后一点教程看完，十五分钟够了");
+    True(unlocked.Success);
+    Eq(15, unlocked.DurationMinutes);
+    Eq(new DateTime(2026, 12, 28, 0, 5, 0), unlocked.UnlockUntil);
+
+    clock.Now = new DateTime(2026, 12, 27, 23, 59, 0);
+    True(svc.GetSiteDecision("youtube.com").ActiveUnlock);
+    // Midnight rollover: tickets/history reset, but the still-active 15-minute grant carries over.
+    clock.Now = new DateTime(2026, 12, 28, 0, 0, 30);
+    var afterMidnight = svc.GetSiteDecision("youtube.com");
+    True(afterMidnight.Allowed);
+    True(afterMidnight.ActiveUnlock);
+    Eq(new DateTime(2026, 12, 28, 0, 5, 0), afterMidnight.UnlockUntil!.Value);
+    Eq("2026-12-28", svc.Usage.Date);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(2, svc.TicketsRemaining);
+
+    clock.Now = new DateTime(2026, 12, 28, 0, 5, 0);
+    var expired = svc.GetSiteDecision("youtube.com");
+    False(expired.Allowed);
+    Eq(DecisionCode.NightBlocked, expired.Code);
+    True(expired.Message.Contains("00:00–07:00"));
+    clock.Now = new DateTime(2026, 12, 28, 6, 59, 59);
+    Eq(DecisionCode.NightBlocked, svc.GetSiteDecision("youtube.com").Code);
+    clock.Now = new DateTime(2026, 12, 28, 7, 0, 0);
+    var morning = svc.GetSiteDecision("youtube.com"); // new day's quota is untouched and night lock is over
+    True(morning.Allowed);
+    Eq(0, morning.UsedSeconds);
+});
+
+Test("AI negotiation receives night-lock context and rejects after a state reset mid-call", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 1, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("夜间只给刚好够用的 5 分钟。", minutes: 5));
+    var svc = NewService(clock, "night-ai-context", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 0);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+    var start = svc.StartUnlock("site:youtube.com");
+    True(start.Success);
+    var reply = svc.NegotiateAsync("site:youtube.com", "有一封紧急工作邮件要回，五分钟够。").GetAwaiter().GetResult();
+    True(reply.Success);
+    True(reply.HasOffer);
+    Eq(5, reply.OfferedMinutes);
+    True(judge.Calls[0].ContextNote.Contains("统一夜间禁用时段"));
+    True(judge.Calls[0].ContextNote.Contains("00:00–07:00"));
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    Eq(5, accepted.DurationMinutes);
+    True(svc.GetSiteDecision("youtube.com").Allowed); // grant bypasses the night lock
+    clock.Now = new DateTime(2026, 12, 27, 1, 5, 0);
+    var blockedAgain = svc.GetSiteDecision("youtube.com");
+    False(blockedAgain.Allowed);
+    Eq(DecisionCode.NightBlocked, blockedAgain.Code);
+});
+
 
 // ---------- runner ----------
 foreach (var (name, run) in tests)

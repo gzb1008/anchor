@@ -89,7 +89,7 @@ public static class RuleEvaluator
         if (rule is null || !rule.Enabled)
             return Allowed(target, rule?.DisplayName ?? "", 0, 0);
         usage.AppSeconds.TryGetValue(normalized, out var used);
-        return Evaluate(target, rule.DisplayName, rule.DailyLimitMinutes, rule.BlockedWindows, used, usage, now);
+        return Evaluate(target, rule.DisplayName, rule.DailyLimitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock);
     }
 
     public static RuleDecision EvaluateSite(AnchorConfig config, DailyUsage usage, string? hostOrDomain, DateTime now)
@@ -100,7 +100,7 @@ public static class RuleEvaluator
             return Allowed("site:" + host, rule?.DisplayName ?? "", 0, 0);
         var domain = NormalizeDomain(rule.Domain);
         usage.SiteSeconds.TryGetValue(domain, out var used);
-        return Evaluate("site:" + domain, rule.DisplayName, rule.DailyLimitMinutes, rule.BlockedWindows, used, usage, now);
+        return Evaluate("site:" + domain, rule.DisplayName, rule.DailyLimitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock);
     }
 
     private static RuleDecision Evaluate(
@@ -110,7 +110,8 @@ public static class RuleEvaluator
         List<TimeWindow>? windows,
         int usedSeconds,
         DailyUsage usage,
-        DateTime now)
+        DateTime now,
+        NightLockConfig? nightLock)
     {
         var limitSeconds = dailyLimitMinutes > 0 ? dailyLimitMinutes * 60 : 0;
         var remaining = limitSeconds > 0 ? Math.Max(0, limitSeconds - usedSeconds) : -1;
@@ -122,6 +123,16 @@ public static class RuleEvaluator
                 Allowed = true, Code = DecisionCode.Allowed, Target = target, RuleName = ruleName,
                 UsedSeconds = usedSeconds, LimitSeconds = limitSeconds, RemainingSeconds = remaining,
                 ActiveUnlock = true, UnlockUntil = until,
+            };
+        }
+
+        if (nightLock is not null && nightLock.Enabled && IsInWindow(now.TimeOfDay, new TimeWindow { Start = nightLock.Start, End = nightLock.End }))
+        {
+            return new RuleDecision
+            {
+                Allowed = false, Code = DecisionCode.NightBlocked, Target = target, RuleName = ruleName,
+                Message = $"现在是统一夜间禁用时段（{nightLock.Start}–{nightLock.End}）",
+                UsedSeconds = usedSeconds, LimitSeconds = limitSeconds, RemainingSeconds = remaining,
             };
         }
 
@@ -162,4 +173,21 @@ public static class RuleEvaluator
         Allowed = true, Code = DecisionCode.Allowed, Target = target, RuleName = ruleName,
         UsedSeconds = usedSeconds, LimitSeconds = limitSeconds,
     };
+
+    /// <summary>True when the global night lock is enabled and the local clock is inside its daily window. Unlock grants bypass it elsewhere.</summary>
+    public static bool IsNightLockActive(AnchorConfig config, DateTime now)
+        => config.NightLock is not null && config.NightLock.Enabled
+           && IsInWindow(now.TimeOfDay, new TimeWindow { Start = config.NightLock.Start, End = config.NightLock.End });
+
+    public static void SanitizeNightLock(NightLockConfig? night)
+    {
+        if (night is null) return;
+        if (string.IsNullOrWhiteSpace(night.Start)) night.Start = "00:00";
+        if (string.IsNullOrWhiteSpace(night.End)) night.End = "07:00";
+        if (!TryParseClock(night.Start, out var start) || !TryParseClock(night.End, out var end) || start == end)
+        {
+            night.Start = "00:00";
+            night.End = "07:00";
+        }
+    }
 }

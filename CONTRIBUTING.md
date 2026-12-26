@@ -26,9 +26,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 
 | 路径 | 说明 |
 |---|---|
-| `src/Anchor.Core/RuleEvaluator.cs` | 纯函数规则求值：进程/域名规范化、时段判断、限额与解锁放行 |
-| `src/Anchor.Core/AnchorService.cs` | 线程安全的门面：计时入库、心跳、解锁券状态机（含可选 AI 审核的异步两段式校验）、每日滚动、配置更新 |
-| `src/Anchor.Core/AiJudge.cs` | 可选 AI 解锁裁判：OpenAI 兼容 `/chat/completions` 客户端、提示词、严格 JSON 判定解析、错误归一 |
+| `src/Anchor.Core/RuleEvaluator.cs` | 纯函数规则求值：进程/域名规范化、时段判断、统一夜间禁用、限额与解锁放行（解锁授权优先于夜间/时段/限额） |
+| `src/Anchor.Core/AnchorService.cs` | 线程安全的门面：计时入库、心跳、解锁券状态机、多轮 AI 协商状态与接受报价、夜间禁用、每日滚动（有效解锁授权跨午夜带入新一天）、配置更新 |
+| `src/Anchor.Core/AiJudge.cs` | 可选 AI 协商裁判：OpenAI 兼容 `/chat/completions` 客户端、多轮 conversation 拼装、提示词（含夜间上下文）、严格 JSON 判定解析、错误归一 |
 | `src/Anchor.Core/AnchorStore.cs` | JSON 原子读写、损坏配置备份恢复 |
 | `src/Anchor/ForegroundGuard.cs` | 前台窗口采样（0.4 秒）、空闲判断、最小化并唤起遮罩 |
 | `src/Anchor/OverlayWindow.*` | 全屏提醒与解锁券交互 |
@@ -43,7 +43,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - **规则逻辑优先写成纯函数并配测试。** 时间相关的逻辑通过可注入时钟测试，不要依赖真实等待。
 - 不引入遥测、外部请求或云依赖；新增任何本地存储字段时同步更新 `README.md` 的数据说明。
 - UI 文案面向使用者，用清晰的中文；避免“管教”口吻，强调“你为自己设的边界”。
-- 解锁券是产品的核心约束：不要增加绕过等待或理由校验的快捷路径；任何改变解锁语义的 PR 必须补测试。AI 审核是可选项：AI 拒绝或不可用时（默认）不得扣券或放行，审核通过后必须重新校验券数/等待/规则是否仍有效；测试里不要调用真实 AI 服务，用注入的假裁判或 stub HTTP。
+- 解锁券是产品的核心约束：不要增加绕过等待或理由校验的快捷路径；任何改变解锁语义的 PR 必须补测试。AI 多轮协商中，AI 的 `approved=true` 只是报价，只有 `AcceptNegotiationOffer` 才能扣券并放行；AI 拒绝或不可用时（默认）不得扣券或放行；接受/放行时必须重新校验券数、等待、规则是否仍有效，并再次按单次上限截断分钟数。测试里不要调用真实 AI 服务，用注入的假裁判或 stub HTTP。
+- 统一夜间禁用默认开启（00:00–07:00）；不要把它改成绕过解锁授权优先级的实现，已生效的解锁授权跨午夜必须保留到自己的到期时间。新增设置项时同步更新设置界面、`README.md` 与 `CONTRIBUTING.md`。
 - 扩展的后台逻辑改动请更新 `tests/extension.test.mjs`；接口改动请更新 `tests/Anchor.IntegrationTests`。
 - 界面改动可运行 `Anchor.exe --data-dir <空临时目录> --ui-tour <输出目录>` 做离屏巡检（不会激活真实遮罩），并附上改动前后截图。
 - 提交信息建议用简短的中文或英文祈使句；一个 PR 聚焦一件事。首次贡献无需签署 CLA。

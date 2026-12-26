@@ -261,7 +261,7 @@ static void EnableHttpAi(AnchorService svc, bool allowWhenUnavailable = false)
     });
 }
 
-Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, approval grants", async () =>
+Test("HTTP multi-round AI negotiation: reject, counter-offer, accept; ticket only on accept", async () =>
 {
     var judge = new ScriptedJudge();
     judge.Respond(new AiVerdict { Available = true, Approved = false, Minutes = 0, Comment = "“再玩一会”不够具体。", Model = "fake-model" });
@@ -276,13 +276,18 @@ Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, 
     True(start.GetProperty("success").GetBoolean());
     True(start.GetProperty("aiEnabled").GetBoolean());
     Eq(30, start.GetProperty("maxGrantMinutes").GetInt32());
+    Eq(5, start.GetProperty("maxRounds").GetInt32());
 
-    var refused = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "再玩一会" })));
-    False(refused.GetProperty("success").GetBoolean());
-    True(refused.GetProperty("aiRejected").GetBoolean());
-    True(refused.GetProperty("aiChecked").GetBoolean());
+    // Round 1: refusal is a valid negotiation reply: no ticket, no grant, no unlock.
+    var refused = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "再玩一会" })));
+    True(refused.GetProperty("success").GetBoolean());
+    False(refused.GetProperty("hasOffer").GetBoolean());
+    Eq(0, refused.GetProperty("offeredMinutes").GetInt32());
+    Eq(1, refused.GetProperty("round").GetInt32());
+    Eq(5, refused.GetProperty("maxRounds").GetInt32());
+    False(refused.GetProperty("roundLimitReached").GetBoolean());
     Eq("“再玩一会”不够具体。", refused.GetProperty("aiComment").GetString());
-    True(refused.GetProperty("error").GetString()!.Contains("不够充分"));
+    True(refused.GetProperty("aiChecked").GetBoolean());
     Eq(2, refused.GetProperty("ticketsRemaining").GetInt32());
     Eq(1, judge.Calls.Count);
     Eq("endpoint-model", judge.Calls[0].Settings.Model);
@@ -292,29 +297,71 @@ Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, 
     Eq(0, f.Service.Usage.Unlocks.Count);
     False(f.Service.GetSiteDecision("youtube.com").Allowed);
 
-    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 9, Comment = "查报告资料，合理。", Model = "fake-model" });
-    var approved = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查明天要交的报告里的资料" })));
+    // Round 2: the user gives specifics and asks for 10 minutes; the AI counters with 6.
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 6, Comment = "最多先给 6 分钟：说清要查什么。", Model = "fake-model" });
+    var offer1 = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查明天要交的报告里的资料，先给 10 分钟行不行？" })));
+    True(offer1.GetProperty("success").GetBoolean());
+    True(offer1.GetProperty("hasOffer").GetBoolean());
+    Eq(6, offer1.GetProperty("offeredMinutes").GetInt32());
+    Eq(2, offer1.GetProperty("round").GetInt32());
+    Eq("最多先给 6 分钟：说清要查什么。", offer1.GetProperty("aiComment").GetString());
+    Eq(2, offer1.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, judge.Calls.Count);
+    var history = judge.Calls[1].History;
+    Eq(3, history.Count);
+    Eq("user", history[0].Role);
+    Eq("assistant", history[1].Role);
+    Eq("user", history[2].Role);
+    True(history[1].Content.Contains("不够具体"));
+    Eq("要查明天要交的报告里的资料，先给 10 分钟行不行？", history[2].Content);
+    Eq(2, f.Service.TicketsRemaining);
+    Eq(0, f.Service.Usage.Unlocks.Count);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // Round 3: user accepts 9 minutes as a counter to the AI's 6; still only an offer until accepted.
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 9, Comment = "查报告资料，给 9 分钟。", Model = "fake-model" });
+    var offer2 = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "那我先 9 分钟，把要引用的两段资料复制出来就停。" })));
+    True(offer2.GetProperty("success").GetBoolean());
+    True(offer2.GetProperty("hasOffer").GetBoolean());
+    Eq(9, offer2.GetProperty("offeredMinutes").GetInt32());
+    Eq(3, offer2.GetProperty("round").GetInt32());
+    Eq(2, offer2.GetProperty("ticketsRemaining").GetInt32());
+    Eq(3, judge.Calls.Count);
+    Eq(2, f.Service.TicketsRemaining);
+    Eq(0, f.Service.Usage.Unlocks.Count);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // Accepting the offer finally consumes one ticket and grants the AI's final 9 minutes.
+    var approved = await ReadJson(await f.Client.PostAsync("/api/unlock/accept", Json(new { target = "site:youtube.com" })));
     True(approved.GetProperty("success").GetBoolean());
     True(approved.GetProperty("aiChecked").GetBoolean());
     False(approved.GetProperty("aiRejected").GetBoolean());
-    Eq("查报告资料，合理。", approved.GetProperty("aiComment").GetString());
+    Eq("查报告资料，给 9 分钟。", approved.GetProperty("aiComment").GetString());
     Eq(1, approved.GetProperty("ticketsRemaining").GetInt32());
     Eq(9, approved.GetProperty("durationMinutes").GetInt32());
     Eq(f.Clock.Now.AddMinutes(9), DateTime.Parse(approved.GetProperty("unlockUntil").GetString()!));
     var record = approved.GetProperty("record");
     True(record.GetProperty("aiChecked").GetBoolean());
     True(record.GetProperty("aiApproved").GetBoolean());
-    Eq("查报告资料，合理。", record.GetProperty("aiComment").GetString());
+    Eq("查报告资料，给 9 分钟。", record.GetProperty("aiComment").GetString());
     Eq("fake-model", record.GetProperty("aiModel").GetString());
     Eq(9, record.GetProperty("durationMinutes").GetInt32());
-    Eq(2, judge.Calls.Count);
+    Eq("那我先 9 分钟，把要引用的两段资料复制出来就停。", record.GetProperty("reason").GetString());
+    Eq(3, judge.Calls.Count);
     Eq(1, f.Service.TicketsRemaining);
     True(f.Service.GetSiteDecision("youtube.com").Allowed);
+    Eq(f.Clock.Now.AddMinutes(9), f.Service.GetSiteDecision("youtube.com").UnlockUntil!.Value);
     var health = await ReadJson(await f.Client.GetAsync("/api/health"));
     Eq(1, health.GetProperty("ticketsRemaining").GetInt32());
+
+    // There is no offer left to accept twice.
+    var again = await ReadJson(await f.Client.PostAsync("/api/unlock/accept", Json(new { target = "site:youtube.com" })));
+    False(again.GetProperty("success").GetBoolean());
+    True(again.GetProperty("error").GetString()!.Contains("没有可接受"));
+    Eq(3, judge.Calls.Count);
 });
 
-Test("HTTP unlock with AI unavailable is fail-closed and only falls back when configured", async () =>
+Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the cap and unlocks only after accept", async () =>
 {
     var judge = new ScriptedJudge();
     judge.Respond(new AiVerdict { Available = false, Error = "mock ai down" });
@@ -325,11 +372,12 @@ Test("HTTP unlock with AI unavailable is fail-closed and only falls back when co
         await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
     await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" }));
 
-    var failed = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查报告资料" })));
+    var failed = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料" })));
     False(failed.GetProperty("success").GetBoolean());
-    False(failed.GetProperty("aiRejected").GetBoolean());
     True(failed.GetProperty("error").GetString()!.Contains("AI 审核暂时不可用"));
     True(failed.GetProperty("error").GetString()!.Contains("未扣券"));
+    Eq(0, failed.GetProperty("round").GetInt32());
+    False(failed.GetProperty("hasOffer").GetBoolean());
     Eq(2, failed.GetProperty("ticketsRemaining").GetInt32());
     Eq(2, f.Service.TicketsRemaining);
     Eq(0, f.Service.Usage.Unlocks.Count);
@@ -337,15 +385,32 @@ Test("HTTP unlock with AI unavailable is fail-closed and only falls back when co
     Eq(1, judge.Calls.Count);
 
     f.Service.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
-    var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查报告资料" })));
+    var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料" })));
     True(fallback.GetProperty("success").GetBoolean());
+    True(fallback.GetProperty("hasOffer").GetBoolean());
+    Eq(30, fallback.GetProperty("offeredMinutes").GetInt32());
     False(fallback.GetProperty("aiChecked").GetBoolean());
-    Eq(30, fallback.GetProperty("durationMinutes").GetInt32());
     True(fallback.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
     True(fallback.GetProperty("aiComment").GetString()!.Contains("mock ai down"));
-    Eq(1, fallback.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, fallback.GetProperty("ticketsRemaining").GetInt32());
     Eq(2, judge.Calls.Count);
+    Eq(2, f.Service.TicketsRemaining);
+    Eq(0, f.Service.Usage.Unlocks.Count);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // The fallback is an offer too: the user still has to accept and pay a ticket.
+    var accepted = await ReadJson(await f.Client.PostAsync("/api/unlock/accept", Json(new { target = "site:youtube.com" })));
+    True(accepted.GetProperty("success").GetBoolean());
+    False(accepted.GetProperty("aiChecked").GetBoolean());
+    Eq(30, accepted.GetProperty("durationMinutes").GetInt32());
+    True(accepted.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
+    Eq(1, accepted.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, judge.Calls.Count);
+    Eq(1, f.Service.TicketsRemaining);
     True(f.Service.GetSiteDecision("youtube.com").Allowed);
+    var record = accepted.GetProperty("record");
+    False(record.GetProperty("aiChecked").GetBoolean());
+    Eq(30, record.GetProperty("durationMinutes").GetInt32());
 
     // /api/rules exposes the AI state for debugging tools and the extension popup.
     var rules = await ReadJson(await f.Client.GetAsync("/api/rules"));

@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Encodings.Web;
+
 namespace Anchor.Core;
 
 /// <summary>
@@ -6,12 +9,18 @@ namespace Anchor.Core;
 /// </summary>
 public sealed class AnchorService
 {
+    private static readonly JsonSerializerOptions AiHistoryJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     private readonly AnchorStore _store;
     private readonly Func<DateTime> _clock;
     private readonly IAiJudge _aiJudge;
     private readonly object _sync = new();
     private readonly Dictionary<string, DateTime> _pendingUnlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _blockStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, NegotiationState> _negotiations = new(StringComparer.Ordinal);
     private AnchorConfig _config;
     private DailyUsage _usage;
 
@@ -106,6 +115,9 @@ public sealed class AnchorService
             if (string.IsNullOrWhiteSpace(_config.Ai.Model)) _config.Ai.Model = AiJudgeConfig.DefaultModel;
             _config.Ai.ApiKey ??= "";
             _config.Ai.TimeoutSeconds = Math.Clamp(_config.Ai.TimeoutSeconds, 1, 120);
+            _config.Ai.MaxRounds = Math.Clamp(_config.Ai.MaxRounds, 1, 10);
+            _config.NightLock ??= new NightLockConfig();
+            RuleEvaluator.SanitizeNightLock(_config.NightLock);
             _store.SaveConfig(_config);
         }
     }
@@ -207,14 +219,16 @@ public sealed class AnchorService
             if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || eligibleAt <= now.AddMinutes(-10))
             {
                 eligibleAt = now.AddSeconds(_config.UnlockWaitSeconds);
-                _pendingUnlocks[target] = eligibleAt;
+            _pendingUnlocks[target] = eligibleAt;
             }
 
+            _negotiations.Remove(target);
             return new UnlockStartResult
             {
                 Success = true, Target = target, EligibleAt = eligibleAt,
                 WaitSeconds = _config.UnlockWaitSeconds, TicketsRemaining = tickets, AiEnabled = aiEnabled,
                 MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes),
+                AiMaxRounds = Math.Clamp(_config.Ai?.MaxRounds ?? 5, 1, 10),
             };
         }
     }
@@ -244,7 +258,7 @@ public sealed class AnchorService
             {
                 TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
                 Reason = gate.Reason, UsedSeconds = gate.UsedSeconds, LimitMinutes = gate.LimitMinutes,
-                MaxGrantMinutes = gate.MaxGrantMinutes, Now = gate.Now, Settings = gate.Ai,
+                MaxGrantMinutes = gate.MaxGrantMinutes, ContextNote = gate.ContextNote, Now = gate.Now, Settings = gate.Ai,
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -288,6 +302,186 @@ public sealed class AnchorService
                 Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target,
                 TicketsRemaining = tickets,
             };
+        }
+    }
+
+    /// <summary>
+    /// One round of the optional multi-round AI negotiation. The caller sends a user message (reason / desired
+    /// minutes / counter-argument); the AI may answer with an offer (HasOffer with OfferedMinutes, not yet granted)
+    /// or a refusal. No ticket is consumed here. AcceptNegotiationOffer is needed to actually unlock.
+    /// </summary>
+    public async Task<NegotiationReply> NegotiateAsync(string rawTarget, string message, CancellationToken cancellationToken = default)
+    {
+        UnlockGate gate;
+        NegotiationState? existing;
+        List<AiChatTurn> history;
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            if (_config.Ai is null || !_config.Ai.Enabled)
+                return new NegotiationReply { Success = false, Error = "AI 审核未开启，请按普通解锁流程操作。", AiEnabled = false };
+            var maxRounds = Math.Clamp(_config.Ai.MaxRounds, 1, 10);
+            var cleaned = (message ?? "").Trim();
+            if (cleaned.Length > 200) cleaned = cleaned[..200];
+            gate = CheckUnlockGateLocked(rawTarget, cleaned, now);
+            _negotiations.TryGetValue(gate.Target, out existing);
+            if (gate.Failure is not null)
+            {
+                return new NegotiationReply
+                {
+                    Success = false, Error = gate.Failure.Error, Target = gate.Target, AiEnabled = true,
+                    Round = existing?.Rounds ?? 0, MaxRounds = maxRounds,
+                    RoundLimitReached = (existing?.Rounds ?? 0) >= maxRounds,
+                    HasOffer = existing?.OfferMinutes is > 0, OfferedMinutes = existing?.OfferMinutes ?? 0,
+                    AiComment = existing?.OfferComment ?? "", AiChecked = existing?.OfferAiChecked ?? false,
+                    TicketsRemaining = gate.TicketsRemaining,
+                };
+            }
+            if (existing is not null && existing.Rounds >= gate.Ai.MaxRounds)
+            {
+                return new NegotiationReply
+                {
+                    Success = false,
+                    Error = $"已经达到本次协商的最大轮数（{gate.Ai.MaxRounds} 轮）。你可以接受 AI 当前的报价，或放弃本次解锁。",
+                    Target = gate.Target, AiEnabled = true, Round = existing.Rounds, MaxRounds = gate.Ai.MaxRounds,
+                    RoundLimitReached = true, HasOffer = existing.OfferMinutes is > 0,
+                    OfferedMinutes = existing.OfferMinutes ?? 0, AiComment = existing.OfferComment,
+                    AiChecked = existing.OfferAiChecked, TicketsRemaining = gate.TicketsRemaining,
+                };
+            }
+            history = existing is null
+                ? new List<AiChatTurn>()
+                : existing.History.Select(t => new AiChatTurn { Role = t.Role, Content = t.Content }).ToList();
+            history.Add(new AiChatTurn { Role = "user", Content = gate.Reason });
+        }
+
+        AiVerdict verdict;
+        try
+        {
+            verdict = await _aiJudge.JudgeAsync(new AiJudgeRequest
+            {
+                TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
+                History = history, ContextNote = gate.ContextNote, UsedSeconds = gate.UsedSeconds,
+                LimitMinutes = gate.LimitMinutes, MaxGrantMinutes = gate.MaxGrantMinutes, Now = gate.Now, Settings = gate.Ai,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            verdict = new AiVerdict { Available = false, Error = "AI 审核出错：" + ex.Message };
+        }
+
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var tickets = TicketsRemainingAt(now);
+            var maxRounds = gate.Ai.MaxRounds;
+            _negotiations.TryGetValue(gate.Target, out var stateBefore);
+            var (stillTarget, _) = ResolveTargetLocked(gate.Target);
+            if (stillTarget is null || tickets <= 0 || !_pendingUnlocks.ContainsKey(gate.Target))
+            {
+                return new NegotiationReply
+                {
+                    Success = false, Error = "规则或解锁状态已经变化，本次协商未生效，请重新发起解锁。",
+                    Target = gate.Target, AiEnabled = true, Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds,
+                    TicketsRemaining = tickets,
+                };
+            }
+            if (stateBefore is not null && stateBefore.Rounds >= maxRounds)
+            {
+                return new NegotiationReply
+                {
+                    Success = false, Error = $"已经达到本次协商的最大轮数（{maxRounds} 轮）。你可以接受 AI 当前的报价，或放弃本次解锁。",
+                    Target = gate.Target, AiEnabled = true, Round = stateBefore.Rounds, MaxRounds = maxRounds,
+                    RoundLimitReached = true, HasOffer = stateBefore.OfferMinutes is > 0,
+                    OfferedMinutes = stateBefore.OfferMinutes ?? 0, AiComment = stateBefore.OfferComment,
+                    AiChecked = stateBefore.OfferAiChecked, TicketsRemaining = tickets,
+                };
+            }
+
+            var validOffer = verdict.Available && verdict.Approved && verdict.Minutes > 0;
+            var validReject = verdict.Available && !verdict.Approved;
+            if (validOffer || validReject)
+            {
+                var state = stateBefore ?? new NegotiationState { Target = gate.Target };
+                state.History.Add(new AiChatTurn { Role = "user", Content = gate.Reason });
+                var assistantRaw = string.IsNullOrWhiteSpace(verdict.RawContent)
+                    ? JsonSerializer.Serialize(new { approved = validOffer, minutes = validOffer ? verdict.Minutes : 0, comment = verdict.Comment ?? "" }, AiHistoryJson)
+                    : verdict.RawContent;
+                state.History.Add(new AiChatTurn { Role = "assistant", Content = assistantRaw });
+                state.Rounds++;
+                state.LastUserMessage = gate.Reason;
+                state.OfferComment = verdict.Comment ?? "";
+                state.OfferModel = string.IsNullOrWhiteSpace(verdict.Model) ? gate.Ai.Model : verdict.Model;
+                state.OfferAiChecked = true;
+                state.OfferAiApproved = validOffer;
+                state.OfferMinutes = validOffer ? Math.Clamp(verdict.Minutes, 1, gate.MaxGrantMinutes) : null;
+                state.LastUpdatedAt = now;
+                _negotiations[gate.Target] = state;
+                return new NegotiationReply
+                {
+                    Success = true, Target = gate.Target, AiEnabled = true, Round = state.Rounds, MaxRounds = maxRounds,
+                    RoundLimitReached = state.Rounds >= maxRounds, HasOffer = validOffer,
+                    OfferedMinutes = state.OfferMinutes ?? 0, AiComment = state.OfferComment,
+                    AiChecked = true, TicketsRemaining = tickets,
+                };
+            }
+
+            var unavailable = verdict.Available && verdict.Approved && verdict.Minutes <= 0
+                ? "AI 同意放行但没有给出有效的解锁时长。"
+                : (verdict.Error ?? "AI 审核暂时不可用。");
+            if (gate.Ai.AllowWhenUnavailable)
+            {
+                // Explicit opt-in fallback: offer the fixed per-unlock cap; still requires the user to accept and spend a ticket.
+                var state = stateBefore ?? new NegotiationState { Target = gate.Target };
+                state.LastUserMessage = gate.Reason;
+                state.OfferMinutes = gate.MaxGrantMinutes;
+                state.OfferComment = "AI 审核不可用，已按备用设置放行：" + unavailable;
+                state.OfferAiChecked = false;
+                state.OfferAiApproved = false;
+                state.OfferModel = "";
+                state.LastUpdatedAt = now;
+                _negotiations[gate.Target] = state;
+                return new NegotiationReply
+                {
+                    Success = true, Target = gate.Target, AiEnabled = true, Round = state.Rounds, MaxRounds = maxRounds,
+                    RoundLimitReached = state.Rounds >= maxRounds, HasOffer = true, OfferedMinutes = gate.MaxGrantMinutes,
+                    AiComment = state.OfferComment, AiChecked = false, TicketsRemaining = tickets,
+                };
+            }
+            return new NegotiationReply
+            {
+                Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target, AiEnabled = true,
+                Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds, HasOffer = stateBefore?.OfferMinutes is > 0,
+                OfferedMinutes = stateBefore?.OfferMinutes ?? 0, AiComment = stateBefore?.OfferComment ?? "",
+                AiChecked = stateBefore?.OfferAiChecked ?? false, TicketsRemaining = tickets,
+            };
+        }
+    }
+
+    /// <summary>Accepts the AI's latest offer and finally consumes one ticket. Re-validates tickets, wait and rule state.</summary>
+    public UnlockCompleteResult AcceptNegotiationOffer(string rawTarget)
+    {
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var (target, _) = ResolveTargetLocked(rawTarget);
+            if (target is null)
+                return new UnlockCompleteResult { Success = false, Error = "找不到对应的规则，无法使用解锁券。", TicketsRemaining = TicketsRemainingAt(now) };
+            if (!_negotiations.TryGetValue(target, out var state) || state.OfferMinutes is not > 0)
+                return new UnlockCompleteResult
+                {
+                    Success = false, Error = "当前没有可接受的 AI 报价。请先向 AI 说明理由，等它愿意放行并给出时长后再接受。",
+                    Target = target, TicketsRemaining = TicketsRemainingAt(now),
+                };
+            var gate = CheckUnlockGateLocked(target, state.LastUserMessage, now);
+            if (gate.Failure is not null) return gate.Failure;
+            var result = ApplyUnlockLocked(gate, state.OfferMinutes.Value, aiChecked: state.OfferAiChecked,
+                aiApproved: state.OfferAiApproved, aiComment: state.OfferComment, aiModel: state.OfferModel);
+            if (result.Success) _negotiations.Remove(target);
+            return result;
         }
     }
 
@@ -344,12 +538,17 @@ public sealed class AnchorService
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         gate.Reason = cleaned;
         gate.MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes);
+        if (_config.NightLock is not null && RuleEvaluator.IsNightLockActive(_config, now))
+        {
+            gate.ContextNote = $"当前处于统一夜间禁用时段（{_config.NightLock.Start}–{_config.NightLock.End}）。" +
+                               "请更严格：只对确实紧急且必要的事给出报价，并只给刚好够用的分钟数。";
+        }
 
         var ai = _config.Ai ?? new AiJudgeConfig();
         gate.Ai = new AiJudgeConfig
         {
             Enabled = ai.Enabled, Endpoint = ai.Endpoint, Model = ai.Model, ApiKey = ai.ApiKey,
-            TimeoutSeconds = ai.TimeoutSeconds, AllowWhenUnavailable = ai.AllowWhenUnavailable,
+            TimeoutSeconds = ai.TimeoutSeconds, AllowWhenUnavailable = ai.AllowWhenUnavailable, MaxRounds = ai.MaxRounds,
         };
 
         if (target.StartsWith("app:", StringComparison.Ordinal))
@@ -419,7 +618,22 @@ public sealed class AnchorService
         public int UsedSeconds { get; set; }
         public int LimitMinutes { get; set; }
         public int MaxGrantMinutes { get; set; } = 15;
+        public string ContextNote { get; set; } = "";
         public AiJudgeConfig Ai { get; set; } = new();
+    }
+
+    private sealed class NegotiationState
+    {
+        public string Target { get; set; } = "";
+        public List<AiChatTurn> History { get; set; } = new();
+        public int Rounds { get; set; }
+        public int? OfferMinutes { get; set; }
+        public string OfferComment { get; set; } = "";
+        public bool OfferAiChecked { get; set; }
+        public bool OfferAiApproved { get; set; }
+        public string OfferModel { get; set; } = "";
+        public string LastUserMessage { get; set; } = "";
+        public DateTime LastUpdatedAt { get; set; }
     }
 
     private int TicketsRemainingAt(DateTime now)
@@ -464,9 +678,21 @@ public sealed class AnchorService
     {
         var date = DateKey(now);
         if (_usage.Date == date) return;
+        // A ticket approved just before midnight must still run for its granted minutes after 00:00.
+        // Only still-active grants carry over to the new day's file; tickets, unlock history, block counts
+        // and any unfinished negotiation reset with the new day.
+        var carryGrants = _usage.UnlockGrants
+            .Where(kv => kv.Value > now)
+            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         _usage = LoadOrCreateUsage(date);
+        if (carryGrants.Count > 0)
+        {
+            foreach (var kv in carryGrants) _usage.UnlockGrants[kv.Key] = kv.Value;
+            _store.SaveUsage(_usage);
+        }
         _blockStates.Clear();
         _pendingUnlocks.Clear();
+        _negotiations.Clear();
     }
 
     private DailyUsage LoadOrCreateUsage(string date)

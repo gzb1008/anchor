@@ -230,31 +230,51 @@ public sealed class LocalApiServer : IDisposable
                     {
                         success = r.Success, error = r.Error, target = r.Target, eligibleAt = r.EligibleAt,
                         waitSeconds = r.WaitSeconds, ticketsRemaining = r.TicketsRemaining, aiEnabled = r.AiEnabled,
-                        maxGrantMinutes = r.MaxGrantMinutes,
+                        maxGrantMinutes = r.MaxGrantMinutes, maxRounds = r.AiMaxRounds,
                     }, origin, token);
                     return;
                 }
 
+                // Single endpoint for non-AI unlock. When AI is enabled it behaves as the first negotiation round
+                // and never grants time directly; the caller must use /api/unlock/negotiate and /api/unlock/accept.
                 if (method == "POST" && path == "/api/unlock")
                 {
                     using var doc = TryParseJson(body);
                     if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
                     var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
                     var reason = doc.RootElement.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "" : "";
-                    var r = await _service.CompleteUnlockAsync(target, reason, token);
-                    await WriteJsonAsync(stream, 200, new
+                    var cfg = _service.Config;
+                    if (cfg.Ai is not null && cfg.Ai.Enabled)
                     {
-                        success = r.Success, error = r.Error, target = r.Target, unlockUntil = r.UnlockUntil,
-                        durationMinutes = r.DurationMinutes, ticketsRemaining = r.TicketsRemaining,
-                        aiChecked = r.AiChecked, aiRejected = r.AiRejected, aiComment = r.AiComment,
-                        record = r.Record is null ? null : new
-                        {
-                            at = r.Record.At, target = r.Record.Target, targetName = r.Record.TargetName,
-                            reason = r.Record.Reason, durationMinutes = r.Record.DurationMinutes,
-                            aiChecked = r.Record.AiChecked, aiApproved = r.Record.AiApproved,
-                            aiComment = r.Record.AiComment, aiModel = r.Record.AiModel,
-                        },
-                    }, origin, token);
+                        var negotiated = await _service.NegotiateAsync(target, reason, token);
+                        await WriteJsonAsync(stream, 200, NegotiationPayload(negotiated), origin, token);
+                    }
+                    else
+                    {
+                        var r = _service.CompleteUnlockWithoutAi(target, reason);
+                        await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token);
+                    }
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/unlock/negotiate")
+                {
+                    using var doc = TryParseJson(body);
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
+                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var message = doc.RootElement.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
+                    var r = await _service.NegotiateAsync(target, message, token);
+                    await WriteJsonAsync(stream, 200, NegotiationPayload(r), origin, token);
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/unlock/accept")
+                {
+                    using var doc = TryParseJson(body);
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
+                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var r = _service.AcceptNegotiationOffer(target);
+                    await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token);
                     return;
                 }
 
@@ -388,6 +408,28 @@ public sealed class LocalApiServer : IDisposable
         }
         return result;
     }
+
+    private static object NegotiationPayload(NegotiationReply r) => new
+    {
+        success = r.Success, error = r.Error, target = r.Target, aiEnabled = r.AiEnabled,
+        round = r.Round, maxRounds = r.MaxRounds, roundLimitReached = r.RoundLimitReached,
+        hasOffer = r.HasOffer, offeredMinutes = r.OfferedMinutes, aiComment = r.AiComment,
+        aiChecked = r.AiChecked, ticketsRemaining = r.TicketsRemaining,
+    };
+
+    private static object UnlockPayload(UnlockCompleteResult r) => new
+    {
+        success = r.Success, error = r.Error, target = r.Target, unlockUntil = r.UnlockUntil,
+        durationMinutes = r.DurationMinutes, ticketsRemaining = r.TicketsRemaining,
+        aiChecked = r.AiChecked, aiRejected = r.AiRejected, aiComment = r.AiComment,
+        record = r.Record is null ? null : new
+        {
+            at = r.Record.At, target = r.Record.Target, targetName = r.Record.TargetName,
+            reason = r.Record.Reason, durationMinutes = r.Record.DurationMinutes,
+            aiChecked = r.Record.AiChecked, aiApproved = r.Record.AiApproved,
+            aiComment = r.Record.AiComment, aiModel = r.Record.AiModel,
+        },
+    };
 
     public void Dispose()
     {

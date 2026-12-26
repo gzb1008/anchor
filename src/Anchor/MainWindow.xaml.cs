@@ -199,13 +199,18 @@ public partial class MainWindow : Window
             AppRulesEmpty.Visibility = cfg.AppRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             SiteRulesEmpty.Visibility = cfg.SiteRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+            var night = cfg.NightLock ?? new NightLockConfig();
+            var nightLine = night.Enabled
+                ? $"统一夜间禁用：已开启（每天 {night.Start}–{night.End}）—— 时段内所有已启用规则都被拦截，AI 协商并接受报价或普通解锁券扣券后才可临时继续，分钟数到点或时段结束后按规则重新判断。"
+                : "统一夜间禁用：未开启。";
+            var aiLine = cfg.Ai is not null && cfg.Ai.Enabled
+                ? $"AI 审核：已开启（{cfg.Ai.Model}，最多 {Math.Clamp(cfg.Ai.MaxRounds, 1, 10)} 轮协商）—— 你写理由和期望时长，AI 给出报价、还价或拒绝；接受报价并消耗一张券才解锁，本次时长按 AI 最终报价（1–{cfg.UnlockDurationMinutes} 分钟）到点重新拦截；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "提出按单次上限放行的备用报价" : "暂停解锁且不扣券")}。"
+                : "AI 审核：未开启 —— 理由非空、倒计时结束且有券即可通过。";
             UnlockPolicyText.Text =
                 $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 单次解锁最多 {cfg.UnlockDurationMinutes} 分钟\n" +
                 $"今天还剩 {tickets} 张。解锁期间时长照常累计，时间到了会重新拦截；程序重启后，已生效的解锁也不会丢。\n" +
                 "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。\n" +
-                (cfg.Ai is not null && cfg.Ai.Enabled
-                    ? $"AI 审核：已开启（{cfg.Ai.Model}）—— AI 判断理由并决定本次时长（1–{cfg.UnlockDurationMinutes} 分钟），通过才扣券；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "按写理由放行" : "暂停解锁且不扣券")}。"
-                    : "AI 审核：未开启 —— 理由非空、倒计时结束且有券即可通过。");
+                nightLine + "\n" + aiLine;
 
             SyncUnlockRecords(usage);
 
@@ -472,8 +477,58 @@ public partial class MainWindow : Window
             AiModelBox.Text = ai.Model;
             AiKeyBox.Password = ai.ApiKey ?? "";
             AiFallbackCheck.IsChecked = ai.AllowWhenUnavailable;
+            AiMaxRoundsBox.Text = Math.Clamp(ai.MaxRounds, 1, 10).ToString();
             AiSavedText.Text = "";
+            var night = latest.NightLock ?? new NightLockConfig();
+            NightLockCheck.IsChecked = night.Enabled;
+            NightStartBox.Text = night.Start;
+            NightEndBox.Text = night.End;
+            NightSavedText.Text = "";
         }));
+    }
+
+    private void SaveNightLock_Click(object sender, RoutedEventArgs e)
+    {
+        var startText = NightStartBox.Text.Trim();
+        var endText = NightEndBox.Text.Trim();
+        if (!RuleEvaluator.TryParseClock(startText, out var start) || !RuleEvaluator.TryParseClock(endText, out var end))
+        {
+            ShowNightResult("时间格式不对，请用 24 小时制 HH:mm，例如 00:00 和 07:00。", false);
+            return;
+        }
+        if (start == end)
+        {
+            ShowNightResult("开始时间和结束时间不能相同。", false);
+            return;
+        }
+        try
+        {
+            var normalizedStart = start.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+            var normalizedEnd = end.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
+            var enabled = NightLockCheck.IsChecked == true;
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.NightLock ??= new NightLockConfig();
+                cfg.NightLock.Enabled = enabled;
+                cfg.NightLock.Start = normalizedStart;
+                cfg.NightLock.End = normalizedEnd;
+            });
+            NightStartBox.Text = normalizedStart;
+            NightEndBox.Text = normalizedEnd;
+            ShowNightResult(enabled ? $"已保存：每天 {normalizedStart}–{normalizedEnd} 统一夜间禁用" : "已保存（统一夜间禁用关闭）", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save night lock failed: " + ex);
+            ShowNightResult("保存失败：" + ex.Message, false);
+        }
+    }
+
+    private void ShowNightResult(string text, bool ok)
+    {
+        NightSavedText.Text = text;
+        NightSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
     }
 
     private void SaveAiSettings_Click(object sender, RoutedEventArgs e)
@@ -503,6 +558,11 @@ public partial class MainWindow : Window
             ShowAiResult("请填写模型名称，例如 deepseek-chat。", false);
             return;
         }
+        if (!int.TryParse(AiMaxRoundsBox.Text.Trim(), out var maxRounds) || maxRounds < 1 || maxRounds > 10)
+        {
+            ShowAiResult("最多协商轮数需要是 1–10 的整数。", false);
+            return;
+        }
         try
         {
             _service.UpdateConfig(cfg =>
@@ -513,6 +573,7 @@ public partial class MainWindow : Window
                 cfg.Ai.Model = model;
                 cfg.Ai.ApiKey = apiKey;
                 cfg.Ai.AllowWhenUnavailable = allowFallback;
+                cfg.Ai.MaxRounds = maxRounds;
             });
             ShowAiResult(enabled ? "已保存并开启 AI 审核" : "已保存（AI 审核关闭）", true);
             RefreshDashboard();

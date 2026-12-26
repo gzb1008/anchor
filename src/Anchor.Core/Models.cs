@@ -44,6 +44,16 @@ public sealed class AiJudgeConfig
     public int TimeoutSeconds { get; set; } = 20;
     /// <summary>When the judge is unreachable or answers garbage: true = let the written reason through (still costs a ticket), false = keep blocking.</summary>
     public bool AllowWhenUnavailable { get; set; }
+    /// <summary>Maximum number of user messages in one negotiation before only accepting the latest offer or giving up remains.</summary>
+    public int MaxRounds { get; set; } = 5;
+}
+
+/// <summary>A daily global blocked window applied to every enabled rule (on top of per-rule windows/quotas).</summary>
+public sealed class NightLockConfig
+{
+    public bool Enabled { get; set; } = true;
+    public string Start { get; set; } = "00:00";
+    public string End { get; set; } = "07:00";
 }
 
 public sealed class AnchorConfig
@@ -57,6 +67,7 @@ public sealed class AnchorConfig
     public bool AutoStart { get; set; }
     public int IdleThresholdSeconds { get; set; } = 60;
     public AiJudgeConfig Ai { get; set; } = new();
+    public NightLockConfig NightLock { get; set; } = new();
 
     public static AnchorConfig CreateDefault()
     {
@@ -134,6 +145,7 @@ public enum DecisionCode
     Allowed,
     LimitReached,
     ScheduleBlocked,
+    NightBlocked,
 }
 
 public sealed class RuleDecision
@@ -164,6 +176,7 @@ public sealed class UnlockStartResult
     public bool AiEnabled { get; init; }
     /// <summary>Upper bound for one unlock, in minutes. AI may grant any whole number from 1 to this value.</summary>
     public int MaxGrantMinutes { get; init; }
+    public int AiMaxRounds { get; init; }
 }
 
 public sealed class UnlockCompleteResult
@@ -179,4 +192,23 @@ public sealed class UnlockCompleteResult
     public bool AiRejected { get; init; }
     public bool AiChecked { get; init; }
     public string AiComment { get; init; } = "";
+}
+
+/// <summary>One round of the optional AI negotiation. Receiving an offer does NOT consume a ticket until AcceptNegotiationOffer.</summary>
+public sealed class NegotiationReply
+{
+    public bool Success { get; init; }
+    public string? Error { get; init; }
+    public string Target { get; init; } = "";
+    public bool AiEnabled { get; init; }
+    /// <summary>Number of completed user→AI exchanges in this negotiation (only valid AI replies count).</summary>
+    public int Round { get; init; }
+    public int MaxRounds { get; init; }
+    public bool RoundLimitReached { get; init; }
+    public bool HasOffer { get; init; }
+    public int OfferedMinutes { get; init; }
+    public string AiComment { get; init; } = "";
+    /// <summary>False when the offer came from the explicit "allow when AI unavailable" fallback instead of an actual AI reply.</summary>
+    public bool AiChecked { get; init; }
+    public int TicketsRemaining { get; init; }
 }

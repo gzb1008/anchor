@@ -107,6 +107,14 @@ public sealed class RuleVm : INotifyPropertyChanged
             _statusBackground = DangerBg;
             _progressBrush = DangerBrush;
         }
+        else if (decision.Code == DecisionCode.NightBlocked)
+        {
+            _statusText = "当前处于统一夜间禁用时段";
+            _statusShort = "夜间禁用";
+            _statusForeground = DangerBrush;
+            _statusBackground = DangerBg;
+            _progressBrush = limitMinutes > 0 && _progressPercent >= 80 ? AmberBrush : AccentBrush;
+        }
         else if (decision.Code == DecisionCode.ScheduleBlocked)
         {
             _statusText = "当前处于禁用时段";

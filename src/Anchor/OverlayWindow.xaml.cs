@@ -18,6 +18,9 @@ public partial class OverlayWindow : Window
     private bool _flowActive;
     private bool _unlockInProgress;
     private bool _flowAiEnabled;
+    private int _roundsUsed;
+    private int _flowMaxRounds;
+    private int? _currentOfferMinutes;
     private DateTime _eligibleAt;
 
     public OverlayWindow(AnchorService service)
@@ -45,7 +48,7 @@ public partial class OverlayWindow : Window
         _decision = decision;
         if (targetChanged) ResetFlow();
 
-        var schedule = decision.Code == DecisionCode.ScheduleBlocked;
+        var schedule = decision.Code == DecisionCode.ScheduleBlocked || decision.Code == DecisionCode.NightBlocked;
         var name = string.IsNullOrWhiteSpace(decision.RuleName) ? decision.Target : decision.RuleName;
         HeadlineText.Text = schedule ? "这个时段，留给更重要的事。" : "该歇一会儿了。";
         RuleText.Text = $"「{name}」{decision.Message}。";
@@ -120,20 +123,65 @@ public partial class OverlayWindow : Window
         if (!_flowActive) return;
         var remaining = Math.Max(0, (int)Math.Ceiling((_eligibleAt - _service.Now).TotalSeconds));
         var tickets = _service.TicketsRemaining;
+        ReasonBox.IsEnabled = !_unlockInProgress;
+        CancelUnlockButton.IsEnabled = !_unlockInProgress;
         if (_unlockInProgress)
         {
             ConfirmUnlockButton.IsEnabled = false;
-            ConfirmUnlockButton.Content = _flowAiEnabled ? "AI 正在判断…" : "正在处理…";
-            if (_flowAiEnabled) UnlockTitleText.Text = "AI 正在判断这个理由，并商量合适的继续使用时长，请稍候…";
+            AcceptOfferButton.IsEnabled = false;
+            ConfirmUnlockButton.Content = _flowAiEnabled ? "AI 正在考虑…" : "正在处理…";
+            if (_flowAiEnabled)
+                UnlockTitleText.Text = _roundsUsed == 0 ? "AI 正在考虑你的理由和期望时长，请稍候…" : "AI 正在考虑你的补充说明，请稍候…";
             return;
         }
-        ConfirmUnlockButton.IsEnabled = remaining <= 0 && tickets > 0;
-        ConfirmUnlockButton.Content = remaining > 0
-            ? $"等待 {remaining} 秒…"
-            : tickets > 0 ? (_flowAiEnabled ? "交给 AI 审核" : "用掉 1 张券，继续") : "解锁券已用完";
-        UnlockTitleText.Text = remaining > 0
-            ? $"先等 {remaining} 秒，再写下理由"
-            : _flowAiEnabled ? "倒计时结束。写好理由后，交给 AI 判断是否合理并决定本次时长：" : "倒计时结束。现在写一句理由，再用掉一张券：";
+        if (remaining > 0)
+        {
+            AcceptOfferButton.Visibility = Visibility.Collapsed;
+            ConfirmUnlockButton.Visibility = Visibility.Visible;
+            ConfirmUnlockButton.IsEnabled = false;
+            ConfirmUnlockButton.Content = $"等待 {remaining} 秒…";
+            UnlockTitleText.Text = $"先等 {remaining} 秒，再写下理由";
+            return;
+        }
+        if (!_flowAiEnabled)
+        {
+            AcceptOfferButton.Visibility = Visibility.Collapsed;
+            ConfirmUnlockButton.Visibility = Visibility.Visible;
+            ConfirmUnlockButton.IsEnabled = tickets > 0;
+            ConfirmUnlockButton.Content = tickets > 0 ? "用掉 1 张券，继续" : "解锁券已用完";
+            UnlockTitleText.Text = "倒计时结束。现在写一句理由，再用掉一张券：";
+            return;
+        }
+
+        var hasOffer = _currentOfferMinutes is > 0;
+        AcceptOfferButton.Visibility = hasOffer ? Visibility.Visible : Visibility.Collapsed;
+        AcceptOfferButton.IsEnabled = hasOffer && tickets > 0;
+        AcceptOfferButton.Content = hasOffer ? $"接受 {_currentOfferMinutes} 分钟并解锁" : "";
+        var canSend = _roundsUsed < _flowMaxRounds && tickets > 0;
+        ConfirmUnlockButton.Visibility = Visibility.Visible;
+        ConfirmUnlockButton.IsEnabled = canSend;
+        if (_roundsUsed == 0)
+        {
+            ConfirmUnlockButton.Content = "发给 AI 协商";
+            UnlockTitleText.Text = "倒计时结束。写下理由和期望时长，开始和 AI 协商：";
+        }
+        else if (_roundsUsed >= _flowMaxRounds)
+        {
+            ConfirmUnlockButton.Content = hasOffer ? "已达最大轮数，接受或放弃" : "已达最大轮数，只能放弃";
+            UnlockTitleText.Text = hasOffer
+                ? "协商达到上限。可以接受 AI 的报价，或放弃："
+                : "协商达到上限，这次没有达成一致。只能放弃，稍后再重新发起：";
+        }
+        else if (hasOffer)
+        {
+            ConfirmUnlockButton.Content = "继续协商（再发一条）";
+            UnlockTitleText.Text = "接受 AI 的报价，或继续说明理由/还价：";
+        }
+        else
+        {
+            ConfirmUnlockButton.Content = "再说明一次";
+            UnlockTitleText.Text = "AI 还没同意。可以补充理由或调整期望时长再试试：";
+        }
     }
 
     private void UnlockButton_Click(object sender, RoutedEventArgs e)
@@ -151,12 +199,17 @@ public partial class OverlayWindow : Window
         _flowActive = true;
         _eligibleAt = result.EligibleAt;
         _flowAiEnabled = result.AiEnabled;
+        _roundsUsed = 0;
+        _flowMaxRounds = Math.Max(1, result.AiMaxRounds);
+        _currentOfferMinutes = null;
         UnlockButtonPanel.Visibility = Visibility.Collapsed;
         UnlockFlowPanel.Visibility = Visibility.Visible;
         ReasonBox.Text = "";
         FlowErrorText.Text = "";
+        AiReplyPanel.Visibility = Visibility.Collapsed;
+        AiReplyText.Text = "";
         HintText.Text = result.AiEnabled
-            ? $"AI 会先判断理由是否合理，并决定本次给你多少分钟（1–{result.MaxGrantMinutes} 分钟）；通过才会扣券。提交的理由会发送到你所配置的 AI 服务，到点后会重新拦截。"
+            ? $"先等完倒计时，再写理由和期望时长与 AI 协商（最多 {_flowMaxRounds} 轮，本次最多 {result.MaxGrantMinutes} 分钟）。只有你接受 AI 的报价后才会扣券并开始计时，到点重新拦截；协商内容会发送给所配置的 AI 服务。"
             : "解锁券每天只有几张。写清理由，是对明天的自己负责。";
         UpdateCountdown();
         ReasonBox.Focus();
@@ -173,7 +226,7 @@ public partial class OverlayWindow : Window
     {
         if (ReasonHintText is null) return;
         ReasonHintText.Text = _flowAiEnabled
-            ? $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里；提交时会发送给所配置的 AI 服务。"
+            ? $"{ReasonBox.Text.Length} / 200 · 说明理由和期望时长；提交内容和协商记录会发送给所配置的 AI 服务。"
             : $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里，只保存在本机。";
         if (FlowErrorText is not null && FlowErrorText.Text.Length > 0) FlowErrorText.Text = "";
     }
@@ -182,24 +235,67 @@ public partial class OverlayWindow : Window
     {
         if (_decision is null || _unlockInProgress) return;
         var target = _decision.Target;
+        if (_flowAiEnabled)
+        {
+            if (string.IsNullOrWhiteSpace(ReasonBox.Text))
+            {
+                FlowErrorText.Text = "请先写下你的理由和期望时长，例如“要查一条资料，大概 5 分钟”。";
+                ReasonBox.Focus();
+                return;
+            }
+            if (_roundsUsed >= _flowMaxRounds)
+            {
+                FlowErrorText.Text = "已经达到本次协商的最大轮数。可以接受 AI 已有报价，或放弃。";
+                return;
+            }
+            _unlockInProgress = true;
+            FlowErrorText.Text = "";
+            UpdateCountdown();
+            try
+            {
+                var reply = await _service.NegotiateAsync(target, ReasonBox.Text);
+                if (_decision?.Target != target) return;
+                if (!reply.Success)
+                {
+                    FlowErrorText.Text = reply.Error ?? "这次没有成功发送给 AI。";
+                    return;
+                }
+                _roundsUsed = reply.Round;
+                _flowMaxRounds = Math.Max(1, reply.MaxRounds);
+                _currentOfferMinutes = reply.HasOffer ? reply.OfferedMinutes : (int?)null;
+                ShowAiReply(reply);
+                ReasonBox.Text = "";
+                FlowErrorText.Text = "";
+                ReasonBox.Focus();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("negotiation failed: " + ex);
+                FlowErrorText.Text = "协商请求失败：" + ex.Message;
+            }
+            finally
+            {
+                _unlockInProgress = false;
+                if (_decision?.Target == target) UpdateCountdown();
+            }
+            return;
+        }
+
         _unlockInProgress = true;
-        ReasonBox.IsEnabled = false;
-        CancelUnlockButton.IsEnabled = false;
         FlowErrorText.Text = "";
         UpdateCountdown();
         try
         {
-            var result = await _service.CompleteUnlockAsync(target, ReasonBox.Text);
+            var result = _service.CompleteUnlockWithoutAi(target, ReasonBox.Text);
             if (result.Success)
             {
-                AppLog.Write($"unlock {result.Target} for {result.DurationMinutes} min" + (result.AiChecked ? " (AI approved)" : ""));
+                AppLog.Write($"unlock {result.Target} for {result.DurationMinutes} min");
                 HideOverlay();
                 return;
             }
             if (_decision?.Target == target)
             {
                 FlowErrorText.Text = result.Error ?? "解锁没有成功。";
-                if (result.AiRejected) AppLog.Write($"AI rejected unlock request for {target}");
             }
         }
         catch (Exception ex)
@@ -210,8 +306,57 @@ public partial class OverlayWindow : Window
         finally
         {
             _unlockInProgress = false;
-            ReasonBox.IsEnabled = true;
-            CancelUnlockButton.IsEnabled = true;
+            if (_decision?.Target == target) UpdateCountdown();
+        }
+    }
+
+    private void ShowAiReply(NegotiationReply reply)
+    {
+        AiReplyPanel.Visibility = Visibility.Visible;
+        if (!reply.AiChecked)
+        {
+            AiReplyTitleText.Text = "AI 暂时不可用 · 备用放行报价";
+            AiReplyText.Text = $"按备用设置，可以给你 {reply.OfferedMinutes} 分钟。\n{reply.AiComment}";
+            return;
+        }
+        if (reply.HasOffer)
+        {
+            AiReplyTitleText.Text = $"AI 的报价 · 第 {reply.Round}/{reply.MaxRounds} 轮";
+            AiReplyText.Text = $"可以给你 {reply.OfferedMinutes} 分钟。\n{reply.AiComment}";
+        }
+        else
+        {
+            AiReplyTitleText.Text = $"AI 没有同意 · 第 {reply.Round}/{reply.MaxRounds} 轮";
+            AiReplyText.Text = reply.AiComment;
+        }
+    }
+
+    private void AcceptOffer_Click(object sender, RoutedEventArgs e)
+    {
+        if (_decision is null || !_flowAiEnabled || _unlockInProgress || _currentOfferMinutes is not > 0) return;
+        var target = _decision.Target;
+        _unlockInProgress = true;
+        FlowErrorText.Text = "";
+        UpdateCountdown();
+        try
+        {
+            var result = _service.AcceptNegotiationOffer(target);
+            if (result.Success)
+            {
+                AppLog.Write($"unlock {result.Target} for {result.DurationMinutes} min (negotiated, rounds={_roundsUsed}, aiChecked={result.AiChecked})");
+                HideOverlay();
+                return;
+            }
+            FlowErrorText.Text = result.Error ?? "接受报价没有成功。";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("accept offer failed: " + ex);
+            FlowErrorText.Text = "接受报价失败：" + ex.Message;
+        }
+        finally
+        {
+            _unlockInProgress = false;
             if (_decision?.Target == target) UpdateCountdown();
         }
     }
@@ -221,11 +366,17 @@ public partial class OverlayWindow : Window
         _flowActive = false;
         _unlockInProgress = false;
         _flowAiEnabled = false;
+        _roundsUsed = 0;
+        _flowMaxRounds = 0;
+        _currentOfferMinutes = null;
         if (UnlockFlowPanel is null) return;
         UnlockFlowPanel.Visibility = Visibility.Collapsed;
         UnlockButtonPanel.Visibility = Visibility.Visible;
         FlowErrorText.Text = "";
         ConfirmUnlockButton.IsEnabled = false;
+        AcceptOfferButton.Visibility = Visibility.Collapsed;
+        AiReplyPanel.Visibility = Visibility.Collapsed;
+        AiReplyText.Text = "";
         ReasonBox.Text = "";
     }
 

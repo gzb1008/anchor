@@ -65,7 +65,7 @@
                 </Border>
 
                 <TextBlock x:Name="HintText" Text="切换到其他应用，就可以继续手头的事。" Foreground="{StaticResource MutedBrush}" FontSize="12"
-                           HorizontalAlignment="Center" Margin="0,18,0,0" TextAlignment="Center"/>
+                           HorizontalAlignment="Center" Margin="0,18,0,0" TextAlignment="Center" TextWrapping="Wrap"/>
 
                 <StackPanel x:Name="UnlockButtonPanel" HorizontalAlignment="Center" Margin="0,20,0,0">
                     <Button x:Name="UnlockButton" Style="{StaticResource PrimaryButton}" Padding="28,13" FontSize="14"
@@ -77,8 +77,15 @@
                     <TextBox x:Name="ReasonBox" Style="{StaticResource InputBox}" Height="78" Margin="0,10,0,0" AcceptsReturn="True"
                              TextWrapping="Wrap" MaxLength="200" VerticalScrollBarVisibility="Auto" TextChanged="ReasonBox_TextChanged"/>
                     <TextBlock x:Name="ReasonHintText" Text="0 / 200 · 理由会留在今天的记录里，只保存在本机。" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0"/>
+                    <Border x:Name="AiReplyPanel" Visibility="Collapsed" Background="#0E1A20" BorderBrush="#1D4440" BorderThickness="1" CornerRadius="10" Padding="13,10" Margin="0,12,0,0">
+                        <StackPanel>
+                            <TextBlock x:Name="AiReplyTitleText" Foreground="#99F6E4" FontSize="12" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="AiReplyText" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,5,0,0" TextWrapping="Wrap" LineHeight="20"/>
+                        </StackPanel>
+                    </Border>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,16,0,0">
                         <Button x:Name="CancelUnlockButton" Style="{StaticResource GhostButton}" Content="算了，先不用" Margin="0,0,10,0" Click="CancelUnlock_Click"/>
+                        <Button x:Name="AcceptOfferButton" Style="{StaticResource PrimaryButton}" Content="接受报价" Margin="0,0,10,0" Visibility="Collapsed" Click="AcceptOffer_Click"/>
                         <Button x:Name="ConfirmUnlockButton" Style="{StaticResource PrimaryButton}" Content="等待 60 秒…" IsEnabled="False" Click="ConfirmUnlock_Click"/>
                     </StackPanel>
                     <TextBlock x:Name="FlowErrorText" Text="" Foreground="{StaticResource DangerBrush}" FontSize="12" HorizontalAlignment="Center"

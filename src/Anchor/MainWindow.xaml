@@ -437,8 +437,44 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
+                                    <TextBlock Text="统一夜间禁用（所有规则）" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="每天到了设定时段，所有已启用的应用与网站规则都会被拦截——不管当天额度还剩多少、也不管是否在别的禁用时段。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
+                                        <CheckBox x:Name="NightLockCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="启用统一夜间禁用（默认 00:00–07:00，每天重复）" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
+                                            <TextBlock Text="只对已启用的应用/网站规则生效。时段内可以通过 AI 协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Margin="0,16,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                            <TextBlock Text="开始时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="NightStartBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="结束时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="NightEndBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="24 小时制，每天重复。结束时间早于开始时间表示跨午夜（例如 23:00–07:00）。AI 协商或解锁券批准的分钟数到期后，如果仍处于夜间时段会再次被拦截；到结束时间后恢复按各规则自己的限额/时段判断。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存夜间设置" Click="SaveNightLock_Click"/>
+                                        <TextBlock x:Name="NightSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
                                     <TextBlock Text="AI 解锁审核（可选）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="开启后，点确认解锁时先把理由交给 AI 判断；AI 认为合理才会扣券并放行，同时给出本次继续使用的分钟数（1–单次上限，到点重新拦截）。拒绝或连不上时不扣券。"
+                                    <TextBlock Text="开启后，点确认解锁时先和 AI 多轮协商：你写理由和期望时长，AI 可以同意并给出分钟数、还价给更短时间或拒绝；你可以接受报价、继续说明或放弃。只有你接受报价后才扣券并按最终分钟数解锁，到点重新拦截。拒绝或连不上时不扣券。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
                                     <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
                                         <CheckBox x:Name="AiEnabledCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
@@ -475,13 +511,21 @@
                                         <CheckBox x:Name="AiFallbackCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
                                         <StackPanel Margin="13,0,0,0">
                                             <TextBlock Text="AI 不可用时，仍按“写理由”放行" Foreground="{StaticResource TextBrush}" FontSize="13"/>
-                                            <TextBlock Text="关闭（默认）：AI 超时、报错或回答格式不对时暂时不允许解锁且不扣券，已等待的倒计时仍然有效，可以稍后重试。"
+                                            <TextBlock Text="关闭（默认）：AI 超时、报错或回答格式不对时暂时不允许解锁且不扣券；已等待的倒计时和 AI 已有报价仍然有效，可以稍后重试。打开后 AI 不可用时会提出按单次上限放行的报价，仍需你接受并扣一张券。"
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <StackPanel Width="170">
+                                            <TextBlock Text="最多协商轮数（1–10）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="AiMaxRoundsBox" Style="{StaticResource InputBox}" Height="38"/>
+                                        </StackPanel>
+                                        <TextBlock Text="一个解锁流程里你最多能向 AI 发几条消息。达到上限后只能接受 AI 已有的报价或放弃；重新发起解锁会从第一轮开始。"
+                                                   Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="14,0,0,7" VerticalAlignment="Bottom" TextWrapping="Wrap" MaxWidth="560"/>
+                                    </StackPanel>
                                     <Border Background="#111C24" CornerRadius="11" Padding="13,11" Margin="0,15,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
                                         <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19">
-                                            隐私提醒：开启后，每次提交解锁都会把受限对象名称、今日已用时长、当前时间和你写的理由发送到上面填写的 AI 服务；解锁记录页会保存 AI 的结论与评语。请只使用你信任的服务，或改用本机 Ollama 以避免理由离开这台电脑。
+                                            隐私提醒：开启后，每次向 AI 提交协商消息都会把消息内容（理由、期望时长、还价说明）、之前的协商记录、受限对象名称、今日已用时长、当前时间和是否处于夜间禁用时段发送到上面填写的 AI 服务；解锁记录页会保存最终接受报价的结论与评语。请只使用你信任的服务，或改用本机 Ollama 以避免协商内容离开这台电脑。
                                         </TextBlock>
                                     </Border>
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
