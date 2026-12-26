@@ -62,11 +62,12 @@ public partial class MainWindow : Window
         {
             "apps" => NavApps,
             "sites" => NavSites,
+            "night" => NavNight,
             "unlocks" => NavUnlocks,
             "settings" => NavSettings,
             _ => NavOverview,
         };
-        section = section == "apps" || section == "sites" || section == "unlocks" || section == "settings" ? section : "overview";
+        section = section == "apps" || section == "sites" || section == "night" || section == "unlocks" || section == "settings" ? section : "overview";
         if (target.IsChecked == true) ApplySection(section);
         else target.IsChecked = true;
     }
@@ -76,6 +77,7 @@ public partial class MainWindow : Window
         if (!_loaded) return;
         if (ReferenceEquals(sender, NavApps)) ApplySection("apps");
         else if (ReferenceEquals(sender, NavSites)) ApplySection("sites");
+        else if (ReferenceEquals(sender, NavNight)) ApplySection("night");
         else if (ReferenceEquals(sender, NavUnlocks)) ApplySection("unlocks");
         else if (ReferenceEquals(sender, NavSettings)) ApplySection("settings");
         else ApplySection("overview");
@@ -87,6 +89,7 @@ public partial class MainWindow : Window
         OverviewPanel.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
         AppRulesPanel.Visibility = section == "apps" ? Visibility.Visible : Visibility.Collapsed;
         SiteRulesPanel.Visibility = section == "sites" ? Visibility.Visible : Visibility.Collapsed;
+        NightPanel.Visibility = section == "night" ? Visibility.Visible : Visibility.Collapsed;
         UnlockPanel.Visibility = section == "unlocks" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
         switch (section)
@@ -98,6 +101,11 @@ public partial class MainWindow : Window
             case "sites":
                 PageTitle.Text = "网站规则";
                 PageSubtitle.Text = "浏览器里的时间，也算数。";
+                break;
+            case "night":
+                PageTitle.Text = "统一夜间禁用";
+                PageSubtitle.Text = "所有受管的应用和网站，到点一起休息。";
+                LoadNightFields();
                 break;
             case "unlocks":
                 PageTitle.Text = "今日解锁记录";
@@ -213,6 +221,7 @@ public partial class MainWindow : Window
                 nightLine + "\n" + aiLine;
 
             SyncUnlockRecords(usage);
+            UpdateNightHero(cfg, now);
 
             DataDirBox.Text = _service.RootDir;
             DataFilesHint.Text = $"今日文件：usage-{usage.Date}.json · 规则与设置：config.json";
@@ -479,12 +488,16 @@ public partial class MainWindow : Window
             AiFallbackCheck.IsChecked = ai.AllowWhenUnavailable;
             AiMaxRoundsBox.Text = Math.Clamp(ai.MaxRounds, 1, 10).ToString();
             AiSavedText.Text = "";
-            var night = latest.NightLock ?? new NightLockConfig();
-            NightLockCheck.IsChecked = night.Enabled;
-            NightStartBox.Text = night.Start;
-            NightEndBox.Text = night.End;
-            NightSavedText.Text = "";
         }));
+    }
+
+    private void LoadNightFields()
+    {
+        var night = _service.Config.NightLock ?? new NightLockConfig();
+        NightLockCheck.IsChecked = night.Enabled;
+        NightStartBox.Text = night.Start;
+        NightEndBox.Text = night.End;
+        NightSavedText.Text = "";
     }
 
     private void SaveNightLock_Click(object sender, RoutedEventArgs e)
@@ -707,6 +720,39 @@ public partial class MainWindow : Window
         foreach (var pair in map)
             if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) return pair.Value;
         return 0;
+    }
+
+    private void UpdateNightHero(AnchorConfig cfg, DateTime now)
+    {
+        var night = cfg.NightLock ?? new NightLockConfig();
+        var enabledApps = cfg.AppRules.Count(r => r.Enabled);
+        var enabledSites = cfg.SiteRules.Count(r => r.Enabled);
+        NightHeroRules.Text = $"受影响的已启用规则：{enabledApps} 条应用 · {enabledSites} 条网站";
+        if (!night.Enabled)
+        {
+            NightHeroBadge.Background = (Brush)FindResource("SurfaceAltBrush");
+            NightHeroBadgeText.Foreground = (Brush)FindResource("MutedBrush");
+            NightHeroBadgeText.Text = "NIGHT · 已关闭";
+            NightHeroTitle.Text = "统一夜间禁用已关闭。";
+            NightHeroSubtitle.Text = "开启后，所有已启用的应用和网站规则会在设定时段一起被拦截，不管当天额度是否用完。";
+            return;
+        }
+        if (RuleEvaluator.IsNightLockActive(cfg, now))
+        {
+            NightHeroBadge.Background = (Brush)FindResource("AmberBgBrush");
+            NightHeroBadgeText.Foreground = (Brush)FindResource("AmberBrush");
+            NightHeroBadgeText.Text = "NIGHT · 生效中";
+            NightHeroTitle.Text = "现在是统一夜间禁用时段。";
+            NightHeroSubtitle.Text = $"每天 {night.Start}–{night.End}，所有已启用的规则都会被拦截。到 {night.End} 结束；能否临时继续由多轮 AI 协商或普通解锁券决定，批准的分钟数一到会再次拦截。";
+        }
+        else
+        {
+            NightHeroBadge.Background = (Brush)FindResource("AccentDimBrush");
+            NightHeroBadgeText.Foreground = (Brush)FindResource("AccentSoftBrush");
+            NightHeroBadgeText.Text = "NIGHT · 已就绪";
+            NightHeroTitle.Text = $"每天 {night.Start}–{night.End}，一起休息。";
+            NightHeroSubtitle.Text = $"下一个夜间时段从 {night.Start} 开始：届时所有已启用的应用和网站规则都会被拦截，不管当天额度还剩多少。到 {night.End} 后恢复各规则自己的判断。";
+        }
     }
 
     /// <summary>Compact duration for the four narrow overview cards (e.g. "1 小时 12 分").</summary>

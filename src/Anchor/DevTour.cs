@@ -25,6 +25,7 @@ internal static class UiTour
                      {
                          ("apps", "02-app-rules.png"),
                          ("sites", "03-site-rules.png"),
+                         ("night", "03b-night-lock.png"),
                          ("unlocks", "04-unlock-records.png"),
                          ("settings", "05-settings.png"),
                      })

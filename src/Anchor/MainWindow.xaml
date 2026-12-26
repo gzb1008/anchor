@@ -50,6 +50,8 @@
                                      Content="应用规则" Tag="&#xE71D;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavSites" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="网站规则" Tag="&#xE774;" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavNight" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="统一夜间" Tag="&#xE708;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavUnlocks" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="解锁记录" Tag="&#xE81C;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavSettings" Style="{StaticResource NavStyle}" GroupName="MainNav"
@@ -351,6 +353,85 @@
                                        Foreground="{StaticResource MutedBrush}" FontSize="13" Margin="0,4,0,10" TextWrapping="Wrap"/>
                         </StackPanel>
 
+                        <!-- ================= NIGHT LOCK ================= -->
+                        <StackPanel x:Name="NightPanel" Visibility="Collapsed">
+                            <Border CornerRadius="20" Padding="28,25" BorderBrush="#21423F" BorderThickness="1">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#14282E" Offset="0"/>
+                                        <GradientStop Color="#0F1D22" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="160"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <Border x:Name="NightHeroBadge" Background="{StaticResource AccentDimBrush}" CornerRadius="6" Padding="9,4" HorizontalAlignment="Left" BorderBrush="#1C514B" BorderThickness="1">
+                                            <TextBlock x:Name="NightHeroBadgeText" Text="NIGHT · 夜间" Foreground="{StaticResource AccentSoftBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                        </Border>
+                                        <TextBlock x:Name="NightHeroTitle" Text="统一夜间禁用已开启。" FontSize="27" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,13,0,0" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="NightHeroSubtitle" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="21" MaxWidth="560" HorizontalAlignment="Left"/>
+                                        <TextBlock x:Name="NightHeroRules" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0"/>
+                                    </StackPanel>
+                                    <Grid Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Width="150" Height="150">
+                                        <Ellipse Width="146" Height="146" Stroke="#1D4442" StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Ellipse Width="108" Height="108" Stroke="#22534F" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <TextBlock Text="&#xE708;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="50" Foreground="{StaticResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,16,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="统一夜间禁用（所有规则）" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="每天到了设定时段，所有已启用的应用与网站规则都会被拦截——不管当天额度还剩多少、也不管是否在别的禁用时段。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
+                                        <CheckBox x:Name="NightLockCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="启用统一夜间禁用（默认 00:00–07:00，每天重复）" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
+                                            <TextBlock Text="只对已启用的应用/网站规则生效。时段内可以通过 AI 多轮协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Margin="0,16,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                            <TextBlock Text="开始时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="NightStartBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="结束时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="NightEndBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="24 小时制，每天重复。结束时间早于开始时间表示跨午夜（例如 23:00–07:00）。AI 协商或解锁券批准的分钟数到期后，如果仍处于夜间时段会再次被拦截；到结束时间后恢复按各规则自己的限额/时段判断。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存夜间设置" Click="SaveNightLock_Click"/>
+                                        <TextBlock x:Name="NightSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="夜间怎么解锁" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,9,0,0" LineHeight="22" TextWrapping="Wrap">
+                                        夜间不是完全锁死：AI 协商开着时，走完多轮协商并点「接受报价并解锁」、消耗一张解锁券后，可按 AI 最终给的分钟数临时继续；AI 关闭时走普通解锁券流程（写非空理由 + 扣一张券）；AI 不可用且未打开备用放行时，夜间同样不能解锁。
+                                    </TextBlock>
+                                    <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" LineHeight="22" TextWrapping="Wrap">
+                                        夜间提交给 AI 的上下文会注明当前处于统一夜间禁用时段，要求它更严格地只批准确实紧急必要的事，并只给刚好够用的分钟数。批准分钟数一到，如果还在夜间时段，会立即再次拦截；如果解锁横跨午夜，它会正常用到自己的到期时间，不会在 00:00 被提前打断。
+                                    </TextBlock>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
                         <!-- ================= UNLOCK RECORDS ================= -->
                         <StackPanel x:Name="UnlockPanel" Visibility="Collapsed">
                             <Border Style="{StaticResource Card}" Padding="22,19">
@@ -431,42 +512,6 @@
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存解锁设置" Click="SaveUnlockSettings_Click"/>
                                         <TextBlock x:Name="UnlockSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
-                                    </StackPanel>
-                                </StackPanel>
-                            </Border>
-
-                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="统一夜间禁用（所有规则）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="每天到了设定时段，所有已启用的应用与网站规则都会被拦截——不管当天额度还剩多少、也不管是否在别的禁用时段。"
-                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
-                                        <CheckBox x:Name="NightLockCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
-                                        <StackPanel Margin="13,0,0,0">
-                                            <TextBlock Text="启用统一夜间禁用（默认 00:00–07:00，每天重复）" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
-                                            <TextBlock Text="只对已启用的应用/网站规则生效。时段内可以通过 AI 协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
-                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </StackPanel>
-                                    <Grid Margin="0,16,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
-                                            <TextBlock Text="开始时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
-                                            <TextBox x:Name="NightStartBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1">
-                                            <TextBlock Text="结束时间（HH:mm）" Style="{StaticResource FieldLabel}"/>
-                                            <TextBox x:Name="NightEndBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
-                                        </StackPanel>
-                                    </Grid>
-                                    <TextBlock Text="24 小时制，每天重复。结束时间早于开始时间表示跨午夜（例如 23:00–07:00）。AI 协商或解锁券批准的分钟数到期后，如果仍处于夜间时段会再次被拦截；到结束时间后恢复按各规则自己的限额/时段判断。"
-                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
-                                        <Button Style="{StaticResource PrimaryButton}" Content="保存夜间设置" Click="SaveNightLock_Click"/>
-                                        <TextBlock x:Name="NightSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
