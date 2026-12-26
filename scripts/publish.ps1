@@ -33,3 +33,14 @@ Write-Host "Release zip:    $zip"
 Get-ChildItem $appDir | Select-Object Name, Length | Format-Table -AutoSize
 $zipItem = Get-Item $zip
 Write-Host ("Zip size: {0:N1} MB" -f ($zipItem.Length / 1MB))
+
+# Checksums so users can verify what they downloaded and confirm SmartScreen warnings are for the expected file.
+$zipHash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+$exeHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $appDir 'Anchor.exe')).Hash.ToLower()
+$checksumFile = Join-Path $dist 'SHA256SUMS.txt'
+@(
+    "$zipHash  Anchor-v0.1.0-win-x64.zip",
+    "$exeHash  Anchor/Anchor.exe"
+) | Set-Content -Encoding ASCII -LiteralPath $checksumFile
+Write-Host "Checksums:      $checksumFile"
+Get-Content $checksumFile

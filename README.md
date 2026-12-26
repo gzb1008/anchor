@@ -71,6 +71,17 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 
 > 第一次试用建议先挑一个不重要的应用，把限额设成 2 分钟，体验一下到点提醒和解锁流程，再正式使用。
 
+### 首次启动被 SmartScreen 拦了？
+
+如果看到蓝色的「Windows 已保护你的电脑 / Microsoft Defender SmartScreen 阻止了无法识别的应用启动」，这是因为 v0.1 发布包**没有代码签名**，Windows 还不认识它，并不等于 Defender 报毒。
+
+1. 确认来源：只运行本仓库 `dist\Anchor` 里生成的 `Anchor.exe`。发布目录的 `SHA256SUMS.txt` 给出了发布包与 `Anchor.exe` 的 SHA-256，可用 `Get-FileHash -Algorithm SHA256 <文件>` 核对。
+2. 在蓝色窗口里点 **「更多信息」** 展开详情，核对应用名为 `Anchor.exe`，再点 **「仍要运行」**。这是对自己构建的未签名程序的正常放行方式；不需要关闭 SmartScreen、Defender 或给整个目录加排除项。
+3. 如果压缩包是从聊天工具/浏览器下载来的，可能带有“来自其他电脑”的锁定标记：先右键 zip → **属性** → 勾选 **「解除锁定」** → 确定，再重新解压；或对解压后的 `Anchor.exe` 做同样操作（PowerShell：`Unblock-File -Path .\Anchor-v0.1.0-win-x64.zip`）。
+4. 如果提示的不是“无法识别的应用”，而是 Defender 明确报出了威胁名称，或“仍要运行”按钮不出现：先不要绕过，把截图或文件提交记录发给维护者核实。
+
+想彻底去掉这个提示，需要给发布包做 Authenticode 代码签名（OV/EV 证书、Azure Trusted Signing 或面向开源项目的 SignPath 等）并积累信誉；同时建议在 CI 里构建并公布校验值，这些已列入开源发布待办。
+
 ### 方式 B：从源码运行
 
 环境：Windows 10/11、.NET SDK 6.0.x（自带 Windows Desktop 目标包）。v0.1 **没有任何第三方 NuGet 依赖**，离线即可构建；`NuGet.Config` 清空了包源。
