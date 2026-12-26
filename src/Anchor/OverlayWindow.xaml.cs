@@ -124,7 +124,7 @@ public partial class OverlayWindow : Window
         {
             ConfirmUnlockButton.IsEnabled = false;
             ConfirmUnlockButton.Content = _flowAiEnabled ? "AI 正在判断…" : "正在处理…";
-            if (_flowAiEnabled) UnlockTitleText.Text = "AI 正在判断这个理由是否合理，请稍候…";
+            if (_flowAiEnabled) UnlockTitleText.Text = "AI 正在判断这个理由，并商量合适的继续使用时长，请稍候…";
             return;
         }
         ConfirmUnlockButton.IsEnabled = remaining <= 0 && tickets > 0;
@@ -133,7 +133,7 @@ public partial class OverlayWindow : Window
             : tickets > 0 ? (_flowAiEnabled ? "交给 AI 审核" : "用掉 1 张券，继续") : "解锁券已用完";
         UnlockTitleText.Text = remaining > 0
             ? $"先等 {remaining} 秒，再写下理由"
-            : _flowAiEnabled ? "倒计时结束。写好理由后，交给 AI 判断是否合理：" : "倒计时结束。现在写一句理由，再用掉一张券：";
+            : _flowAiEnabled ? "倒计时结束。写好理由后，交给 AI 判断是否合理并决定本次时长：" : "倒计时结束。现在写一句理由，再用掉一张券：";
     }
 
     private void UnlockButton_Click(object sender, RoutedEventArgs e)
@@ -156,7 +156,7 @@ public partial class OverlayWindow : Window
         ReasonBox.Text = "";
         FlowErrorText.Text = "";
         HintText.Text = result.AiEnabled
-            ? "AI 会先判断理由是否合理；通过才会扣券。提交的理由会发送到你所配置的 AI 服务。"
+            ? $"AI 会先判断理由是否合理，并决定本次给你多少分钟（1–{result.MaxGrantMinutes} 分钟）；通过才会扣券。提交的理由会发送到你所配置的 AI 服务，到点后会重新拦截。"
             : "解锁券每天只有几张。写清理由，是对明天的自己负责。";
         UpdateCountdown();
         ReasonBox.Focus();

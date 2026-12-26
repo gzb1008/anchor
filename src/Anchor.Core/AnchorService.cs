@@ -214,6 +214,7 @@ public sealed class AnchorService
             {
                 Success = true, Target = target, EligibleAt = eligibleAt,
                 WaitSeconds = _config.UnlockWaitSeconds, TicketsRemaining = tickets, AiEnabled = aiEnabled,
+                MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes),
             };
         }
     }
@@ -232,7 +233,8 @@ public sealed class AnchorService
             Rollover(now);
             gate = CheckUnlockGateLocked(rawTarget, reason, now);
             if (gate.Failure is not null) return gate.Failure;
-            if (!gate.Ai.Enabled) return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
+            if (!gate.Ai.Enabled)
+                return ApplyUnlockLocked(gate, gate.MaxGrantMinutes, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
         }
 
         AiVerdict verdict;
@@ -242,7 +244,7 @@ public sealed class AnchorService
             {
                 TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
                 Reason = gate.Reason, UsedSeconds = gate.UsedSeconds, LimitMinutes = gate.LimitMinutes,
-                Now = gate.Now, Settings = gate.Ai,
+                MaxGrantMinutes = gate.MaxGrantMinutes, Now = gate.Now, Settings = gate.Ai,
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -255,9 +257,11 @@ public sealed class AnchorService
             var now = _clock();
             Rollover(now);
             var tickets = TicketsRemainingAt(now);
-            if (verdict.Available && verdict.Approved)
+            if (verdict.Available && verdict.Approved && verdict.Minutes > 0)
             {
-                return ApplyUnlockLocked(gate, aiChecked: true, aiApproved: true, aiComment: verdict.Comment,
+                // The model proposes a duration; this machine's configured per-unlock cap is still the hard bound.
+                var grantedMinutes = Math.Clamp(verdict.Minutes, 1, gate.MaxGrantMinutes);
+                return ApplyUnlockLocked(gate, grantedMinutes, aiChecked: true, aiApproved: true, aiComment: verdict.Comment,
                     aiModel: string.IsNullOrWhiteSpace(verdict.Model) ? gate.Ai.Model : verdict.Model);
             }
             if (verdict.Available && !verdict.Approved)
@@ -270,11 +274,13 @@ public sealed class AnchorService
                 };
             }
 
-            var unavailable = verdict.Error ?? "AI 审核暂时不可用。";
+            var unavailable = verdict.Available && verdict.Approved
+                ? "AI 同意解锁但没有给出有效的解锁时长。"
+                : (verdict.Error ?? "AI 审核暂时不可用。");
             if (gate.Ai.AllowWhenUnavailable)
             {
                 // Explicit opt-in fallback: unavailable AI lets a written reason through, but the unlock still costs a ticket.
-                return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false,
+                return ApplyUnlockLocked(gate, gate.MaxGrantMinutes, aiChecked: false, aiApproved: false,
                     aiComment: "AI 审核不可用，已按备用设置放行：" + unavailable, aiModel: "");
             }
             return new UnlockCompleteResult
@@ -294,7 +300,7 @@ public sealed class AnchorService
             Rollover(now);
             var gate = CheckUnlockGateLocked(rawTarget, reason, now);
             if (gate.Failure is not null) return gate.Failure;
-            return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
+            return ApplyUnlockLocked(gate, gate.MaxGrantMinutes, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
         }
     }
 
@@ -337,6 +343,7 @@ public sealed class AnchorService
         }
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         gate.Reason = cleaned;
+        gate.MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes);
 
         var ai = _config.Ai ?? new AiJudgeConfig();
         gate.Ai = new AiJudgeConfig
@@ -365,7 +372,7 @@ public sealed class AnchorService
     }
 
     /// <summary>Re-validates state and writes the grant + record. Must be called while holding _sync.</summary>
-    private UnlockCompleteResult ApplyUnlockLocked(UnlockGate gate, bool aiChecked, bool aiApproved, string aiComment, string aiModel)
+    private UnlockCompleteResult ApplyUnlockLocked(UnlockGate gate, int requestedDurationMinutes, bool aiChecked, bool aiApproved, string aiComment, string aiModel)
     {
         var now = _clock();
         Rollover(now);
@@ -378,12 +385,14 @@ public sealed class AnchorService
         if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || now < eligibleAt)
             return new UnlockCompleteResult { Success = false, Error = "解锁流程已失效，请重新点「使用解锁券」。", Target = target, TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
 
-        var until = now.AddMinutes(_config.UnlockDurationMinutes);
+        // Re-clamp against the current configuration: the cap may have been lowered while the AI was answering.
+        var grantedMinutes = Math.Clamp(requestedDurationMinutes, 1, Math.Max(1, _config.UnlockDurationMinutes));
+        var until = now.AddMinutes(grantedMinutes);
         _usage.UnlockGrants[target] = until;
         var record = new UnlockRecord
         {
             At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,
-            DurationMinutes = _config.UnlockDurationMinutes,
+            DurationMinutes = grantedMinutes,
             AiChecked = aiChecked, AiApproved = aiChecked && aiApproved, AiComment = aiComment ?? "", AiModel = aiModel ?? "",
         };
         _usage.Unlocks.Add(record);
@@ -409,6 +418,7 @@ public sealed class AnchorService
         public int TicketsRemaining { get; set; }
         public int UsedSeconds { get; set; }
         public int LimitMinutes { get; set; }
+        public int MaxGrantMinutes { get; set; } = 15;
         public AiJudgeConfig Ai { get; set; } = new();
     }
 

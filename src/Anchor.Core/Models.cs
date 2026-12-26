@@ -162,6 +162,8 @@ public sealed class UnlockStartResult
     public int WaitSeconds { get; init; }
     public int TicketsRemaining { get; init; }
     public bool AiEnabled { get; init; }
+    /// <summary>Upper bound for one unlock, in minutes. AI may grant any whole number from 1 to this value.</summary>
+    public int MaxGrantMinutes { get; init; }
 }
 
 public sealed class UnlockCompleteResult

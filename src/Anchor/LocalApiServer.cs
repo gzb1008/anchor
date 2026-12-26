@@ -230,6 +230,7 @@ public sealed class LocalApiServer : IDisposable
                     {
                         success = r.Success, error = r.Error, target = r.Target, eligibleAt = r.EligibleAt,
                         waitSeconds = r.WaitSeconds, ticketsRemaining = r.TicketsRemaining, aiEnabled = r.AiEnabled,
+                        maxGrantMinutes = r.MaxGrantMinutes,
                     }, origin, token);
                     return;
                 }

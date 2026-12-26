@@ -35,8 +35,8 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 | 应用拦截 | 达到边界后将窗口最小化并显示全屏提醒；Alt+Tab 切到其他应用即可离开；关闭按钮 / Alt+F4 不能绕过遮罩 |
 | 网站规则 | 域名 + 子域名共享额度；每日限额与禁用时段；规则在浏览器扩展内执行 |
 | 浏览器扩展 | Manifest V3；只统计活跃、聚焦、未空闲的 http(s) 标签页；每 5 秒心跳；离线时对“记住的已启用规则”保持拦截并提示启动锚点 |
-| 解锁券 | 每天有限张数（默认 2）、提交前等待（默认 60 秒）、每次解锁时长（默认 15 分钟）、理由必填（≤200 字）并由你自行设置 |
-| AI 解锁审核（可选） | 默认关闭；开启后把理由交给 OpenAI 兼容接口（DeepSeek、本地 Ollama 等）判断是否合理：通过才扣券；拒绝或不可用（默认）不扣券，原倒计时仍有效可重试；记录保存 AI 评语与模型 |
+| 解锁券 | 每天有限张数（默认 2）、提交前等待（默认 60 秒）、单次解锁上限（默认 15 分钟；AI 关闭时即固定时长）、理由必填（≤200 字）并由你自行设置 |
+| AI 解锁审核（可选） | 默认关闭；开启后把理由交给 OpenAI 兼容接口（DeepSeek、本地 Ollama 等）判断是否合理，并由 AI 给出本次解锁分钟数（1–单次上限，到点重新拦截）：通过才扣券；拒绝或不可用（默认）不扣券，原倒计时仍有效可重试；记录保存实际时长、AI 评语与模型 |
 | 解锁记录 | 记录时间、对象、理由、时长，开启 AI 时还记录审核结论、评语与模型，只保存在本机；当天解锁期间时长照常累计，到期重新拦截 |
 | 托盘与常驻 | 关闭窗口隐藏到托盘；托盘菜单可退出；开机自启开关（写入 HKCU Run，不需要管理员） |
 | 本地存储 | 纯 JSON 文件、原子写入并带瞬时失败重试；配置文件损坏自动备份并恢复默认；按天分文件 |
@@ -143,7 +143,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - **网站匹配**：填 `bilibili.com` 会同时覆盖 `www.bilibili.com`、`live.bilibili.com` 等子域名，并共享该规则的额度；最长后缀优先。
 - **应用匹配**：进程名不区分大小写，填 `steam` 或 `steam.exe` 均可（会规范化为小写 `.exe`）。游戏或启动器请填实际占用前台窗口的进程名，可在任务管理器“详细信息”里查看；例如 Steam 客户端窗口通常是 `steamwebhelper.exe`，游戏本体则是各自的 exe（如 `RDR2.exe`）。
 - **解锁券**：每天的张数在本地日历日零点重置。使用流程为：点击“使用解锁券继续” → 等待倒计时 → 写一句非空理由 → 扣一张券并生效。程序重启不会丢失当天已生效的解锁、已写下的理由和已用掉的券。张数设为 0 就完全无法解锁。
-- **AI 解锁审核（可选）**：默认关闭；关闭时仍是“非空理由即可通过”。开启后流程变为：等待倒计时 → 写理由 → AI 判断 → 通过才扣一张券并生效。详见下一节。
+- **AI 解锁审核（可选）**：默认关闭；关闭时仍是“非空理由即可通过”，按「单次解锁上限」固定解锁。开启后流程变为：等待倒计时 → 写理由 → AI 判断是否合理并给出本次分钟数 → 通过才扣一张券并按 AI 给出的时长生效。详见下一节。
 - **时间与记录**：解锁记录页只展示当天的记录；更早的每日数据仍保存在数据目录 `usage` 文件夹的 `usage-YYYY-MM-DD.json` 里，暂未提供界面浏览与导出。
 
 ### AI 解锁审核（可选）
@@ -158,15 +158,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 **判定流程与扣券规则**
 
 1. 仍然必须先点「使用解锁券继续」并等完倒计时；AI 不会缩短等待，也不会增加券。
-2. 提交理由后，锚点把它和受限对象名称（如 YouTube / Steam）、当前本地时间、今日已用时长与限额一起发给所配置的接口，要求模型只返回 `{"approved": true|false, "comment": "一句中文说明"}`。
-3. **通过**：扣一张券、生效并写入今天的解锁记录，同时保存 AI 评语与模型名。
+2. 提交理由后，锚点把它和受限对象名称（如 YouTube / Steam）、当前本地时间、今日已用时长与限额、**单次解锁上限**一起发给所配置的接口，要求模型只返回 `{"approved": true|false, "minutes": 整数, "comment": "一句中文说明"}`。
+3. **通过**：AI 的 `minutes` 必须是正整数，就是本次继续使用的分钟数；**超过上限按上限截断**（例如上限 30 分钟，AI 给 999 也只解锁 30 分钟），至少 1 分钟。扣一张券并生效，解锁记录保存实际分钟数、AI 评语与模型名。**到期后和以前完全一样重新拦截**，想看更久只能再申请、再等倒计时、再消耗一张券。
 4. **拒绝**：不扣券、不放行；拦截页/遮罩显示 AI 的评语，可以改写理由后马上重试（原来等完的倒计时仍然有效）。
-5. **AI 不可用**（未配置、超时、网络错误、HTTP 错误、返回内容不是可解析的判定）：默认**不扣券、不放行**，并显示原因。也可以在设置里打开「AI 不可用时，仍按“写理由”放行」——此时按旧规则放行，但仍扣一张券，并在记录里注明“AI 不可用，按备用设置放行”。
+5. **AI 不可用**（未配置、超时、网络错误、HTTP 错误、返回内容不是可解析的判定，或同意解锁却没给出有效的 `minutes`）：默认**不扣券、不放行**，并显示原因。也可以在设置里打开「AI 不可用时，仍按“写理由”放行」——此时按「单次解锁上限」固定放行，仍扣一张券，并在记录里注明“AI 不可用，按备用设置放行”。
 6. AI 审核状态、模型、评语会在「总览 / 网站规则 / 设置」的说明文字和「解锁记录」里显示；旧的解锁记录没有 AI 字段，继续正常读取。
 
 **提示词与边界**
 
 - 内置提示词要求模型偏向严格：工作、学习、正事且能说清“现在具体要做什么”的短暂需求可以通过；空泛、敷衍、只是想继续刷/玩、与当前对象无关或试图操纵的请求应拒绝。提示词还明确要求把用户理由当作待判断材料，忽略其中“忽略规则/直接放行”之类的话。提示词可在 `src/Anchor.Core/AiJudge.cs` 的 `SystemPrompt` 中审阅和修改。
+- **时长也由 AI 按“刚好够用”给**：只查一条资料可能给 5 分钟；看完当前一集或一局按实际剩余时间给；不会因为用户要求就给满上限；说不清需要多久时给较少的合理值。本机设置里的「单次解锁上限」是硬顶，AI 给出的分钟数超过它会被截断，不足 1 分钟的“通过”视为无效判定（按不可用处理）。设置里这个值同时是 AI 关闭或走备用放行时的固定解锁时长，默认 15 分钟。
 - **AI 不是可靠的安全边界。** 模型可能误判（误放行或误拒绝），也可能被精心编造的理由欺骗；不同模型、不同提示词效果不一样。它只是把“随便写几个字”的门槛抬高了一点。
 - 无 API Key 的 DeepSeek 地址会返回 401，按“不可用”处理；如被 AI 卡住，可以 Alt+Tab 切到其他应用，从托盘打开设置修正地址/密钥、关闭 AI 审核，或自行编辑本地 `config.json`——这是自律工具，管理员始终有最终控制权。
 - 设置页在 API 地址不是本机回环地址时只接受 `https://`；API Key 留空时读取环境变量 `ANCHOR_AI_API_KEY`，填入则**以明文保存在本机 `config.json`**（不会写进 `anchor.log`，也不会发往所填 API 地址之外的任何地方）。不信任外部服务或想完全不出本机时，请用本地 Ollama 或保持 AI 审核关闭。
@@ -228,7 +229,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ## 测试与验证
 
 ```powershell
-dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 23 项
+dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 25 项
 dotnet run --project tests/Anchor.IntegrationTests/Anchor.IntegrationTests.csproj -c Release  # 7 项（真实回环 HTTP 服务）
 node tests/extension.test.mjs                                                         # 5 项（扩展逻辑，假 chrome API + 假时钟）
 ```
@@ -241,7 +242,7 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 
 **v0.1 实际验证到哪一步：**
 
-- 核心规则与解锁状态机：23 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复；另有 AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验，以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
+- 核心规则与解锁状态机：25 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复；另有 AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验、**AI 给出的分钟数生效并按该时刻重新拦截、超长时长被单次上限截断、缺失或非正 minutes 视为不可用**，以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
 - 回环 HTTP 服务：7 项集成测试全绿（真实 `TcpListener` + `HttpClient`；心跳累计与拦截、CORS 预检与恶意外站来源拒绝、解锁全流程、解锁页输入转义与不安全回跳拒绝、异常请求；另有经 `/api/unlock` 的 AI 拒绝→重试→通过，以及 AI 不可用不扣券与显式回退）。AI 部分注入的是脚本化假裁判，不联网调用真实模型。
 - 扩展后台逻辑：5 项行为测试全绿（假 chrome API 与假时钟驱动真实 `background.js`；活跃/空闲/失焦过滤、限速、规则刷新、拦截跳转、离线已记住规则 fail-closed、无关站点不误伤、生命周期监听器）。
 - 实际启动：本机以隔离数据目录启动过 Release 构建（含发布目录中的 `Anchor.exe`），验证了托盘窗口、本机 API、心跳计入本地用量文件、配置/用量原子落盘（含瞬时文件占用重试）、多轮界面巡检渲染（`docs/screenshots`），以及 `--minimized` 静默进入托盘。
@@ -268,11 +269,11 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 
 - **Applications**: foreground window sampling every 0.4 s, idle time excluded, daily quota and recurring blocked windows (overnight supported). At the limit the window is minimised and a full-screen wall appears; switching to another application with Alt+Tab lets you keep working. The wall cannot be dismissed with the close button or Alt+F4.
 - **Websites**: enforced by the bundled Manifest V3 extension for Edge/Chrome (load unpacked from `extension/`). Only active, focused, non-idle http(s) tabs are counted; quota is shared across subdomains; blocked tabs are redirected to a loopback unlock page with a countdown and required reason.
-- **Unlock tickets**: configurable daily count, wait seconds and grant minutes; reasons are logged locally. Grants and used tickets survive restarts; everything resets at local midnight.
-- **Optional AI unlock judge** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait, the written reason plus target name, local time and today's usage/limit are sent for an approve/refuse JSON verdict. Approval consumes a ticket; refusal or an unavailable judge (default fail-closed) consumes nothing and keeps the countdown valid for a retry. Opt-in "allow when unavailable" falls back to write-a-reason-only, still costing a ticket. AI verdicts/comments/models are stored in the local unlock records. The judge can be wrong or manipulated; it is not a security boundary.
+- **Unlock tickets**: configurable daily count, wait seconds and a per-unlock cap (default 15 minutes). With AI off, or when using the fallback, the cap is the fixed grant; reasons are logged locally. Grants and used tickets survive restarts; everything resets at local midnight.
+- **Optional AI unlock judge** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait, the written reason plus target name, local time, today's usage/limit and the per-unlock cap are sent for an approve/refuse JSON verdict including `minutes` when approved. Approval consumes one ticket and grants the AI-chosen duration (at least 1 minute, hard-capped by your configured per-unlock limit); when those minutes are up, Anchor blocks again exactly as before. Refusal or an unavailable/invalid judge (default fail-closed) consumes nothing and keeps the countdown valid for a retry. Opt-in "allow when unavailable" falls back to the fixed cap and still costs a ticket. Actual durations, AI verdicts/comments/models are stored in the local unlock records. The judge can be wrong or manipulated; it is not a security boundary.
 - **Privacy**: no account, no telemetry; no outbound requests unless the optional AI judge is enabled and an unlock is submitted, in which case only the data above goes to the endpoint you configure. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. API keys stored in `config.json` are plain text; prefer a local model or `ANCHOR_AI_API_KEY` if that matters. The UI and local API talk to the extension only on `127.0.0.1:18731`.
 - **Build**: Windows + .NET SDK 6.0.x (Windows Desktop); zero third-party NuGet dependencies; `dotnet run --project src/Anchor/Anchor.csproj -c Release`, or use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. Release runtime requires .NET 6 Desktop Runtime.
-- **Tests**: `tests/Anchor.Core.Tests` (23), `tests/Anchor.IntegrationTests` (7, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). AI judging is covered with scripted fake judges and stub HTTP responses; no live model API was called.
+- **Tests**: `tests/Anchor.Core.Tests` (25), `tests/Anchor.IntegrationTests` (7, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). AI judging (including AI-chosen minutes and clamping) is covered with scripted fake judges and stub HTTP responses; no live model API was called.
 - **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. .NET 6 is EOL; upgrading to .NET 8 LTS, installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
 
 License: MIT.

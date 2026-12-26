@@ -257,13 +257,14 @@ static void EnableHttpAi(AnchorService svc, bool allowWhenUnavailable = false)
         c.Ai.ApiKey = "sk-http-test";
         c.Ai.TimeoutSeconds = 5;
         c.Ai.AllowWhenUnavailable = allowWhenUnavailable;
+        c.UnlockDurationMinutes = 30;
     });
 }
 
 Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, approval grants", async () =>
 {
     var judge = new ScriptedJudge();
-    judge.Respond(new AiVerdict { Available = true, Approved = false, Comment = "“再玩一会”不够具体。", Model = "fake-model" });
+    judge.Respond(new AiVerdict { Available = true, Approved = false, Minutes = 0, Comment = "“再玩一会”不够具体。", Model = "fake-model" });
     using var f = new ApiFixture("ai-http", judge);
     EnableHttpAi(f.Service);
     EnableSite(f.Service, "youtube.com", 1);
@@ -274,6 +275,7 @@ Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, 
     var start = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })));
     True(start.GetProperty("success").GetBoolean());
     True(start.GetProperty("aiEnabled").GetBoolean());
+    Eq(30, start.GetProperty("maxGrantMinutes").GetInt32());
 
     var refused = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "再玩一会" })));
     False(refused.GetProperty("success").GetBoolean());
@@ -290,18 +292,21 @@ Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, 
     Eq(0, f.Service.Usage.Unlocks.Count);
     False(f.Service.GetSiteDecision("youtube.com").Allowed);
 
-    judge.Respond(new AiVerdict { Available = true, Approved = true, Comment = "查报告资料，合理。", Model = "fake-model" });
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 9, Comment = "查报告资料，合理。", Model = "fake-model" });
     var approved = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查明天要交的报告里的资料" })));
     True(approved.GetProperty("success").GetBoolean());
     True(approved.GetProperty("aiChecked").GetBoolean());
     False(approved.GetProperty("aiRejected").GetBoolean());
     Eq("查报告资料，合理。", approved.GetProperty("aiComment").GetString());
     Eq(1, approved.GetProperty("ticketsRemaining").GetInt32());
+    Eq(9, approved.GetProperty("durationMinutes").GetInt32());
+    Eq(f.Clock.Now.AddMinutes(9), DateTime.Parse(approved.GetProperty("unlockUntil").GetString()!));
     var record = approved.GetProperty("record");
     True(record.GetProperty("aiChecked").GetBoolean());
     True(record.GetProperty("aiApproved").GetBoolean());
     Eq("查报告资料，合理。", record.GetProperty("aiComment").GetString());
     Eq("fake-model", record.GetProperty("aiModel").GetString());
+    Eq(9, record.GetProperty("durationMinutes").GetInt32());
     Eq(2, judge.Calls.Count);
     Eq(1, f.Service.TicketsRemaining);
     True(f.Service.GetSiteDecision("youtube.com").Allowed);
@@ -335,6 +340,7 @@ Test("HTTP unlock with AI unavailable is fail-closed and only falls back when co
     var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查报告资料" })));
     True(fallback.GetProperty("success").GetBoolean());
     False(fallback.GetProperty("aiChecked").GetBoolean());
+    Eq(30, fallback.GetProperty("durationMinutes").GetInt32());
     True(fallback.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
     True(fallback.GetProperty("aiComment").GetString()!.Contains("mock ai down"));
     Eq(1, fallback.GetProperty("ticketsRemaining").GetInt32());
@@ -448,7 +454,7 @@ sealed class ApiFixture : IDisposable
 sealed class ScriptedJudge : IAiJudge
 {
     public Func<AiJudgeRequest, AiVerdict> Handler { get; set; } =
-        _ => new AiVerdict { Available = true, Approved = true, Comment = "可以。", Model = "fake-model" };
+        _ => new AiVerdict { Available = true, Approved = true, Minutes = 5, Comment = "可以。", Model = "fake-model" };
 
     public List<AiJudgeRequest> Calls { get; } = new();
 

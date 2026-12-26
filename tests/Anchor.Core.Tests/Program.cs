@@ -40,8 +40,8 @@ void EnableAi(AnchorService svc, bool allowWhenUnavailable = false)
     });
 }
 
-AiVerdict ApprovedVerdict(string comment = "理由具体，可以解锁。", string model = "test-model")
-    => new() { Available = true, Approved = true, Comment = comment, Model = model };
+AiVerdict ApprovedVerdict(string comment = "理由具体，可以解锁。", int minutes = 5, string model = "test-model")
+    => new() { Available = true, Approved = true, Minutes = minutes, Comment = comment, Model = model };
 
 AiVerdict RefusedVerdict(string comment = "理由太笼统。") => new() { Available = true, Approved = false, Comment = comment };
 
@@ -457,7 +457,7 @@ Test("AI approval: wait first, judge sees context, approval consumes a ticket", 
 {
     var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
     var judge = new FakeAiJudge();
-    judge.Respond(ApprovedVerdict("查资料写周报，合理。"));
+    judge.Respond(ApprovedVerdict("查资料写周报，合理。", minutes: 7));
     var svc = NewService(clock, "ai-approve", judge);
     EnableAi(svc);
     EnableSite(svc, "youtube.com", "YouTube", 1);
@@ -488,16 +488,19 @@ Test("AI approval: wait first, judge sees context, approval consumes a ticket", 
     Eq("查一下教程里那段代码怎么写", call.Reason);
     Eq(60, call.UsedSeconds);
     Eq(1, call.LimitMinutes);
+    Eq(15, call.MaxGrantMinutes);
     True(call.Settings.Enabled);
     Eq("https://ai.example.test/v1/chat/completions", call.Settings.Endpoint);
     Eq("test-model", call.Settings.Model);
     Eq("sk-test-key", call.Settings.ApiKey);
 
     Eq(1, res.TicketsRemaining);
-    Eq(15, res.DurationMinutes);
+    Eq(7, res.DurationMinutes); // duration comes from the AI verdict, not the fixed default
+    Eq(clock.Now.AddMinutes(7), res.UnlockUntil);
     Eq(1, svc.TicketsRemaining);
     var record = svc.Usage.Unlocks.Single();
     Eq("查一下教程里那段代码怎么写", record.Reason);
+    Eq(7, record.DurationMinutes);
     True(record.AiChecked);
     True(record.AiApproved);
     Eq("查资料写周报，合理。", record.AiComment);
@@ -505,6 +508,7 @@ Test("AI approval: wait first, judge sees context, approval consumes a ticket", 
     var after = svc.GetSiteDecision("youtube.com");
     True(after.Allowed);
     True(after.ActiveUnlock);
+    Eq(clock.Now.AddMinutes(7), after.UnlockUntil!.Value);
     Eq(1, svc.Usage.BlocksToday);
 
     // Persisted through a restart: the AI metadata travels with the local record.
@@ -514,6 +518,89 @@ Test("AI approval: wait first, judge sees context, approval consumes a ticket", 
     True(reloaded.AiChecked);
     Eq("查资料写周报，合理。", reloaded.AiComment);
     Eq(1, restarted.TicketsRemaining);
+});
+
+Test("AI chooses the granted minutes within the cap; expiry re-blocks like before", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 9, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("只查一条资料，给 6 分钟。", minutes: 6));
+    var svc = NewService(clock, "ai-negotiated-minutes", judge);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 3; c.UnlockDurationMinutes = 30; });
+    EnableAi(svc);
+    EnableSite(svc, "zhihu.com", "知乎", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("zhihu.com", 5);
+    False(svc.GetSiteDecision("zhihu.com").Allowed);
+
+    var start = svc.StartUnlock("site:zhihu.com");
+    True(start.Success);
+    Eq(30, start.MaxGrantMinutes);
+    var res = svc.CompleteUnlockAsync("site:zhihu.com", "只查一条资料，大约六分钟").GetAwaiter().GetResult();
+    True(res.Success);
+    Eq(30, judge.Calls[0].MaxGrantMinutes);
+    Eq(6, res.DurationMinutes);
+    Eq(6, res.Record!.DurationMinutes);
+    Eq(6, svc.Usage.Unlocks.Last().DurationMinutes);
+    Eq(2, res.TicketsRemaining);
+    Eq(clock.Now.AddMinutes(6), res.UnlockUntil);
+
+    var during = svc.GetSiteDecision("zhihu.com");
+    True(during.Allowed);
+    True(during.ActiveUnlock);
+    Eq(clock.Now.AddMinutes(6), during.UnlockUntil!.Value);
+    clock.Now = clock.Now.AddMinutes(6).AddSeconds(-1);
+    True(svc.GetSiteDecision("zhihu.com").Allowed);
+    clock.Now = clock.Now.AddSeconds(1);
+    var expired = svc.GetSiteDecision("zhihu.com");
+    False(expired.Allowed);
+    False(expired.ActiveUnlock);
+    Eq(DecisionCode.LimitReached, expired.Code);
+
+    // A second request: the model proposes a huge duration, but Anchor clamps it to the configured per-unlock cap.
+    judge.Respond(ApprovedVerdict("可以，但不要拖太久。", minutes: 999));
+    var secondStart = svc.StartUnlock("site:zhihu.com");
+    True(secondStart.Success);
+    var capped = svc.CompleteUnlockAsync("site:zhihu.com", "要把这套题做完，大概四十分钟").GetAwaiter().GetResult();
+    True(capped.Success);
+    Eq(30, judge.Calls[1].MaxGrantMinutes);
+    Eq(30, capped.DurationMinutes);
+    Eq(30, svc.Usage.Unlocks.Last().DurationMinutes);
+    Eq(30, capped.UnlockUntil.Subtract(clock.Now).TotalMinutes);
+    Eq(1, capped.TicketsRemaining);
+    clock.Now = clock.Now.AddMinutes(30);
+    False(svc.GetSiteDecision("zhihu.com").Allowed);
+});
+
+Test("AI approval without a positive minutes value is treated as unavailable", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 9, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 0, Comment = "可以。" });
+    var svc = NewService(clock, "ai-invalid-minutes", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+
+    var res = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    False(res.Success);
+    False(res.AiChecked);
+    False(res.AiRejected);
+    True(res.Error!.Contains("没有给出有效的解锁时长"));
+    True(res.Error!.Contains("未扣券"));
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    svc.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
+    var fallback = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    True(fallback.Success);
+    False(fallback.AiChecked);
+    Eq(15, fallback.DurationMinutes); // fallback uses the configured default/cap
+    True(fallback.AiComment.Contains("没有给出有效的解锁时长"));
+    Eq(1, fallback.TicketsRemaining);
 });
 
 Test("async unlock with AI disabled keeps the old behaviour and never calls the judge", () =>
@@ -647,28 +734,42 @@ Test("an unlock is revalidated after the AI call: a rule disabled mid-review blo
 
 Test("AI verdict parser accepts plain, fenced and embedded JSON, and rejects malformed answers", () =>
 {
-    var plain = OpenAiCompatibleJudge.ParseVerdict("{\"approved\": true, \"comment\": \"查资料可以\"}", "m");
+    var plain = OpenAiCompatibleJudge.ParseVerdict("{\"approved\": true, \"minutes\": 7, \"comment\": \"查资料可以\"}", "m");
     True(plain.Available);
     True(plain.Approved);
+    Eq(7, plain.Minutes);
     Eq("查资料可以", plain.Comment);
     Eq("m", plain.Model);
 
-    var fenced = OpenAiCompatibleJudge.ParseVerdict("```json\n{\"approved\": false, \"comment\": \"再玩一会不够具体\"}\n```", "m");
+    var fenced = OpenAiCompatibleJudge.ParseVerdict("```json\n{\"approved\": false, \"minutes\": 0, \"comment\": \"再玩一会不够具体\"}\n```", "m");
     True(fenced.Available);
     False(fenced.Approved);
+    Eq(0, fenced.Minutes);
     Eq("再玩一会不够具体", fenced.Comment);
 
-    var embedded = OpenAiCompatibleJudge.ParseVerdict("判定如下：{\"approved\": true} 完毕", "m");
+    var embedded = OpenAiCompatibleJudge.ParseVerdict("判定如下：{\"approved\": true, \"minutes\": 5} 完毕", "m");
     True(embedded.Available);
     True(embedded.Approved);
+    Eq(5, embedded.Minutes);
     True(embedded.Comment.Length > 0);
 
     var stringBool = OpenAiCompatibleJudge.ParseVerdict("{\"approved\":\"false\",\"comment\":\"不行\"}", "m");
     True(stringBool.Available);
     False(stringBool.Approved);
+    Eq(0, stringBool.Minutes);
     Eq("不行", stringBool.Comment);
 
-    foreach (var bad in new[] { "我觉得可以", "{\"comment\":\"x\"}", "{\"approved\":\"maybe\"}", "{\"approved\":true, broken" })
+    var stringMinutes = OpenAiCompatibleJudge.ParseVerdict("{\"approved\":true,\"minutes\":\"8\"}", "m");
+    True(stringMinutes.Available);
+    True(stringMinutes.Approved);
+    Eq(8, stringMinutes.Minutes);
+
+    foreach (var bad in new[]
+             {
+                 "我觉得可以", "{\"comment\":\"x\"}", "{\"approved\":\"maybe\"}", "{\"approved\":true, broken",
+                 "{\"approved\":true,\"comment\":\"可以\"}", "{\"approved\":true,\"minutes\":0}",
+                 "{\"approved\":true,\"minutes\":-3}", "{\"approved\":true,\"minutes\":\"soon\"}",
+             })
     {
         var verdict = OpenAiCompatibleJudge.ParseVerdict(bad, "m");
         False(verdict.Available);
@@ -678,7 +779,7 @@ Test("AI verdict parser accepts plain, fenced and embedded JSON, and rejects mal
 
 Test("OpenAI-compatible judge sends the expected HTTP request and parses the reply", () =>
 {
-    var stub = new StubHttpHandler(_ => ChatCompletionResponse("{\"approved\":true,\"comment\":\"查资料可以。\"}"));
+    var stub = new StubHttpHandler(_ => ChatCompletionResponse("{\"approved\":true,\"minutes\":8,\"comment\":\"查资料可以。\"}"));
     var client = new OpenAiCompatibleJudge(new HttpClient(stub));
     var cfg = new AiJudgeConfig
     {
@@ -689,11 +790,13 @@ Test("OpenAI-compatible judge sends the expected HTTP request and parses the rep
     {
         TargetKind = "网站", TargetName = "YouTube", TargetKey = "site:youtube.com",
         Reason = "查一下教程里那段代码怎么写", UsedSeconds = 725, LimitMinutes = 30,
+        MaxGrantMinutes = 45,
         Now = new DateTime(2026, 12, 26, 10, 5, 0), Settings = cfg,
     };
     var verdict = client.JudgeAsync(request).GetAwaiter().GetResult();
     True(verdict.Available);
     True(verdict.Approved);
+    Eq(8, verdict.Minutes);
     Eq("查资料可以。", verdict.Comment);
     Eq("demo-model", verdict.Model);
 
@@ -715,6 +818,8 @@ Test("OpenAI-compatible judge sends the expected HTTP request and parses the rep
     True(prompt.Contains("查一下教程里那段代码怎么写"));
     True(prompt.Contains("12 分钟"));
     True(prompt.Contains("30 分钟"));
+    True(prompt.Contains("本次单次解锁上限：45 分钟"));
+    True(messages[0].GetProperty("content").GetString()!.Contains("minutes"));
 });
 
 Test("OpenAI-compatible judge turns HTTP, format, network and timeout errors into unavailable verdicts", () =>
@@ -812,7 +917,7 @@ sealed class Clock
 sealed class FakeAiJudge : IAiJudge
 {
     public Func<AiJudgeRequest, Task<AiVerdict>> Handler { get; set; } =
-        _ => Task.FromResult(new AiVerdict { Available = true, Approved = true, Comment = "合理。" });
+        _ => Task.FromResult(new AiVerdict { Available = true, Approved = true, Minutes = 5, Comment = "合理。" });
 
     public List<AiJudgeRequest> Calls { get; } = new();
 

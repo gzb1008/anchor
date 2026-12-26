@@ -191,7 +191,7 @@ public partial class MainWindow : Window
             StatSiteSub.Text = $"{cfg.SiteRules.Count(r => r.Enabled)} 条规则启用中";
             var tickets = _service.TicketsRemaining;
             StatTickets.Text = tickets.ToString();
-            StatTicketsSub.Text = $"每天 {cfg.UnlockTicketsPerDay} 张 · 每次 {cfg.UnlockDurationMinutes} 分钟";
+            StatTicketsSub.Text = $"每天 {cfg.UnlockTicketsPerDay} 张 · 单次最多 {cfg.UnlockDurationMinutes} 分钟";
             StatBlocks.Text = usage.BlocksToday.ToString();
 
             AppRulesSummary.Text = $"共 {cfg.AppRules.Count} 条 · {cfg.AppRules.Count(r => r.Enabled)} 条启用中";
@@ -200,11 +200,11 @@ public partial class MainWindow : Window
             SiteRulesEmpty.Visibility = cfg.SiteRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             UnlockPolicyText.Text =
-                $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 每次解锁 {cfg.UnlockDurationMinutes} 分钟\n" +
+                $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 单次解锁最多 {cfg.UnlockDurationMinutes} 分钟\n" +
                 $"今天还剩 {tickets} 张。解锁期间时长照常累计，时间到了会重新拦截；程序重启后，已生效的解锁也不会丢。\n" +
                 "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。\n" +
                 (cfg.Ai is not null && cfg.Ai.Enabled
-                    ? $"AI 审核：已开启（{cfg.Ai.Model}）—— 写理由后先由 AI 判断，通过才扣券；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "按写理由放行" : "暂停解锁且不扣券")}。"
+                    ? $"AI 审核：已开启（{cfg.Ai.Model}）—— AI 判断理由并决定本次时长（1–{cfg.UnlockDurationMinutes} 分钟），通过才扣券；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "按写理由放行" : "暂停解锁且不扣券")}。"
                     : "AI 审核：未开启 —— 理由非空、倒计时结束且有券即可通过。");
 
             SyncUnlockRecords(usage);

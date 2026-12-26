@@ -261,14 +261,14 @@
       button.disabled = true;
       button.textContent = '再等 ' + remain + ' 秒…';
       $('waitNote').textContent = aiEnabled
-        ? '倒计时结束后，才可以写下理由并交给 AI 审核。'
+        ? '倒计时结束后，才可以写下理由并交给 AI 审核时长。'
         : '倒计时结束后，才可以写下理由并使用解锁券。';
     } else {
       ready = true;
       button.disabled = busy;
       button.textContent = busy ? (aiEnabled ? 'AI 正在判断…' : '正在记录…') : (aiEnabled ? '交给 AI 审核' : '用掉 1 张解锁券');
       $('waitNote').textContent = aiEnabled
-        ? '倒计时结束。写清理由，交给 AI 判断是否合理；通过才会扣券。'
+        ? '倒计时结束。写清理由，AI 会判断是否合理并给出继续使用的分钟数；通过才会扣券。'
         : '倒计时结束。写清理由，再用掉一张解锁券。';
       if (timer) { clearInterval(timer); timer = null; }
     }
@@ -342,10 +342,11 @@
       $('tickets').textContent = start.ticketsRemaining + ' 张';
       aiEnabled = !!start.aiEnabled;
       if (aiEnabled) {
+        var maxGrant = start.maxGrantMinutes || 0;
         $('aiNote').hidden = false;
-        $('aiNote').textContent = 'AI 审核已开启：提交后由 AI 判断理由是否合理，通过才会扣券。你的理由会发送给锚点里配置的 AI 服务。';
+        $('aiNote').textContent = 'AI 审核已开启：提交后由 AI 判断理由是否合理，并决定本次解锁时长（1–' + maxGrant + ' 分钟）；通过才会扣券，到点后会重新拦截。你的理由会发送给锚点里配置的 AI 服务。';
         $('reasonNote').textContent = '理由会留在今天的记录里；提交时会发送给配置的 AI 服务。';
-        $('waitNote').textContent = '倒计时结束后，才可以写下理由并交给 AI 审核。';
+        $('waitNote').textContent = '倒计时结束后，才可以写下理由并交给 AI 审核时长。';
       }
       eligibleAt = new Date(start.eligibleAt).getTime();
       if (!isFinite(eligibleAt)) eligibleAt = Date.now();
