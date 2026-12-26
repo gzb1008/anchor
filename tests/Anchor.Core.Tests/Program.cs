@@ -1240,6 +1240,54 @@ Test("AI negotiation receives night-lock context and rejects after a state reset
 });
 
 
+Test("night lock supports custom overnight windows, skips disabled rules, and sanitizes invalid settings", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 21, 58, 0));
+    var svc = NewService(clock, "night-lock-custom");
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "22:00";
+        c.NightLock.End = "06:00";
+    });
+    EnableApp(svc, "study.exe", 0);
+    EnableSite(svc, "youtube.com", "YouTube", 0);
+    EnableSite(svc, "example.com", "Example", 0);
+    svc.UpdateConfig(c => c.SiteRules.First(r => r.Domain == "example.com").Enabled = false);
+
+    True(svc.GetAppDecision("study.exe").Allowed);
+    clock.Now = new DateTime(2026, 12, 27, 22, 0, 0);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("study.exe").Code);
+    Eq(DecisionCode.NightBlocked, svc.GetSiteDecision("youtube.com").Code);
+    True(svc.GetSiteDecision("example.com").Allowed); // disabled rules are not affected
+
+    clock.Now = new DateTime(2026, 12, 28, 5, 59, 59);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("study.exe").Code);
+    Eq(DecisionCode.NightBlocked, svc.GetSiteDecision("youtube.com").Code);
+    clock.Now = new DateTime(2026, 12, 28, 6, 0, 0);
+    True(svc.GetAppDecision("study.exe").Allowed);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // Invalid or equal clock values fall back to the safe default 00:00–07:00 instead of silently disabling the lock.
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.Start = "25:99";
+        c.NightLock.End = "25:99";
+    });
+    Eq("00:00", svc.Config.NightLock.Start);
+    Eq("07:00", svc.Config.NightLock.End);
+    True(svc.Config.NightLock.Enabled);
+    clock.Now = new DateTime(2026, 12, 28, 6, 30, 0);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("study.exe").Code);
+    clock.Now = new DateTime(2026, 12, 28, 7, 0, 0);
+    True(svc.GetAppDecision("study.exe").Allowed);
+
+    svc.UpdateConfig(c => { c.NightLock.Start = "07:00"; c.NightLock.End = "07:00"; });
+    Eq("00:00", svc.Config.NightLock.Start);
+    Eq("07:00", svc.Config.NightLock.End);
+    True(svc.Config.NightLock.Enabled);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

@@ -185,6 +185,13 @@ public sealed class LocalApiServer : IDisposable
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
                         aiEnabled = cfg.Ai is not null && cfg.Ai.Enabled,
                         aiModel = cfg.Ai?.Model ?? "",
+                        aiMaxRounds = Math.Clamp(cfg.Ai?.MaxRounds ?? 5, 1, 10),
+                        nightLock = new
+                        {
+                            enabled = cfg.NightLock?.Enabled ?? false,
+                            start = cfg.NightLock?.Start ?? "00:00",
+                            end = cfg.NightLock?.End ?? "07:00",
+                        },
                         siteRules = cfg.SiteRules.Select(r => new
                         {
                             domain = RuleEvaluator.NormalizeDomain(r.Domain),
@@ -211,7 +218,13 @@ public sealed class LocalApiServer : IDisposable
                     await WriteJsonAsync(stream, 200, new
                     {
                         allowed = d.Allowed,
-                        code = d.Code switch { DecisionCode.LimitReached => "limit", DecisionCode.ScheduleBlocked => "schedule", _ => "allowed" },
+                        code = d.Code switch
+                        {
+                            DecisionCode.LimitReached => "limit",
+                            DecisionCode.ScheduleBlocked => "schedule",
+                            DecisionCode.NightBlocked => "night",
+                            _ => "allowed",
+                        },
                         target = d.Target, ruleName = d.RuleName, message = d.Message,
                         usedSeconds = d.UsedSeconds, limitSeconds = d.LimitSeconds, remainingSeconds = d.RemainingSeconds,
                         activeUnlock = d.ActiveUnlock, unlockUntil = d.UnlockUntil,

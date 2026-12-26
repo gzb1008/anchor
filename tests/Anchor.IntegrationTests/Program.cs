@@ -418,6 +418,57 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
     Eq("endpoint-model", rules.GetProperty("aiModel").GetString());
 });
 
+Test("HTTP heartbeat reports night lock, an active grant bypasses it past midnight, and expiry re-blocks", async () =>
+{
+    using var f = new ApiFixture("night-http");
+    EnableSite(f.Service, "youtube.com", 0); // unlimited daily quota: only the global night lock can block it
+    f.Clock.Now = new DateTime(2026, 12, 27, 0, 30, 0);
+
+    var rulesRes = await ReadJson(await f.Client.GetAsync("/api/rules"));
+    True(rulesRes.GetProperty("nightLock").GetProperty("enabled").GetBoolean());
+    Eq("00:00", rulesRes.GetProperty("nightLock").GetProperty("start").GetString());
+    Eq("07:00", rulesRes.GetProperty("nightLock").GetProperty("end").GetString());
+    Eq(5, rulesRes.GetProperty("aiMaxRounds").GetInt32());
+    False(rulesRes.GetProperty("aiEnabled").GetBoolean());
+
+    var blocked = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "www.youtube.com", seconds = 0 })));
+    False(blocked.GetProperty("allowed").GetBoolean());
+    Eq("night", blocked.GetProperty("code").GetString());
+    False(blocked.GetProperty("activeUnlock").GetBoolean());
+    Eq("site:youtube.com", blocked.GetProperty("target").GetString());
+    True(blocked.GetProperty("message").GetString()!.Contains("统一夜间禁用"));
+    True(blocked.GetProperty("message").GetString()!.Contains("00:00–07:00"));
+
+    // With AI off, the ordinary ticket flow may still unlock during the night; it bypasses the night lock until its own expiry.
+    var start = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })));
+    True(start.GetProperty("success").GetBoolean());
+    var unlocked = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "零点后看一小段课程，一分钟够用。" })));
+    True(unlocked.GetProperty("success").GetBoolean());
+    Eq(1, unlocked.GetProperty("durationMinutes").GetInt32());
+    Eq(1, unlocked.GetProperty("ticketsRemaining").GetInt32());
+    var grantedUntil = f.Clock.Now.AddMinutes(1);
+
+    var during = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 0 })));
+    True(during.GetProperty("allowed").GetBoolean());
+    Eq("allowed", during.GetProperty("code").GetString());
+    True(during.GetProperty("activeUnlock").GetBoolean());
+    Eq(grantedUntil, DateTime.Parse(during.GetProperty("unlockUntil").GetString()!));
+
+    f.Clock.Now = grantedUntil;
+    var expired = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 0 })));
+    False(expired.GetProperty("allowed").GetBoolean());
+    Eq("night", expired.GetProperty("code").GetString());
+    False(expired.GetProperty("activeUnlock").GetBoolean());
+    True(expired.GetProperty("message").GetString()!.Contains("统一夜间禁用"));
+
+    f.Service.UpdateConfig(c => c.NightLock.Enabled = false);
+    var afterDisable = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 0 })));
+    True(afterDisable.GetProperty("allowed").GetBoolean());
+    Eq("allowed", afterDisable.GetProperty("code").GetString());
+    var rulesAfter = await ReadJson(await f.Client.GetAsync("/api/rules"));
+    False(rulesAfter.GetProperty("nightLock").GetProperty("enabled").GetBoolean());
+});
+
 // ---------- runner ----------
 var failed = 0;
 var passed = 0;

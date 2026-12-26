@@ -6,6 +6,7 @@ async function load() {
   const hint = document.getElementById('hint');
   const tickets = document.getElementById('tickets');
   const rules = document.getElementById('rules');
+  const night = document.getElementById('night');
   try {
     const [healthResponse, rulesResponse] = await Promise.all([
       fetch(API + '/api/health', { cache: 'no-store' }),
@@ -24,12 +25,15 @@ async function load() {
     tickets.append(unit);
     const enabled = (ruleData.siteRules || []).filter((r) => r.enabled).length;
     rules.textContent = enabled + ' 条';
+    const nl = ruleData.nightLock;
+    night.textContent = nl ? (nl.enabled ? '已开启 ' + nl.start + '–' + nl.end : '已关闭') : '—';
   } catch (_) {
     statusEl.classList.add('offline');
     statusText.textContent = '未连接到锚点主程序';
     hint.textContent = '请确认系统托盘里的锚点正在运行。主程序未运行时，已启用的网站规则会暂时显示为拦截提示页。';
     tickets.textContent = '—';
     rules.textContent = '—';
+    night.textContent = '—';
   }
 }
 

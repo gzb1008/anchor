@@ -133,7 +133,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 1. 确认锚点正在运行。
 2. 地址栏打开 `edge://extensions/`，打开左侧“开发人员模式”。
 3. 点击“加载解压缩的扩展”，选择 `Anchor.exe` 同级的 `extension` 文件夹（源码运行时选仓库根目录的 `extension`）。
-4. 建议在工具栏的扩展菜单里把“锚点 Anchor · 网站守护”固定（图钉）出来，点图标可以看到连接状态、今日剩余解锁券和已启用规则数。
+4. 建议在工具栏的扩展菜单里把“锚点 Anchor · 网站守护”固定（图钉）出来，点图标可以看到连接状态、今日剩余解锁券、已启用规则数，以及统一夜间禁用是否开启和它的时段。
 
 **Chrome**
 1. 地址栏打开 `chrome://extensions/`，打开右上角“开发者模式”。
@@ -200,7 +200,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ### 退出与自启
 
 - 关闭主窗口 / 点右上角 ✕：只隐藏到托盘，守护不停止。
-- **唤回窗口**：窗口隐藏或最小化后，再次双击桌面快捷方式 / 重新运行 `Anchor.exe`，会通知已在运行的实例把主窗口显示出来并切到「总览」，不会再只弹“已经在运行了”。如果有应用正处于解锁遮罩，主窗口仍按遮罩规则显示；真正的退出请用托盘右键「退出锚点」。
+- **唤回窗口**：窗口隐藏或最小化后，再次双击桌面快捷方式 / 重新运行 `Anchor.exe`，会通知已在运行的实例把主窗口显示出来并切到「总览」，不会再只弹“已经在运行了”。如果此刻正显示全屏解锁遮罩，从托盘「打开锚点」或再次启动会把遮罩暂时收起，让你能打开主界面/改设置；回到被拦的应用时会再次出现遮罩。真正的退出请用托盘右键「退出锚点」。
+- 托盘右键菜单：打开锚点 / 今日总览 / 规则设置 / 统一夜间 / 退出锚点。
 - 托盘右键 → **退出锚点**：会弹二次确认；退出后应用与网站规则都会暂停，直到下次启动。今天的数据保留。
 - 开机自启默认关闭。在设置里打开后写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anchor` 值，指向当前运行的 `Anchor.exe --minimized`，登录后直接静默进入托盘、不弹主窗口；移动程序位置后重新开关一次即可刷新路径。同一桌面会话只允许运行一个实例，再次启动会唤回它的窗口。
 
@@ -255,8 +256,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ## 测试与验证
 
 ```powershell
-dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 32 项
-dotnet run --project tests/Anchor.IntegrationTests/Anchor.IntegrationTests.csproj -c Release  # 7 项（真实回环 HTTP 服务）
+dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 33 项
+dotnet run --project tests/Anchor.IntegrationTests/Anchor.IntegrationTests.csproj -c Release  # 8 项（真实回环 HTTP 服务）
 node tests/extension.test.mjs                                                         # 5 项（扩展逻辑，假 chrome API + 假时钟）
 ```
 
@@ -268,8 +269,8 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 
 **v0.1 实际验证到哪一步：**
 
-- 核心规则与解锁状态机：32 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复；AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验、AI 报价分钟数生效并按该时刻重新拦截、超长时长被单次上限截断、无有效 minutes 视为不可用；**多轮协商拒绝→还价→接受、完整历史回放、轮数上限后只能接受或放弃、AI 不可用不消耗轮数、备用报价仍需接受、重新 Start 重置协商；统一夜间禁用 00:00–07:00 拦截所有已启用规则、07:00 释放、优先于单条规则限额、已批准解锁跨午夜继续有效并在到期时重新被夜间规则拦截、夜间上下文传给 AI**；以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
-- 回环 HTTP 服务：7 项集成测试全绿（真实 `TcpListener` + `HttpClient`；心跳累计与拦截、CORS 预检与恶意外站来源拒绝、解锁全流程、解锁页输入转义与不安全回跳拒绝、异常请求；另有经 `/api/unlock/negotiate` 与 `/api/unlock/accept` 的 AI 拒绝→还价→接受（接受前不扣券）、AI 不可用不扣券与备用报价需显式接受）。AI 部分注入的是脚本化假裁判，不联网调用真实模型。
+- 核心规则与解锁状态机：33 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复；AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验、AI 报价分钟数生效并按该时刻重新拦截、超长时长被单次上限截断、无有效 minutes 视为不可用；**多轮协商拒绝→还价→接受、完整历史回放、轮数上限后只能接受或放弃、AI 不可用不消耗轮数、备用报价仍需接受、重新 Start 重置协商；统一夜间禁用 00:00–07:00 拦截所有已启用规则、07:00 释放、优先于单条规则限额、已批准解锁跨午夜继续有效并在到期时重新被夜间规则拦截、夜间上下文传给 AI；自定义跨午夜夜间时段、停用规则不受夜间禁用影响、非法/相同起止时间回退默认 00:00–07:00 且不会静默关闭**；以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
+- 回环 HTTP 服务：8 项集成测试全绿（真实 `TcpListener` + `HttpClient`；心跳累计与拦截、CORS 预检与恶意外站来源拒绝、解锁全流程、解锁页输入转义与不安全回跳拒绝、异常请求；另有经 `/api/unlock/negotiate` 与 `/api/unlock/accept` 的 AI 拒绝→还价→接受（接受前不扣券）、AI 不可用不扣券与备用报价需显式接受；**`/api/site/heartbeat` 的夜间拦截返回 `allowed=false, code="night"`，批准的解锁在夜间可绕过、到期再次被夜间拦截，以及 `/api/rules` 暴露夜间时段与协商轮数配置**）。AI 部分注入的是脚本化假裁判，不联网调用真实模型。
 - 扩展后台逻辑：5 项行为测试全绿（假 chrome API 与假时钟驱动真实 `background.js`；活跃/空闲/失焦过滤、限速、规则刷新、拦截跳转、离线已记住规则 fail-closed、无关站点不误伤、生命周期监听器）。
 - 实际启动：本机以隔离数据目录启动过 Release 构建（含发布目录中的 `Anchor.exe`），验证了托盘窗口、本机 API、心跳计入本地用量文件、配置/用量原子落盘（含瞬时文件占用重试）、多轮界面巡检渲染（`docs/screenshots`），以及 `--minimized` 静默进入托盘。
 - **未在本离线环境完成的验证**：没有在真实 Edge/Chrome 用户配置里加载扩展做端到端点击测试（本机已有浏览器配置/权限限制）；没有在真实全屏游戏上触发全屏遮罩；解锁页只在测试中校验了 HTML/JS 转义与接口流程，没有在真实浏览器里做视觉截图；没有用真实 DeepSeek / Ollama 凭据发起联网判定（AI 裁判用假实现与 stub HTTP 测），模型实际判断质量与延迟未实测；开机自启注册表开关与安装器/代码签名未纳入自动测试。建议先用自己的一个不关键的应用/网站试一次完整流程，再开启严格规则；启用 AI 前先用一句随意理由测试你的接口配置是否可用。
@@ -300,7 +301,7 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - **Optional multi-round AI negotiation** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait you send a reason/desired minutes; each round sends the full negotiation history plus target, local time, usage/limit, per-unlock cap and night-lock context. The model answers `{"approved": true|false, "minutes": int, "comment": "…"}`: `approved=true` is only an offer. You can accept the latest offer (consumes exactly one ticket, grants the AI's minutes clamped to 1..cap, re-blocks at expiry) or keep negotiating, up to the configured max rounds (default 5, range 1–10); if no agreement, no ticket is consumed. Refusals or an unavailable/invalid judge consume no round/ticket. Opt-in "allow when unavailable" produces a fallback offer at the fixed cap that still needs acceptance and a ticket. Actual durations, AI comments/models are stored locally. The judge can be wrong or manipulated; it is not a security boundary.
 - **Privacy**: no account, no telemetry; no outbound requests unless the optional AI judge is enabled and an unlock is submitted, in which case only the data above goes to the endpoint you configure. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. API keys stored in `config.json` are plain text; prefer a local model or `ANCHOR_AI_API_KEY` if that matters. The UI and local API talk to the extension only on `127.0.0.1:18731`.
 - **Build**: Windows + .NET SDK 6.0.x (Windows Desktop); zero third-party NuGet dependencies; `dotnet run --project src/Anchor/Anchor.csproj -c Release`, or use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. Release runtime requires .NET 6 Desktop Runtime.
-- **Tests**: `tests/Anchor.Core.Tests` (32), `tests/Anchor.IntegrationTests` (7, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). Multi-round negotiation, fallback, night lock and midnight grant carry-over are covered with scripted fake judges and stub HTTP responses; no live model API was called.
+- **Tests**: `tests/Anchor.Core.Tests` (33), `tests/Anchor.IntegrationTests` (8, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). Multi-round negotiation, fallback, night lock, custom overnight windows and midnight grant carry-over are covered with scripted fake judges and stub HTTP responses; no live model API was called.
 - **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. .NET 6 is EOL; upgrading to .NET 8 LTS, installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
 
 License: MIT.

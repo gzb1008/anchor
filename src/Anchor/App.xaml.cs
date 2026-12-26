@@ -147,12 +147,14 @@ public partial class App : Application
         statsItem.Click += (_, _) => ShowSection("overview");
         var rulesItem = MenuItem("规则设置");
         rulesItem.Click += (_, _) => ShowSection("apps");
+        var nightItem = MenuItem("统一夜间");
+        nightItem.Click += (_, _) => ShowSection("night");
         var exitItem = MenuItem("退出锚点");
         exitItem.ForeColor = Drawing.Color.FromArgb(251, 113, 133);
         exitItem.Click += (_, _) => ExitFromTray();
         menu.Items.AddRange(new WF.ToolStripItem[]
         {
-            openItem, statsItem, rulesItem, new WF.ToolStripSeparator(), exitItem,
+            openItem, statsItem, rulesItem, nightItem, new WF.ToolStripSeparator(), exitItem,
         });
 
         _tray = new WF.NotifyIcon
@@ -175,6 +177,9 @@ public partial class App : Application
     public void ShowSection(string section)
     {
         if (_main is null) return;
+        // Opening the dashboard from the tray (or via a second launch) should not stay buried under the
+        // topmost boundary wall. Re-entering the blocked app raises the wall again on the next guard tick.
+        if (_overlay is { IsVisible: true }) _overlay.HideOverlay();
         _main.ShowSection(section);
     }
 
