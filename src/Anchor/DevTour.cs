@@ -119,7 +119,7 @@ internal static class UiTour
 
         // One already-spent ticket so the records view and remaining-ticket counter have content.
         service.StartUnlock("site:bilibili.com");
-        service.CompleteUnlock("site:bilibili.com", "查一下教程里讲的那段写法，十分钟后回来。");
+        service.CompleteUnlockWithoutAi("site:bilibili.com", "查一下教程里讲的那段写法，十分钟后回来。");
         // A visible wait for the unlock-flow screenshot.
         service.UpdateConfig(cfg => cfg.UnlockWaitSeconds = 30);
     }

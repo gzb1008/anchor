@@ -92,7 +92,8 @@ public sealed class LocalApiServer : IDisposable
                 client.SendTimeout = 5000;
                 using var stream = client.GetStream();
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(serverToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
+                // Generous ceiling: /api/unlock may wait for the optional AI judge (up to 120 s by config).
+                timeout.CancelAfter(TimeSpan.FromSeconds(150));
                 var token = timeout.Token;
 
                 var headerEnd = -1;
@@ -182,6 +183,8 @@ public sealed class LocalApiServer : IDisposable
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
+                        aiEnabled = cfg.Ai is not null && cfg.Ai.Enabled,
+                        aiModel = cfg.Ai?.Model ?? "",
                         siteRules = cfg.SiteRules.Select(r => new
                         {
                             domain = RuleEvaluator.NormalizeDomain(r.Domain),
@@ -226,7 +229,7 @@ public sealed class LocalApiServer : IDisposable
                     await WriteJsonAsync(stream, 200, new
                     {
                         success = r.Success, error = r.Error, target = r.Target, eligibleAt = r.EligibleAt,
-                        waitSeconds = r.WaitSeconds, ticketsRemaining = r.TicketsRemaining,
+                        waitSeconds = r.WaitSeconds, ticketsRemaining = r.TicketsRemaining, aiEnabled = r.AiEnabled,
                     }, origin, token);
                     return;
                 }
@@ -237,15 +240,18 @@ public sealed class LocalApiServer : IDisposable
                     if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
                     var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
                     var reason = doc.RootElement.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "" : "";
-                    var r = _service.CompleteUnlock(target, reason);
+                    var r = await _service.CompleteUnlockAsync(target, reason, token);
                     await WriteJsonAsync(stream, 200, new
                     {
                         success = r.Success, error = r.Error, target = r.Target, unlockUntil = r.UnlockUntil,
                         durationMinutes = r.DurationMinutes, ticketsRemaining = r.TicketsRemaining,
+                        aiChecked = r.AiChecked, aiRejected = r.AiRejected, aiComment = r.AiComment,
                         record = r.Record is null ? null : new
                         {
                             at = r.Record.At, target = r.Record.Target, targetName = r.Record.TargetName,
                             reason = r.Record.Reason, durationMinutes = r.Record.DurationMinutes,
+                            aiChecked = r.Record.AiChecked, aiApproved = r.Record.AiApproved,
+                            aiComment = r.Record.AiComment, aiModel = r.Record.AiModel,
                         },
                     }, origin, token);
                     return;

@@ -231,6 +231,7 @@
                                                         <TextBlock Text="{Binding TargetKey}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="10,0,0,0" VerticalAlignment="Center"/>
                                                     </StackPanel>
                                                     <TextBlock Text="{Binding Reason}" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding AiNote}" Visibility="{Binding AiNoteVisibility}" Foreground="#8FB9B0" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                                 </StackPanel>
                                                 <Border Grid.Column="2" Background="{StaticResource AmberBgBrush}" CornerRadius="6" Padding="9,3" VerticalAlignment="Center">
                                                     <TextBlock Text="{Binding DurationText}" Foreground="{StaticResource AmberBrush}" FontSize="11" FontWeight="SemiBold"/>
@@ -382,6 +383,7 @@
                                                         </Border>
                                                     </StackPanel>
                                                     <TextBlock Text="{Binding Reason}" Foreground="{StaticResource TextSoftBrush}" FontSize="13" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{Binding AiNote}" Visibility="{Binding AiNoteVisibility}" Foreground="#8FB9B0" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
                                                 </StackPanel>
                                                 <Border Grid.Column="2" Background="{StaticResource AmberBgBrush}" CornerRadius="7" Padding="11,5" VerticalAlignment="Top">
                                                     <TextBlock Text="{Binding DurationText}" Foreground="{StaticResource AmberBrush}" FontSize="11.5" FontWeight="SemiBold"/>
@@ -427,6 +429,62 @@
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存解锁设置" Click="SaveUnlockSettings_Click"/>
                                         <TextBlock x:Name="UnlockSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="AI 解锁审核（可选）" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="开启后，点确认解锁时先把理由交给 AI 判断；AI 认为合理才会扣券并放行，拒绝或连不上时不扣券。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
+                                        <CheckBox x:Name="AiEnabledCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="开启 AI 解锁审核" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
+                                            <TextBlock Text="关闭时保持原样：非空理由 + 倒计时 + 一张解锁券即可通过。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Margin="0,16,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.45*"/>
+                                            <ColumnDefinition Width="0.8*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                            <TextBlock Text="API 地址（OpenAI 兼容的 chat/completions 完整地址）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="AiEndpointBox" Style="{StaticResource InputBox}" Height="38" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="模型名称" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="AiModelBox" Style="{StaticResource InputBox}" Height="38"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0" TextWrapping="Wrap">
+                                        DeepSeek 示例：https://api.deepseek.com/chat/completions · deepseek-chat。本地 Ollama 示例：http://127.0.0.1:11434/v1/chat/completions · 你已拉取的模型名（如 qwen2.5:7b）。
+                                    </TextBlock>
+                                    <StackPanel Margin="0,14,0,0">
+                                        <TextBlock Text="API Key（可留空）" Style="{StaticResource FieldLabel}"/>
+                                        <PasswordBox x:Name="AiKeyBox" Style="{StaticResource InputPasswordBox}" Height="38"/>
+                                        <TextBlock Text="留空时读取环境变量 ANCHOR_AI_API_KEY；本地模型通常不需要 Key。填入则明文保存在本机 config.json，不会写入日志，也不会发往所填地址以外的地方。"
+                                                   Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <CheckBox x:Name="AiFallbackCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="AI 不可用时，仍按“写理由”放行" Foreground="{StaticResource TextBrush}" FontSize="13"/>
+                                            <TextBlock Text="关闭（默认）：AI 超时、报错或回答格式不对时暂时不允许解锁且不扣券，已等待的倒计时仍然有效，可以稍后重试。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Border Background="#111C24" CornerRadius="11" Padding="13,11" Margin="0,15,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19">
+                                            隐私提醒：开启后，每次提交解锁都会把受限对象名称、今日已用时长、当前时间和你写的理由发送到上面填写的 AI 服务；解锁记录页会保存 AI 的结论与评语。请只使用你信任的服务，或改用本机 Ollama 以避免理由离开这台电脑。
+                                        </TextBlock>
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存 AI 设置" Click="SaveAiSettings_Click"/>
+                                        <TextBlock x:Name="AiSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

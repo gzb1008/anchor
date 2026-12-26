@@ -74,6 +74,11 @@ public sealed class AnchorStore
             config.UnlockWaitSeconds = Math.Clamp(config.UnlockWaitSeconds, 0, 3600);
             config.UnlockDurationMinutes = Math.Clamp(config.UnlockDurationMinutes, 1, 480);
             config.IdleThresholdSeconds = Math.Clamp(config.IdleThresholdSeconds, 10, 3600);
+            config.Ai ??= new AiJudgeConfig();
+            if (string.IsNullOrWhiteSpace(config.Ai.Endpoint)) config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
+            if (string.IsNullOrWhiteSpace(config.Ai.Model)) config.Ai.Model = AiJudgeConfig.DefaultModel;
+            config.Ai.ApiKey ??= "";
+            config.Ai.TimeoutSeconds = Math.Clamp(config.Ai.TimeoutSeconds, 1, 120);
             return config;
         }
         catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)

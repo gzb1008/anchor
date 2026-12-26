@@ -5,11 +5,11 @@ $env:NUGET_PACKAGES = Join-Path $root '.nuget'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 
-Write-Host '== Core rules & storage (15 tests) =='
+Write-Host '== Core rules, storage & AI judge (23 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Core tests FAILED'; exit $LASTEXITCODE }
 
-Write-Host '== Loopback HTTP integration (5 tests) =='
+Write-Host '== Loopback HTTP integration (7 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.IntegrationTests\Anchor.IntegrationTests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Integration tests FAILED'; exit $LASTEXITCODE }
 

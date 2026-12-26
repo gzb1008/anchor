@@ -111,6 +111,17 @@
   textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(52, 211, 189, 0.12); }
   textarea:disabled { opacity: 0.5; }
   .counter { margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .aiNote {
+    margin-top: 14px;
+    padding: 11px 13px;
+    border-radius: 11px;
+    background: #112326;
+    border: 1px solid #1e3f3c;
+    color: #99f6e4;
+    font-size: 12px;
+    line-height: 1.7;
+  }
+  .aiComment { margin: 9px 0 0; color: #8fb9b0; font-size: 12px; line-height: 1.7; }
   .note { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; text-align: center; }
   .error { margin: 10px 0 0; min-height: 18px; color: var(--danger); font-size: 12.5px; line-height: 1.6; }
   .primary {
@@ -178,11 +189,12 @@
     <div><span>今日剩余解锁券</span><strong id="tickets">…</strong></div>
     <div class="metaNote">解锁期间，浏览时长照常累计。<br>时间到了会重新回到这里。</div>
   </div>
+  <div id="aiNote" class="aiNote" hidden></div>
 
   <section id="formView">
     <label for="reason">解锁前，写一句理由</label>
     <textarea id="reason" maxlength="200" placeholder="例如：查一下明天要交的报告里需要的资料" spellcheck="false" autocomplete="off" disabled></textarea>
-    <div class="counter"><span id="count">0</span> / 200 · 理由会留在今天的记录里，只保存在本机。</div>
+    <div class="counter"><span id="count">0</span> / 200 · <span id="reasonNote">理由会留在今天的记录里，只保存在本机。</span></div>
     <p class="note" id="waitNote">正在准备倒计时…</p>
     <button class="primary" id="submitBtn" type="button" disabled>请稍候…</button>
     <p class="error" id="error" role="alert"></p>
@@ -192,6 +204,7 @@
     <div class="tick" aria-hidden="true">✓</div>
     <h2>已解锁，去把事情做完吧。</h2>
     <p class="metaLine" id="successMeta"></p>
+    <p class="aiComment" id="aiComment" hidden></p>
     <a class="primary" id="returnLink" href="#" hidden>返回继续浏览</a>
     <p class="note" id="returnNote"></p>
   </section>
@@ -217,6 +230,7 @@
   var timer = null;
   var busy = false;
   var ready = false;
+  var aiEnabled = false;
 
   function showFatal(message) {
     $('formView').hidden = true;
@@ -246,12 +260,16 @@
       ready = false;
       button.disabled = true;
       button.textContent = '再等 ' + remain + ' 秒…';
-      $('waitNote').textContent = '倒计时结束后，才可以写下理由并使用解锁券。';
+      $('waitNote').textContent = aiEnabled
+        ? '倒计时结束后，才可以写下理由并交给 AI 审核。'
+        : '倒计时结束后，才可以写下理由并使用解锁券。';
     } else {
       ready = true;
       button.disabled = busy;
-      button.textContent = busy ? '正在记录…' : '用掉 1 张解锁券';
-      $('waitNote').textContent = '倒计时结束。写清理由，再用掉一张解锁券。';
+      button.textContent = busy ? (aiEnabled ? 'AI 正在判断…' : '正在记录…') : (aiEnabled ? '交给 AI 审核' : '用掉 1 张解锁券');
+      $('waitNote').textContent = aiEnabled
+        ? '倒计时结束。写清理由，交给 AI 判断是否合理；通过才会扣券。'
+        : '倒计时结束。写清理由，再用掉一张解锁券。';
       if (timer) { clearInterval(timer); timer = null; }
     }
   }
@@ -266,12 +284,14 @@
     }
     busy = true;
     $('error').textContent = '';
+    $('reason').disabled = true;
     tick();
     try {
       var result = await postJson('/api/unlock', { target: TARGET, reason: reason });
       if (!result.success) {
         $('error').textContent = result.error || '解锁没有成功，请再试一次。';
         busy = false;
+        $('reason').disabled = false;
         tick();
         return;
       }
@@ -283,6 +303,10 @@
       var hh = String(until.getHours()).padStart(2, '0');
       var mm = String(until.getMinutes()).padStart(2, '0');
       $('successMeta').textContent = RULE_NAME + ' 已解锁 ' + result.durationMinutes + ' 分钟 · 有效至 ' + hh + ':' + mm;
+      if (result.aiComment) {
+        $('aiComment').hidden = false;
+        $('aiComment').textContent = result.aiChecked ? 'AI 审核：' + result.aiComment : result.aiComment;
+      }
       if (RETURN_URL) {
         $('returnLink').href = RETURN_URL;
         $('returnLink').hidden = false;
@@ -293,6 +317,7 @@
     } catch (err) {
       $('error').textContent = '解锁失败：' + err.message;
       busy = false;
+      $('reason').disabled = false;
       tick();
     }
   }
@@ -315,6 +340,13 @@
         return;
       }
       $('tickets').textContent = start.ticketsRemaining + ' 张';
+      aiEnabled = !!start.aiEnabled;
+      if (aiEnabled) {
+        $('aiNote').hidden = false;
+        $('aiNote').textContent = 'AI 审核已开启：提交后由 AI 判断理由是否合理，通过才会扣券。你的理由会发送给锚点里配置的 AI 服务。';
+        $('reasonNote').textContent = '理由会留在今天的记录里；提交时会发送给配置的 AI 服务。';
+        $('waitNote').textContent = '倒计时结束后，才可以写下理由并交给 AI 审核。';
+      }
       eligibleAt = new Date(start.eligibleAt).getTime();
       if (!isFinite(eligibleAt)) eligibleAt = Date.now();
       $('reason').disabled = false;

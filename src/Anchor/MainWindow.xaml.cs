@@ -202,7 +202,10 @@ public partial class MainWindow : Window
             UnlockPolicyText.Text =
                 $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 每次解锁 {cfg.UnlockDurationMinutes} 分钟\n" +
                 $"今天还剩 {tickets} 张。解锁期间时长照常累计，时间到了会重新拦截；程序重启后，已生效的解锁也不会丢。\n" +
-                "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。";
+                "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。\n" +
+                (cfg.Ai is not null && cfg.Ai.Enabled
+                    ? $"AI 审核：已开启（{cfg.Ai.Model}）—— 写理由后先由 AI 判断，通过才扣券；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "按写理由放行" : "暂停解锁且不扣券")}。"
+                    : "AI 审核：未开启 —— 理由非空、倒计时结束且有券即可通过。");
 
             SyncUnlockRecords(usage);
 
@@ -294,6 +297,9 @@ public partial class MainWindow : Window
             _unlockVms.Clear();
             foreach (var u in usage.Unlocks.OrderByDescending(x => x.At))
             {
+                var aiNote = !string.IsNullOrWhiteSpace(u.AiComment)
+                    ? (u.AiChecked ? $"AI 审核通过 · {u.AiComment}" : u.AiComment)
+                    : "";
                 var entry = new UnlockVm
                 {
                     TimeText = u.At.ToString("HH:mm"),
@@ -301,6 +307,8 @@ public partial class MainWindow : Window
                     TargetKey = u.Target,
                     Reason = u.Reason,
                     DurationText = $"+{u.DurationMinutes} 分钟",
+                    AiNote = aiNote,
+                    AiNoteVisibility = aiNote.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
                 };
                 _overviewUnlocks.Add(entry);
                 _unlockVms.Add(entry);
@@ -458,7 +466,68 @@ public partial class MainWindow : Window
             TicketCountBox.Text = latest.UnlockTicketsPerDay.ToString();
             WaitSecondsBox.Text = latest.UnlockWaitSeconds.ToString();
             UnlockMinutesBox.Text = latest.UnlockDurationMinutes.ToString();
+            var ai = latest.Ai ?? new AiJudgeConfig();
+            AiEnabledCheck.IsChecked = ai.Enabled;
+            AiEndpointBox.Text = ai.Endpoint;
+            AiModelBox.Text = ai.Model;
+            AiKeyBox.Password = ai.ApiKey ?? "";
+            AiFallbackCheck.IsChecked = ai.AllowWhenUnavailable;
+            AiSavedText.Text = "";
         }));
+    }
+
+    private void SaveAiSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var enabled = AiEnabledCheck.IsChecked == true;
+        var endpoint = AiEndpointBox.Text.Trim();
+        var model = AiModelBox.Text.Trim();
+        var apiKey = AiKeyBox.Password.Trim();
+        var allowFallback = AiFallbackCheck.IsChecked == true;
+        if (endpoint.Length == 0)
+        {
+            ShowAiResult(enabled ? "开启 AI 审核前需要填写 API 地址。" : "API 地址不能为空。", false);
+            return;
+        }
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            ShowAiResult("API 地址需要是 http(s) 开头的完整地址，例如 https://api.deepseek.com/chat/completions。", false);
+            return;
+        }
+        if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
+        {
+            ShowAiResult("除本机模型（127.0.0.1 / localhost）外，请使用 https，避免理由和 API Key 明文经过网络。", false);
+            return;
+        }
+        if (model.Length == 0)
+        {
+            ShowAiResult("请填写模型名称，例如 deepseek-chat。", false);
+            return;
+        }
+        try
+        {
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.Ai ??= new AiJudgeConfig();
+                cfg.Ai.Enabled = enabled;
+                cfg.Ai.Endpoint = endpoint;
+                cfg.Ai.Model = model;
+                cfg.Ai.ApiKey = apiKey;
+                cfg.Ai.AllowWhenUnavailable = allowFallback;
+            });
+            ShowAiResult(enabled ? "已保存并开启 AI 审核" : "已保存（AI 审核关闭）", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save AI settings failed: " + ex);
+            ShowAiResult("保存失败：" + ex.Message, false);
+        }
+    }
+
+    private void ShowAiResult(string text, bool ok)
+    {
+        AiSavedText.Text = text;
+        AiSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
     }
 
     private void SaveUnlockSettings_Click(object sender, RoutedEventArgs e)

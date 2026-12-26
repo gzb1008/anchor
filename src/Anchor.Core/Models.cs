@@ -29,6 +29,23 @@ public sealed class SiteRule
     public List<TimeWindow> BlockedWindows { get; set; } = new();
 }
 
+/// <summary>Optional AI gate for unlock requests. Disabled by default; when enabled, reasons are sent to the configured endpoint.</summary>
+public sealed class AiJudgeConfig
+{
+    public const string DefaultEndpoint = "https://api.deepseek.com/chat/completions";
+    public const string DefaultModel = "deepseek-chat";
+
+    public bool Enabled { get; set; }
+    /// <summary>OpenAI-compatible chat completions endpoint (DeepSeek, Ollama, etc.).</summary>
+    public string Endpoint { get; set; } = DefaultEndpoint;
+    public string Model { get; set; } = DefaultModel;
+    /// <summary>Optional bearer token. When empty, ANCHOR_AI_API_KEY is used instead. Stored locally in plain text.</summary>
+    public string ApiKey { get; set; } = "";
+    public int TimeoutSeconds { get; set; } = 20;
+    /// <summary>When the judge is unreachable or answers garbage: true = let the written reason through (still costs a ticket), false = keep blocking.</summary>
+    public bool AllowWhenUnavailable { get; set; }
+}
+
 public sealed class AnchorConfig
 {
     public int Version { get; set; } = 1;
@@ -39,6 +56,7 @@ public sealed class AnchorConfig
     public int UnlockDurationMinutes { get; set; } = 15;
     public bool AutoStart { get; set; }
     public int IdleThresholdSeconds { get; set; } = 60;
+    public AiJudgeConfig Ai { get; set; } = new();
 
     public static AnchorConfig CreateDefault()
     {
@@ -90,6 +108,11 @@ public sealed class UnlockRecord
     public string TargetName { get; set; } = "";
     public string Reason { get; set; } = "";
     public int DurationMinutes { get; set; }
+    /// <summary>True when the AI judge returned a usable verdict for this unlock.</summary>
+    public bool AiChecked { get; set; }
+    public bool AiApproved { get; set; }
+    public string AiComment { get; set; } = "";
+    public string AiModel { get; set; } = "";
 }
 
 /// <summary>Everything tracked for one local calendar day. Files never leave the machine.</summary>
@@ -138,6 +161,7 @@ public sealed class UnlockStartResult
     public DateTime EligibleAt { get; init; }
     public int WaitSeconds { get; init; }
     public int TicketsRemaining { get; init; }
+    public bool AiEnabled { get; init; }
 }
 
 public sealed class UnlockCompleteResult
@@ -149,4 +173,8 @@ public sealed class UnlockCompleteResult
     public int DurationMinutes { get; init; }
     public int TicketsRemaining { get; init; }
     public UnlockRecord? Record { get; init; }
+    /// <summary>True when the AI judge considered the request and refused it. No ticket is consumed in that case.</summary>
+    public bool AiRejected { get; init; }
+    public bool AiChecked { get; init; }
+    public string AiComment { get; init; } = "";
 }

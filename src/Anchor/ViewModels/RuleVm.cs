@@ -165,6 +165,8 @@ public sealed class UnlockVm
     public string TargetKey { get; init; } = "";
     public string Reason { get; init; } = "";
     public string DurationText { get; init; } = "";
+    public string AiNote { get; init; } = "";
+    public Visibility AiNoteVisibility { get; init; } = Visibility.Collapsed;
 }
 
 public sealed class RunningAppVm

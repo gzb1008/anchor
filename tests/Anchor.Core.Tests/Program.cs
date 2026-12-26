@@ -1,4 +1,8 @@
 using Anchor.Core;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
 
 var tests = new List<(string Name, Action Run)>();
 var passed = 0;
@@ -17,11 +21,32 @@ string NewRoot(string name)
     return dir;
 }
 
-AnchorService NewService(Clock clock, string? name = null)
+AnchorService NewService(Clock clock, string? name = null, IAiJudge? aiJudge = null)
 {
     var root = NewRoot(name ?? "svc");
-    return new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now);
+    return new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now, aiJudge);
 }
+
+void EnableAi(AnchorService svc, bool allowWhenUnavailable = false)
+{
+    svc.UpdateConfig(c =>
+    {
+        c.Ai.Enabled = true;
+        c.Ai.Endpoint = "https://ai.example.test/v1/chat/completions";
+        c.Ai.Model = "test-model";
+        c.Ai.ApiKey = "sk-test-key";
+        c.Ai.TimeoutSeconds = 5;
+        c.Ai.AllowWhenUnavailable = allowWhenUnavailable;
+    });
+}
+
+AiVerdict ApprovedVerdict(string comment = "理由具体，可以解锁。", string model = "test-model")
+    => new() { Available = true, Approved = true, Comment = comment, Model = model };
+
+AiVerdict RefusedVerdict(string comment = "理由太笼统。") => new() { Available = true, Approved = false, Comment = comment };
+
+string ChatCompletionResponse(string content)
+    => JsonSerializer.Serialize(new { choices = new[] { new { message = new { role = "assistant", content } } } });
 
 void EnableApp(AnchorService svc, string exe, int limitMinutes, params TimeWindow[] windows)
 {
@@ -254,20 +279,20 @@ Test("unlock ticket: wait, reason, grant, expiry and persistence", () =>
     True(again.Success);
     Eq(start.EligibleAt, again.EligibleAt);
 
-    var early = svc.CompleteUnlock("site:youtube.com", "查资料");
+    var early = svc.CompleteUnlockWithoutAi("site:youtube.com", "查资料");
     False(early.Success);
     True(early.Error!.Contains("还差"));
     Eq(2, svc.TicketsRemaining);
 
     clock.Now = new DateTime(2026, 12, 26, 10, 0, 59);
-    False(svc.CompleteUnlock("site:youtube.com", "查资料").Success);
+    False(svc.CompleteUnlockWithoutAi("site:youtube.com", "查资料").Success);
     clock.Now = new DateTime(2026, 12, 26, 10, 1, 0);
-    var blank = svc.CompleteUnlock("site:youtube.com", "   ");
+    var blank = svc.CompleteUnlockWithoutAi("site:youtube.com", "   ");
     False(blank.Success);
     True(blank.Error!.Contains("理由"));
     Eq(2, svc.TicketsRemaining);
 
-    var ok = svc.CompleteUnlock("site:youtube.com", "  查资料写周报  ");
+    var ok = svc.CompleteUnlockWithoutAi("site:youtube.com", "  查资料写周报  ");
     True(ok.Success);
     Eq(1, ok.TicketsRemaining);
     Eq(new DateTime(2026, 12, 26, 10, 16, 0), ok.UnlockUntil);
@@ -306,7 +331,7 @@ Test("unlock ticket: wait, reason, grant, expiry and persistence", () =>
     var s2 = svc.StartUnlock("site:youtube.com");
     True(s2.Success);
     clock.Now = clock.Now.AddSeconds(60);
-    var second = svc.CompleteUnlock("site:youtube.com", "把剩下的教程看完");
+    var second = svc.CompleteUnlockWithoutAi("site:youtube.com", "把剩下的教程看完");
     True(second.Success);
     Eq(0, second.TicketsRemaining);
 
@@ -316,7 +341,7 @@ Test("unlock ticket: wait, reason, grant, expiry and persistence", () =>
     False(s3.Success);
     True(s3.Error!.Contains("用完"));
     clock.Now = clock.Now.AddSeconds(60);
-    var third = svc.CompleteUnlock("site:youtube.com", "第三次");
+    var third = svc.CompleteUnlockWithoutAi("site:youtube.com", "第三次");
     False(third.Success);
     True(third.Error!.Contains("用完") || third.Error!.Contains("先点"));
     Eq(0, svc.TicketsRemaining);
@@ -336,11 +361,11 @@ Test("unlock works for apps and rejects unknown targets", () =>
     Eq("找不到对应的规则，无法使用解锁券。", bad1.Error);
     False(svc.StartUnlock("site:youtube.com").Success); // no such rule in this service
     False(svc.StartUnlock("garbage").Success);
-    False(svc.CompleteUnlock("app:unknown.exe", "x").Success);
+    False(svc.CompleteUnlockWithoutAi("app:unknown.exe", "x").Success);
 
     True(svc.StartUnlock("app:C:\\Games\\Steam.EXE").Success);
     clock.Now = clock.Now.AddSeconds(60);
-    var ok = svc.CompleteUnlock("app:steam.exe", "和朋友约好打一局");
+    var ok = svc.CompleteUnlockWithoutAi("app:steam.exe", "和朋友约好打一局");
     True(ok.Success);
     Eq("app:steam.exe", ok.Target);
     var d = svc.GetAppDecision("steam.exe");
@@ -362,7 +387,7 @@ Test("per-day tickets and usage reset at rollover", () =>
     False(svc.GetSiteDecision("youtube.com").Allowed);
     svc.StartUnlock("site:youtube.com");
     clock.Now = clock.Now.AddSeconds(60);
-    True(svc.CompleteUnlock("site:youtube.com", "看完这个视频").Success);
+    True(svc.CompleteUnlockWithoutAi("site:youtube.com", "看完这个视频").Success);
     True(svc.GetSiteDecision("youtube.com").Allowed);
     Eq(1, svc.TicketsRemaining);
     Eq("2026-12-26", svc.Usage.Date);
@@ -427,6 +452,324 @@ Test("out-of-range config values are sanitized", () =>
     Eq(10, svc.Config.IdleThresholdSeconds);
 });
 
+// ---------- optional AI judge ----------
+Test("AI approval: wait first, judge sees context, approval consumes a ticket", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("查资料写周报，合理。"));
+    var svc = NewService(clock, "ai-approve", judge);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    var start = svc.StartUnlock("site:youtube.com");
+    True(start.Success);
+    True(start.AiEnabled);
+
+    // A too-early attempt fails before any AI call.
+    var early = svc.CompleteUnlockAsync("site:youtube.com", "查资料").GetAwaiter().GetResult();
+    False(early.Success);
+    True(early.Error!.Contains("还差"));
+    Eq(0, judge.Calls.Count);
+
+    clock.Now = new DateTime(2026, 12, 26, 10, 1, 0);
+    var res = svc.CompleteUnlockAsync("site:youtube.com", "查一下教程里那段代码怎么写").GetAwaiter().GetResult();
+    True(res.Success);
+    True(res.AiChecked);
+    False(res.AiRejected);
+    Eq("查资料写周报，合理。", res.AiComment);
+    Eq(1, judge.Calls.Count);
+    var call = judge.Calls[0];
+    Eq("网站", call.TargetKind);
+    Eq("YouTube", call.TargetName);
+    Eq("site:youtube.com", call.TargetKey);
+    Eq("查一下教程里那段代码怎么写", call.Reason);
+    Eq(60, call.UsedSeconds);
+    Eq(1, call.LimitMinutes);
+    True(call.Settings.Enabled);
+    Eq("https://ai.example.test/v1/chat/completions", call.Settings.Endpoint);
+    Eq("test-model", call.Settings.Model);
+    Eq("sk-test-key", call.Settings.ApiKey);
+
+    Eq(1, res.TicketsRemaining);
+    Eq(15, res.DurationMinutes);
+    Eq(1, svc.TicketsRemaining);
+    var record = svc.Usage.Unlocks.Single();
+    Eq("查一下教程里那段代码怎么写", record.Reason);
+    True(record.AiChecked);
+    True(record.AiApproved);
+    Eq("查资料写周报，合理。", record.AiComment);
+    Eq("test-model", record.AiModel);
+    var after = svc.GetSiteDecision("youtube.com");
+    True(after.Allowed);
+    True(after.ActiveUnlock);
+    Eq(1, svc.Usage.BlocksToday);
+
+    // Persisted through a restart: the AI metadata travels with the local record.
+    var restarted = new AnchorService(new AnchorStore(new AnchorPaths(svc.RootDir)), () => clock.Now,
+        new FakeAiJudge { Handler = _ => throw new InvalidOperationException("no AI call expected") });
+    var reloaded = restarted.Usage.Unlocks.Single();
+    True(reloaded.AiChecked);
+    Eq("查资料写周报，合理。", reloaded.AiComment);
+    Eq(1, restarted.TicketsRemaining);
+});
+
+Test("async unlock with AI disabled keeps the old behaviour and never calls the judge", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    var svc = NewService(clock, "ai-off", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+    var start = svc.StartUnlock("site:youtube.com");
+    True(start.Success);
+    False(start.AiEnabled);
+    var blank = svc.CompleteUnlockAsync("site:youtube.com", "  ").GetAwaiter().GetResult();
+    False(blank.Success);
+    var ok = svc.CompleteUnlockAsync("site:youtube.com", "随便写一句也能过").GetAwaiter().GetResult();
+    True(ok.Success);
+    Eq(0, judge.Calls.Count);
+    False(ok.AiChecked);
+    Eq(1, ok.TicketsRemaining);
+    False(svc.Usage.Unlocks.Single().AiChecked);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("AI refusal keeps tickets and the pending countdown; a retry can be approved", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    var svc = NewService(clock, "ai-refuse", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+
+    judge.Respond(RefusedVerdict("“再玩一会”没有说清现在必须做什么。"));
+    var refused = svc.CompleteUnlockAsync("site:youtube.com", "再玩一会").GetAwaiter().GetResult();
+    False(refused.Success);
+    True(refused.AiRejected);
+    True(refused.AiChecked);
+    True(refused.Error!.Contains("不够充分"));
+    True(refused.Error!.Contains("没有说清现在必须做什么"));
+    Eq("“再玩一会”没有说清现在必须做什么。", refused.AiComment);
+    Eq(1, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    // No new StartUnlock call is needed: the original wait is still valid.
+    judge.Respond(ApprovedVerdict("要查明天要交的报告资料，合理。"));
+    var approved = svc.CompleteUnlockAsync("site:youtube.com", "要查明天要交的报告里的资料，大约十分钟").GetAwaiter().GetResult();
+    True(approved.Success);
+    True(approved.AiChecked);
+    Eq(2, judge.Calls.Count);
+    Eq(1, approved.TicketsRemaining);
+    var record = svc.Usage.Unlocks.Single();
+    Eq("要查明天要交的报告里的资料，大约十分钟", record.Reason);
+    True(record.AiApproved);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("AI unavailable is fail-closed by default and needs an explicit opt-in to fall back", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(new AiVerdict { Available = false, Error = "模拟超时" });
+    var svc = NewService(clock, "ai-unavailable", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+
+    var blocked = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    False(blocked.Success);
+    False(blocked.AiRejected);
+    False(blocked.AiChecked);
+    True(blocked.Error!.Contains("AI 审核暂时不可用"));
+    True(blocked.Error!.Contains("未扣券"));
+    True(blocked.Error!.Contains("模拟超时"));
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+
+    svc.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
+    var fallback = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    True(fallback.Success);
+    False(fallback.AiChecked);
+    Eq(1, fallback.TicketsRemaining);
+    var record = svc.Usage.Unlocks.Single();
+    False(record.AiChecked);
+    False(record.AiApproved);
+    True(record.AiComment.Contains("备用设置放行"));
+    True(record.AiComment.Contains("模拟超时"));
+    Eq(2, judge.Calls.Count);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("an unlock is revalidated after the AI call: a rule disabled mid-review blocks the grant", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    var gate = new TaskCompletionSource<AiVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
+    judge.Handler = _ => gate.Task;
+    var svc = NewService(clock, "ai-revalidate", judge);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 1; });
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+
+    var pending = svc.CompleteUnlockAsync("site:youtube.com", "要查明天要交的报告里的资料");
+    True(!pending.IsCompleted); // must not hold its lock or block while the AI answers
+    // State changes while the judge is thinking; this UpdateConfig would deadlock if the lock were still held.
+    svc.UpdateConfig(c => c.SiteRules.First(r => r.Domain == "youtube.com").Enabled = false);
+    gate.SetResult(ApprovedVerdict("可以。"));
+    var result = pending.GetAwaiter().GetResult();
+    False(result.Success);
+    True(result.Error!.Contains("规则已变更"));
+    Eq(1, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    Eq(1, judge.Calls.Count);
+
+    svc.UpdateConfig(c => c.SiteRules.First(r => r.Domain == "youtube.com").Enabled = true);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
+});
+
+Test("AI verdict parser accepts plain, fenced and embedded JSON, and rejects malformed answers", () =>
+{
+    var plain = OpenAiCompatibleJudge.ParseVerdict("{\"approved\": true, \"comment\": \"查资料可以\"}", "m");
+    True(plain.Available);
+    True(plain.Approved);
+    Eq("查资料可以", plain.Comment);
+    Eq("m", plain.Model);
+
+    var fenced = OpenAiCompatibleJudge.ParseVerdict("```json\n{\"approved\": false, \"comment\": \"再玩一会不够具体\"}\n```", "m");
+    True(fenced.Available);
+    False(fenced.Approved);
+    Eq("再玩一会不够具体", fenced.Comment);
+
+    var embedded = OpenAiCompatibleJudge.ParseVerdict("判定如下：{\"approved\": true} 完毕", "m");
+    True(embedded.Available);
+    True(embedded.Approved);
+    True(embedded.Comment.Length > 0);
+
+    var stringBool = OpenAiCompatibleJudge.ParseVerdict("{\"approved\":\"false\",\"comment\":\"不行\"}", "m");
+    True(stringBool.Available);
+    False(stringBool.Approved);
+    Eq("不行", stringBool.Comment);
+
+    foreach (var bad in new[] { "我觉得可以", "{\"comment\":\"x\"}", "{\"approved\":\"maybe\"}", "{\"approved\":true, broken" })
+    {
+        var verdict = OpenAiCompatibleJudge.ParseVerdict(bad, "m");
+        False(verdict.Available);
+        True(!string.IsNullOrEmpty(verdict.Error));
+    }
+});
+
+Test("OpenAI-compatible judge sends the expected HTTP request and parses the reply", () =>
+{
+    var stub = new StubHttpHandler(_ => ChatCompletionResponse("{\"approved\":true,\"comment\":\"查资料可以。\"}"));
+    var client = new OpenAiCompatibleJudge(new HttpClient(stub));
+    var cfg = new AiJudgeConfig
+    {
+        Enabled = true, Endpoint = "https://ai.example.test/v1/chat/completions", Model = "demo-model",
+        ApiKey = "sk-secret", TimeoutSeconds = 5,
+    };
+    var request = new AiJudgeRequest
+    {
+        TargetKind = "网站", TargetName = "YouTube", TargetKey = "site:youtube.com",
+        Reason = "查一下教程里那段代码怎么写", UsedSeconds = 725, LimitMinutes = 30,
+        Now = new DateTime(2026, 12, 26, 10, 5, 0), Settings = cfg,
+    };
+    var verdict = client.JudgeAsync(request).GetAwaiter().GetResult();
+    True(verdict.Available);
+    True(verdict.Approved);
+    Eq("查资料可以。", verdict.Comment);
+    Eq("demo-model", verdict.Model);
+
+    Eq(HttpMethod.Post, stub.LastRequest!.Method);
+    Eq("https://ai.example.test/v1/chat/completions", stub.LastRequest.RequestUri!.ToString());
+    Eq("Bearer sk-secret", stub.LastAuthorization);
+    using var doc = JsonDocument.Parse(stub.LastBody!);
+    var root = doc.RootElement;
+    Eq("demo-model", root.GetProperty("model").GetString());
+    Eq(0, root.GetProperty("temperature").GetInt32());
+    False(root.GetProperty("stream").GetBoolean());
+    var messages = root.GetProperty("messages");
+    Eq(2, messages.GetArrayLength());
+    Eq("system", messages[0].GetProperty("role").GetString());
+    True(messages[0].GetProperty("content").GetString()!.Contains("解锁审核员"));
+    Eq("user", messages[1].GetProperty("role").GetString());
+    var prompt = messages[1].GetProperty("content").GetString()!;
+    True(prompt.Contains("YouTube"));
+    True(prompt.Contains("查一下教程里那段代码怎么写"));
+    True(prompt.Contains("12 分钟"));
+    True(prompt.Contains("30 分钟"));
+});
+
+Test("OpenAI-compatible judge turns HTTP, format, network and timeout errors into unavailable verdicts", () =>
+{
+    var request = new AiJudgeRequest
+    {
+        TargetKind = "应用", TargetName = "Steam", TargetKey = "app:steam.exe", Reason = "查资料",
+        UsedSeconds = 3600, LimitMinutes = 60, Now = new DateTime(2026, 12, 26, 10, 5, 0),
+        Settings = new AiJudgeConfig { Enabled = true, Endpoint = "https://ai.example.test/v1/chat/completions", Model = "m", ApiKey = "k", TimeoutSeconds = 5 },
+    };
+
+    var unauthorized = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler((_, _, _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"error\":{\"message\":\"invalid api key\"}}", Encoding.UTF8, "application/json"),
+        }))));
+    var badAuth = unauthorized.JudgeAsync(request).GetAwaiter().GetResult();
+    False(badAuth.Available);
+    False(badAuth.Approved);
+    True(badAuth.Error!.Contains("HTTP 401"));
+    True(badAuth.Error!.Contains("invalid api key"));
+
+    var noChoices = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler(_ => "{\"foo\":1}")));
+    var malformedEnvelope = noChoices.JudgeAsync(request).GetAwaiter().GetResult();
+    False(malformedEnvelope.Available);
+    True(malformedEnvelope.Error!.Contains("choices"));
+
+    var badInner = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler(_ => ChatCompletionResponse("我觉得可以"))));
+    var unparseable = badInner.JudgeAsync(request).GetAwaiter().GetResult();
+    False(unparseable.Available);
+    True(unparseable.Error!.Contains("JSON"));
+
+    var network = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler((_, _, _) =>
+        Task.FromException<HttpResponseMessage>(new HttpRequestException("boom")))));
+    var noNetwork = network.JudgeAsync(request).GetAwaiter().GetResult();
+    False(noNetwork.Available);
+    True(noNetwork.Error!.Contains("无法连接 AI 服务"));
+    True(noNetwork.Error!.Contains("boom"));
+
+    var slowRequest = new AiJudgeRequest
+    {
+        TargetKind = request.TargetKind, TargetName = request.TargetName, TargetKey = request.TargetKey,
+        Reason = request.Reason, UsedSeconds = request.UsedSeconds, LimitMinutes = request.LimitMinutes, Now = request.Now,
+        Settings = new AiJudgeConfig { Enabled = true, Endpoint = request.Settings.Endpoint, Model = "m", TimeoutSeconds = 1 },
+    };
+    var slow = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler(async (_, _, ct) =>
+    {
+        await Task.Delay(3000, ct);
+        return new HttpResponseMessage(HttpStatusCode.OK);
+    })));
+    var timedOut = slow.JudgeAsync(slowRequest).GetAwaiter().GetResult();
+    False(timedOut.Available);
+    True(timedOut.Error!.Contains("1 秒内没有响应"));
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {
@@ -464,4 +807,48 @@ sealed class Clock
 {
     public Clock(DateTime now) => Now = now;
     public DateTime Now { get; set; }
+}
+
+sealed class FakeAiJudge : IAiJudge
+{
+    public Func<AiJudgeRequest, Task<AiVerdict>> Handler { get; set; } =
+        _ => Task.FromResult(new AiVerdict { Available = true, Approved = true, Comment = "合理。" });
+
+    public List<AiJudgeRequest> Calls { get; } = new();
+
+    public void Respond(AiVerdict verdict) => Handler = _ => Task.FromResult(verdict);
+
+    public Task<AiVerdict> JudgeAsync(AiJudgeRequest request, CancellationToken cancellationToken = default)
+    {
+        Calls.Add(request);
+        return Handler(request);
+    }
+}
+
+sealed class StubHttpHandler : HttpMessageHandler
+{
+    private readonly Func<HttpRequestMessage, string?, CancellationToken, Task<HttpResponseMessage>> _responder;
+
+    public HttpRequestMessage? LastRequest { get; private set; }
+    public string? LastBody { get; private set; }
+    public string? LastAuthorization { get; private set; }
+
+    public StubHttpHandler(Func<string, string> bodyResponder)
+        : this((_, body, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(bodyResponder(body ?? ""), Encoding.UTF8, "application/json"),
+        }))
+    {
+    }
+
+    public StubHttpHandler(Func<HttpRequestMessage, string?, CancellationToken, Task<HttpResponseMessage>> responder)
+        => _responder = responder;
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        LastRequest = request;
+        LastAuthorization = request.Headers.Authorization?.ToString();
+        LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+        return await _responder(request, LastBody, cancellationToken);
+    }
 }

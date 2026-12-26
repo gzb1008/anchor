@@ -8,16 +8,18 @@ public sealed class AnchorService
 {
     private readonly AnchorStore _store;
     private readonly Func<DateTime> _clock;
+    private readonly IAiJudge _aiJudge;
     private readonly object _sync = new();
     private readonly Dictionary<string, DateTime> _pendingUnlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _blockStates = new(StringComparer.Ordinal);
     private AnchorConfig _config;
     private DailyUsage _usage;
 
-    public AnchorService(AnchorStore store, Func<DateTime>? clock = null)
+    public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null)
     {
         _store = store;
         _clock = clock ?? (() => DateTime.Now);
+        _aiJudge = aiJudge ?? new OpenAiCompatibleJudge();
         lock (_sync)
         {
             _config = _store.LoadConfig();
@@ -99,6 +101,11 @@ public sealed class AnchorService
             _config.UnlockWaitSeconds = Math.Clamp(_config.UnlockWaitSeconds, 0, 3600);
             _config.UnlockDurationMinutes = Math.Clamp(_config.UnlockDurationMinutes, 1, 480);
             _config.IdleThresholdSeconds = Math.Clamp(_config.IdleThresholdSeconds, 10, 3600);
+            _config.Ai ??= new AiJudgeConfig();
+            if (string.IsNullOrWhiteSpace(_config.Ai.Endpoint)) _config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
+            if (string.IsNullOrWhiteSpace(_config.Ai.Model)) _config.Ai.Model = AiJudgeConfig.DefaultModel;
+            _config.Ai.ApiKey ??= "";
+            _config.Ai.TimeoutSeconds = Math.Clamp(_config.Ai.TimeoutSeconds, 1, 120);
             _store.SaveConfig(_config);
         }
     }
@@ -188,13 +195,14 @@ public sealed class AnchorService
         {
             var now = _clock();
             Rollover(now);
+            var aiEnabled = _config.Ai is not null && _config.Ai.Enabled;
             var (target, _) = ResolveTargetLocked(rawTarget);
             if (target is null)
                 return new UnlockStartResult { Success = false, Error = "找不到对应的规则，无法使用解锁券。" };
 
             var tickets = TicketsRemainingAt(now);
             if (tickets <= 0)
-                return new UnlockStartResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0 };
+                return new UnlockStartResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0, AiEnabled = aiEnabled };
 
             if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || eligibleAt <= now.AddMinutes(-10))
             {
@@ -205,56 +213,203 @@ public sealed class AnchorService
             return new UnlockStartResult
             {
                 Success = true, Target = target, EligibleAt = eligibleAt,
-                WaitSeconds = _config.UnlockWaitSeconds, TicketsRemaining = tickets,
+                WaitSeconds = _config.UnlockWaitSeconds, TicketsRemaining = tickets, AiEnabled = aiEnabled,
             };
         }
     }
 
-    public UnlockCompleteResult CompleteUnlock(string rawTarget, string reason)
+    /// <summary>
+    /// Main unlock entry point used by the dashboard overlay and the local HTTP API. When the optional AI
+    /// judge is enabled, the request is checked outside the lock first; only an approval consumes a ticket.
+    /// A refusal or an unavailable judge (with fail-closed default) keeps the pending countdown and tickets.
+    /// </summary>
+    public async Task<UnlockCompleteResult> CompleteUnlockAsync(string rawTarget, string reason, CancellationToken cancellationToken = default)
+    {
+        UnlockGate gate;
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            gate = CheckUnlockGateLocked(rawTarget, reason, now);
+            if (gate.Failure is not null) return gate.Failure;
+            if (!gate.Ai.Enabled) return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
+        }
+
+        AiVerdict verdict;
+        try
+        {
+            verdict = await _aiJudge.JudgeAsync(new AiJudgeRequest
+            {
+                TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
+                Reason = gate.Reason, UsedSeconds = gate.UsedSeconds, LimitMinutes = gate.LimitMinutes,
+                Now = gate.Now, Settings = gate.Ai,
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            verdict = new AiVerdict { Available = false, Error = "AI 审核出错：" + ex.Message };
+        }
+
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var tickets = TicketsRemainingAt(now);
+            if (verdict.Available && verdict.Approved)
+            {
+                return ApplyUnlockLocked(gate, aiChecked: true, aiApproved: true, aiComment: verdict.Comment,
+                    aiModel: string.IsNullOrWhiteSpace(verdict.Model) ? gate.Ai.Model : verdict.Model);
+            }
+            if (verdict.Available && !verdict.Approved)
+            {
+                var comment = string.IsNullOrWhiteSpace(verdict.Comment) ? "理由不够充分。" : verdict.Comment;
+                return new UnlockCompleteResult
+                {
+                    Success = false, Error = "AI 认为这个理由还不够充分：" + comment, Target = gate.Target,
+                    TicketsRemaining = tickets, AiRejected = true, AiChecked = true, AiComment = comment,
+                };
+            }
+
+            var unavailable = verdict.Error ?? "AI 审核暂时不可用。";
+            if (gate.Ai.AllowWhenUnavailable)
+            {
+                // Explicit opt-in fallback: unavailable AI lets a written reason through, but the unlock still costs a ticket.
+                return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false,
+                    aiComment: "AI 审核不可用，已按备用设置放行：" + unavailable, aiModel: "");
+            }
+            return new UnlockCompleteResult
+            {
+                Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target,
+                TicketsRemaining = tickets,
+            };
+        }
+    }
+
+    /// <summary>Synchronous write-reason-only path (AI judge bypassed). Used by tests, development tour, and as the pre-AI baseline.</summary>
+    public UnlockCompleteResult CompleteUnlockWithoutAi(string rawTarget, string reason)
     {
         lock (_sync)
         {
             var now = _clock();
             Rollover(now);
-            var (target, ruleName) = ResolveTargetLocked(rawTarget);
-            if (target is null)
-                return new UnlockCompleteResult { Success = false, Error = "找不到对应的规则，无法使用解锁券。", TicketsRemaining = TicketsRemainingAt(now) };
-
-            var remainingTickets = TicketsRemainingAt(now);
-            if (remainingTickets <= 0)
-                return new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0 };
-
-            if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt))
-                return new UnlockCompleteResult { Success = false, Error = "请先点「使用解锁券」，等倒计时结束再继续。", Target = target, TicketsRemaining = remainingTickets };
-
-            if (now < eligibleAt)
-            {
-                var wait = (int)Math.Ceiling((eligibleAt - now).TotalSeconds);
-                return new UnlockCompleteResult { Success = false, Error = $"还差 {wait} 秒，先等倒计时走完。", Target = target, TicketsRemaining = remainingTickets };
-            }
-
-            var cleaned = (reason ?? "").Trim();
-            if (cleaned.Length == 0)
-                return new UnlockCompleteResult { Success = false, Error = "请写一句解锁理由，哪怕只有几个字。", Target = target, TicketsRemaining = remainingTickets };
-            if (cleaned.Length > 200) cleaned = cleaned[..200];
-
-            var until = now.AddMinutes(_config.UnlockDurationMinutes);
-            _usage.UnlockGrants[target] = until;
-            var record = new UnlockRecord
-            {
-                At = now, Target = target, TargetName = ruleName, Reason = cleaned,
-                DurationMinutes = _config.UnlockDurationMinutes,
-            };
-            _usage.Unlocks.Add(record);
-            _pendingUnlocks.Remove(target);
-            _store.SaveUsage(_usage);
-
-            return new UnlockCompleteResult
-            {
-                Success = true, Target = target, UnlockUntil = until, DurationMinutes = record.DurationMinutes,
-                TicketsRemaining = Math.Max(0, remainingTickets - 1), Record = record,
-            };
+            var gate = CheckUnlockGateLocked(rawTarget, reason, now);
+            if (gate.Failure is not null) return gate.Failure;
+            return ApplyUnlockLocked(gate, aiChecked: false, aiApproved: false, aiComment: "", aiModel: "");
         }
+    }
+
+    /// <summary>Common synchronous checks shared by both paths. Must be called while holding _sync.</summary>
+    private UnlockGate CheckUnlockGateLocked(string rawTarget, string reason, DateTime now)
+    {
+        var gate = new UnlockGate { Now = now };
+        var (target, ruleName) = ResolveTargetLocked(rawTarget);
+        gate.TicketsRemaining = TicketsRemainingAt(now);
+        if (target is null)
+        {
+            gate.Failure = new UnlockCompleteResult { Success = false, Error = "找不到对应的规则，无法使用解锁券。", TicketsRemaining = gate.TicketsRemaining };
+            return gate;
+        }
+        gate.Target = target;
+        gate.RuleName = ruleName;
+
+        if (gate.TicketsRemaining <= 0)
+        {
+            gate.Failure = new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0 };
+            return gate;
+        }
+        if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt))
+        {
+            gate.Failure = new UnlockCompleteResult { Success = false, Error = "请先点「使用解锁券」，等倒计时结束再继续。", Target = target, TicketsRemaining = gate.TicketsRemaining };
+            return gate;
+        }
+        if (now < eligibleAt)
+        {
+            var wait = (int)Math.Ceiling((eligibleAt - now).TotalSeconds);
+            gate.Failure = new UnlockCompleteResult { Success = false, Error = $"还差 {wait} 秒，先等倒计时走完。", Target = target, TicketsRemaining = gate.TicketsRemaining };
+            return gate;
+        }
+
+        var cleaned = (reason ?? "").Trim();
+        if (cleaned.Length == 0)
+        {
+            gate.Failure = new UnlockCompleteResult { Success = false, Error = "请写一句解锁理由，哪怕只有几个字。", Target = target, TicketsRemaining = gate.TicketsRemaining };
+            return gate;
+        }
+        if (cleaned.Length > 200) cleaned = cleaned[..200];
+        gate.Reason = cleaned;
+
+        var ai = _config.Ai ?? new AiJudgeConfig();
+        gate.Ai = new AiJudgeConfig
+        {
+            Enabled = ai.Enabled, Endpoint = ai.Endpoint, Model = ai.Model, ApiKey = ai.ApiKey,
+            TimeoutSeconds = ai.TimeoutSeconds, AllowWhenUnavailable = ai.AllowWhenUnavailable,
+        };
+
+        if (target.StartsWith("app:", StringComparison.Ordinal))
+        {
+            var p = target[4..];
+            var rule = RuleEvaluator.FindAppRule(_config, p);
+            gate.TargetKind = "应用";
+            gate.UsedSeconds = GetSeconds(_usage.AppSeconds, p);
+            gate.LimitMinutes = rule?.DailyLimitMinutes ?? 0;
+        }
+        else
+        {
+            var domain = target[5..];
+            var rule = RuleEvaluator.FindSiteRule(_config, domain);
+            gate.TargetKind = "网站";
+            gate.UsedSeconds = GetSeconds(_usage.SiteSeconds, domain);
+            gate.LimitMinutes = rule?.DailyLimitMinutes ?? 0;
+        }
+        return gate;
+    }
+
+    /// <summary>Re-validates state and writes the grant + record. Must be called while holding _sync.</summary>
+    private UnlockCompleteResult ApplyUnlockLocked(UnlockGate gate, bool aiChecked, bool aiApproved, string aiComment, string aiModel)
+    {
+        var now = _clock();
+        Rollover(now);
+        var (target, ruleName) = ResolveTargetLocked(gate.Target);
+        var remainingTickets = TicketsRemainingAt(now);
+        if (target is null)
+            return new UnlockCompleteResult { Success = false, Error = "规则已变更或停用，本次解锁未生效。", TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
+        if (remainingTickets <= 0)
+            return new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，本次解锁未生效。", Target = target, TicketsRemaining = 0, AiChecked = aiChecked, AiComment = aiComment };
+        if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || now < eligibleAt)
+            return new UnlockCompleteResult { Success = false, Error = "解锁流程已失效，请重新点「使用解锁券」。", Target = target, TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
+
+        var until = now.AddMinutes(_config.UnlockDurationMinutes);
+        _usage.UnlockGrants[target] = until;
+        var record = new UnlockRecord
+        {
+            At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,
+            DurationMinutes = _config.UnlockDurationMinutes,
+            AiChecked = aiChecked, AiApproved = aiChecked && aiApproved, AiComment = aiComment ?? "", AiModel = aiModel ?? "",
+        };
+        _usage.Unlocks.Add(record);
+        _pendingUnlocks.Remove(target);
+        _store.SaveUsage(_usage);
+
+        return new UnlockCompleteResult
+        {
+            Success = true, Target = target, UnlockUntil = until, DurationMinutes = record.DurationMinutes,
+            TicketsRemaining = Math.Max(0, remainingTickets - 1), Record = record,
+            AiChecked = aiChecked, AiComment = aiComment ?? "",
+        };
+    }
+
+    private sealed class UnlockGate
+    {
+        public UnlockCompleteResult? Failure { get; set; }
+        public string Target { get; set; } = "";
+        public string RuleName { get; set; } = "";
+        public string TargetKind { get; set; } = "";
+        public string Reason { get; set; } = "";
+        public DateTime Now { get; set; }
+        public int TicketsRemaining { get; set; }
+        public int UsedSeconds { get; set; }
+        public int LimitMinutes { get; set; }
+        public AiJudgeConfig Ai { get; set; } = new();
     }
 
     private int TicketsRemainingAt(DateTime now)

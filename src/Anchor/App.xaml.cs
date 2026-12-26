@@ -17,8 +17,8 @@ public partial class App : Application
 
     public AnchorService Service { get; private set; } = null!;
     public bool IsExiting { get; private set; }
-    public bool ServerRunning => _server?.IsRunning == true;
-    public string? ServerError => _server?.LastError;
+    public bool ServerRunning => _tourDir is not null || _server?.IsRunning == true;
+    public string? ServerError => _tourDir is not null ? null : _server?.LastError;
     public string? ExtensionDir { get; private set; }
     public bool StartMinimized { get; private set; }
 
@@ -34,7 +34,10 @@ public partial class App : Application
         };
 
         // One tracker per desktop session; a second copy would only fight over the same files and port.
-        _instanceMutex = new Mutex(true, @"Local\Anchor.Desktop.Singleton", out var createdNew);
+        // The offscreen UI tour is the exception: it never starts protection or the API, and uses its own
+        // isolated data directory, so it can run for documentation even while the real app is open.
+        var tourRequested = e.Args.Any(a => a.Equals("--ui-tour", StringComparison.OrdinalIgnoreCase));
+        _instanceMutex = new Mutex(true, tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton", out var createdNew);
         if (!createdNew)
         {
             _instanceMutex.Dispose();
@@ -82,8 +85,11 @@ public partial class App : Application
             AppLog.Write("extension dir: " + (ExtensionDir ?? "(not found)"));
 
             _server = new LocalApiServer(Service);
-            _server.Start();
-            if (!_server.IsRunning) AppLog.Write("api server unavailable: " + _server.LastError);
+            if (_tourDir is null)
+            {
+                _server.Start();
+                if (!_server.IsRunning) AppLog.Write("api server unavailable: " + _server.LastError);
+            }
 
             _overlay = new OverlayWindow(Service);
             _main = new MainWindow(Service, this);

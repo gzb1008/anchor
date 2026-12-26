@@ -17,6 +17,7 @@ public partial class OverlayWindow : Window
     private RuleDecision? _decision;
     private bool _flowActive;
     private bool _unlockInProgress;
+    private bool _flowAiEnabled;
     private DateTime _eligibleAt;
 
     public OverlayWindow(AnchorService service)
@@ -119,13 +120,20 @@ public partial class OverlayWindow : Window
         if (!_flowActive) return;
         var remaining = Math.Max(0, (int)Math.Ceiling((_eligibleAt - _service.Now).TotalSeconds));
         var tickets = _service.TicketsRemaining;
-        ConfirmUnlockButton.IsEnabled = remaining <= 0 && tickets > 0 && !_unlockInProgress;
+        if (_unlockInProgress)
+        {
+            ConfirmUnlockButton.IsEnabled = false;
+            ConfirmUnlockButton.Content = _flowAiEnabled ? "AI 正在判断…" : "正在处理…";
+            if (_flowAiEnabled) UnlockTitleText.Text = "AI 正在判断这个理由是否合理，请稍候…";
+            return;
+        }
+        ConfirmUnlockButton.IsEnabled = remaining <= 0 && tickets > 0;
         ConfirmUnlockButton.Content = remaining > 0
             ? $"等待 {remaining} 秒…"
-            : tickets > 0 ? "用掉 1 张券，继续" : "解锁券已用完";
+            : tickets > 0 ? (_flowAiEnabled ? "交给 AI 审核" : "用掉 1 张券，继续") : "解锁券已用完";
         UnlockTitleText.Text = remaining > 0
             ? $"先等 {remaining} 秒，再写下理由"
-            : "倒计时结束。现在写一句理由，再用掉一张券：";
+            : _flowAiEnabled ? "倒计时结束。写好理由后，交给 AI 判断是否合理：" : "倒计时结束。现在写一句理由，再用掉一张券：";
     }
 
     private void UnlockButton_Click(object sender, RoutedEventArgs e)
@@ -142,11 +150,14 @@ public partial class OverlayWindow : Window
         }
         _flowActive = true;
         _eligibleAt = result.EligibleAt;
+        _flowAiEnabled = result.AiEnabled;
         UnlockButtonPanel.Visibility = Visibility.Collapsed;
         UnlockFlowPanel.Visibility = Visibility.Visible;
         ReasonBox.Text = "";
         FlowErrorText.Text = "";
-        HintText.Text = "解锁券每天只有几张。写清理由，是对明天的自己负责。";
+        HintText.Text = result.AiEnabled
+            ? "AI 会先判断理由是否合理；通过才会扣券。提交的理由会发送到你所配置的 AI 服务。"
+            : "解锁券每天只有几张。写清理由，是对明天的自己负责。";
         UpdateCountdown();
         ReasonBox.Focus();
     }
@@ -161,25 +172,34 @@ public partial class OverlayWindow : Window
     private void ReasonBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
         if (ReasonHintText is null) return;
-        ReasonHintText.Text = $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里，只保存在本机。";
+        ReasonHintText.Text = _flowAiEnabled
+            ? $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里；提交时会发送给所配置的 AI 服务。"
+            : $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里，只保存在本机。";
         if (FlowErrorText is not null && FlowErrorText.Text.Length > 0) FlowErrorText.Text = "";
     }
 
-    private void ConfirmUnlock_Click(object sender, RoutedEventArgs e)
+    private async void ConfirmUnlock_Click(object sender, RoutedEventArgs e)
     {
         if (_decision is null || _unlockInProgress) return;
+        var target = _decision.Target;
         _unlockInProgress = true;
+        ReasonBox.IsEnabled = false;
+        CancelUnlockButton.IsEnabled = false;
+        FlowErrorText.Text = "";
+        UpdateCountdown();
         try
         {
-            var result = _service.CompleteUnlock(_decision.Target, ReasonBox.Text);
+            var result = await _service.CompleteUnlockAsync(target, ReasonBox.Text);
             if (result.Success)
             {
-                AppLog.Write($"unlock {result.Target} for {result.DurationMinutes} min");
+                AppLog.Write($"unlock {result.Target} for {result.DurationMinutes} min" + (result.AiChecked ? " (AI approved)" : ""));
                 HideOverlay();
+                return;
             }
-            else
+            if (_decision?.Target == target)
             {
                 FlowErrorText.Text = result.Error ?? "解锁没有成功。";
+                if (result.AiRejected) AppLog.Write($"AI rejected unlock request for {target}");
             }
         }
         catch (Exception ex)
@@ -190,7 +210,9 @@ public partial class OverlayWindow : Window
         finally
         {
             _unlockInProgress = false;
-            UpdateCountdown();
+            ReasonBox.IsEnabled = true;
+            CancelUnlockButton.IsEnabled = true;
+            if (_decision?.Target == target) UpdateCountdown();
         }
     }
 
@@ -198,6 +220,7 @@ public partial class OverlayWindow : Window
     {
         _flowActive = false;
         _unlockInProgress = false;
+        _flowAiEnabled = false;
         if (UnlockFlowPanel is null) return;
         UnlockFlowPanel.Visibility = Visibility.Collapsed;
         UnlockButtonPanel.Visibility = Visibility.Visible;

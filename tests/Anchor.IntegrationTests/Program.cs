@@ -246,6 +246,107 @@ Test("malformed requests and unknown routes fail cleanly", async () =>
     Eq(HttpStatusCode.NotFound, postHealth.StatusCode);
 });
 
+static void EnableHttpAi(AnchorService svc, bool allowWhenUnavailable = false)
+{
+    svc.UpdateConfig(c =>
+    {
+        c.UnlockWaitSeconds = 0;
+        c.Ai.Enabled = true;
+        c.Ai.Endpoint = "https://ai.example.test/v1/chat/completions";
+        c.Ai.Model = "endpoint-model";
+        c.Ai.ApiKey = "sk-http-test";
+        c.Ai.TimeoutSeconds = 5;
+        c.Ai.AllowWhenUnavailable = allowWhenUnavailable;
+    });
+}
+
+Test("HTTP unlock with AI judge: refusal keeps tickets and the pending request, approval grants", async () =>
+{
+    var judge = new ScriptedJudge();
+    judge.Respond(new AiVerdict { Available = true, Approved = false, Comment = "“再玩一会”不够具体。", Model = "fake-model" });
+    using var f = new ApiFixture("ai-http", judge);
+    EnableHttpAi(f.Service);
+    EnableSite(f.Service, "youtube.com", 1);
+    for (var i = 0; i < 12; i++)
+        await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "www.youtube.com", seconds = 5 }));
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    var start = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })));
+    True(start.GetProperty("success").GetBoolean());
+    True(start.GetProperty("aiEnabled").GetBoolean());
+
+    var refused = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "再玩一会" })));
+    False(refused.GetProperty("success").GetBoolean());
+    True(refused.GetProperty("aiRejected").GetBoolean());
+    True(refused.GetProperty("aiChecked").GetBoolean());
+    Eq("“再玩一会”不够具体。", refused.GetProperty("aiComment").GetString());
+    True(refused.GetProperty("error").GetString()!.Contains("不够充分"));
+    Eq(2, refused.GetProperty("ticketsRemaining").GetInt32());
+    Eq(1, judge.Calls.Count);
+    Eq("endpoint-model", judge.Calls[0].Settings.Model);
+    Eq("sk-http-test", judge.Calls[0].Settings.ApiKey);
+    Eq("网站", judge.Calls[0].TargetKind);
+    Eq(2, f.Service.TicketsRemaining);
+    Eq(0, f.Service.Usage.Unlocks.Count);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Comment = "查报告资料，合理。", Model = "fake-model" });
+    var approved = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查明天要交的报告里的资料" })));
+    True(approved.GetProperty("success").GetBoolean());
+    True(approved.GetProperty("aiChecked").GetBoolean());
+    False(approved.GetProperty("aiRejected").GetBoolean());
+    Eq("查报告资料，合理。", approved.GetProperty("aiComment").GetString());
+    Eq(1, approved.GetProperty("ticketsRemaining").GetInt32());
+    var record = approved.GetProperty("record");
+    True(record.GetProperty("aiChecked").GetBoolean());
+    True(record.GetProperty("aiApproved").GetBoolean());
+    Eq("查报告资料，合理。", record.GetProperty("aiComment").GetString());
+    Eq("fake-model", record.GetProperty("aiModel").GetString());
+    Eq(2, judge.Calls.Count);
+    Eq(1, f.Service.TicketsRemaining);
+    True(f.Service.GetSiteDecision("youtube.com").Allowed);
+    var health = await ReadJson(await f.Client.GetAsync("/api/health"));
+    Eq(1, health.GetProperty("ticketsRemaining").GetInt32());
+});
+
+Test("HTTP unlock with AI unavailable is fail-closed and only falls back when configured", async () =>
+{
+    var judge = new ScriptedJudge();
+    judge.Respond(new AiVerdict { Available = false, Error = "mock ai down" });
+    using var f = new ApiFixture("ai-http-down", judge);
+    EnableHttpAi(f.Service);
+    EnableSite(f.Service, "youtube.com", 1);
+    for (var i = 0; i < 12; i++)
+        await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
+    await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" }));
+
+    var failed = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查报告资料" })));
+    False(failed.GetProperty("success").GetBoolean());
+    False(failed.GetProperty("aiRejected").GetBoolean());
+    True(failed.GetProperty("error").GetString()!.Contains("AI 审核暂时不可用"));
+    True(failed.GetProperty("error").GetString()!.Contains("未扣券"));
+    Eq(2, failed.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, f.Service.TicketsRemaining);
+    Eq(0, f.Service.Usage.Unlocks.Count);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+    Eq(1, judge.Calls.Count);
+
+    f.Service.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
+    var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "要查报告资料" })));
+    True(fallback.GetProperty("success").GetBoolean());
+    False(fallback.GetProperty("aiChecked").GetBoolean());
+    True(fallback.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
+    True(fallback.GetProperty("aiComment").GetString()!.Contains("mock ai down"));
+    Eq(1, fallback.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, judge.Calls.Count);
+    True(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // /api/rules exposes the AI state for debugging tools and the extension popup.
+    var rules = await ReadJson(await f.Client.GetAsync("/api/rules"));
+    True(rules.GetProperty("aiEnabled").GetBoolean());
+    Eq("endpoint-model", rules.GetProperty("aiModel").GetString());
+});
+
 // ---------- runner ----------
 var failed = 0;
 var passed = 0;
@@ -308,12 +409,12 @@ sealed class ApiFixture : IDisposable
     public HttpClient Client { get; }
     public int Port { get; }
 
-    public ApiFixture(string name)
+    public ApiFixture(string name, IAiJudge? judge = null)
     {
         _root = Path.Combine(AppContext.BaseDirectory, "it-" + name + "-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_root);
         Clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
-        Service = new AnchorService(new AnchorStore(new AnchorPaths(_root)), () => Clock.Now);
+        Service = new AnchorService(new AnchorStore(new AnchorPaths(_root)), () => Clock.Now, judge);
         Service.UpdateConfig(c =>
         {
             c.UnlockWaitSeconds = 0;
@@ -341,5 +442,21 @@ sealed class ApiFixture : IDisposable
         Client.Dispose();
         Server.Dispose();
         try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+    }
+}
+
+sealed class ScriptedJudge : IAiJudge
+{
+    public Func<AiJudgeRequest, AiVerdict> Handler { get; set; } =
+        _ => new AiVerdict { Available = true, Approved = true, Comment = "可以。", Model = "fake-model" };
+
+    public List<AiJudgeRequest> Calls { get; } = new();
+
+    public void Respond(AiVerdict verdict) => Handler = _ => verdict;
+
+    public Task<AiVerdict> JudgeAsync(AiJudgeRequest request, CancellationToken cancellationToken = default)
+    {
+        Calls.Add(request);
+        return Task.FromResult(Handler(request));
     }
 }
