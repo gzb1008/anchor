@@ -1,0 +1,226 @@
+<div align="center">
+  <img src="docs/icon.png" width="108" alt="锚点 Anchor 图标">
+  <h1>锚点 Anchor</h1>
+  <p><strong>开源、本地优先的 Windows 桌面自律工具。</strong><br>不替你决定，只帮你守住已经想清楚的边界。</p>
+  <p>
+    <a href="#能做什么">功能</a> ·
+    <a href="#快速开始">快速开始</a> ·
+    <a href="#浏览器扩展安装">扩展安装</a> ·
+    <a href="#工作原理">工作原理</a> ·
+    <a href="#english">English</a>
+  </p>
+</div>
+
+![锚点 Anchor 总览](docs/screenshots/01-overview.png)
+
+> 截图里的规则、时长和解锁记录是演示数据，仅用于展示界面。v0.1 默认**不启用任何规则**，开不开、拦什么，都由你决定。
+
+## 这是什么
+
+锚点是一个给成年人自己用的「承诺装置」：你事先想清楚想把多少时间留给游戏和刷网站，锚点负责在到点时提醒你、拦住你，并让“破例”变成一件需要付出一点代价的事——先等待、写清理由、用掉每天有限的解锁券。
+
+它同时防两类东西：
+
+- **应用**：游戏、启动器，或任何你指定了进程名的程序。到点后窗口被最小化，并弹出全屏提醒；切到其他应用就可以继续工作。
+- **网站**：抖音、哔哩哔哩、YouTube 等（可自定义）。由随附的 Edge / Chrome 浏览器扩展执行：额度用完或进入禁用时段后，页面会被换成一张需要等待的拦截页。
+
+v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的样子把地基打好。
+
+## 能做什么
+
+| | v0.1 已实现 |
+|---|---|
+| 应用规则 | 每日限额（分钟，0 表示不限）、多段禁用时段（支持跨午夜）、按进程名匹配、从运行中的窗口选用或手动输入 |
+| 应用计时 | 前台窗口每 0.4 秒采样；空闲超过 60 秒不计时；只统计活跃前台时间 |
+| 应用拦截 | 达到边界后将窗口最小化并显示全屏提醒；Alt+Tab 切到其他应用即可离开；关闭按钮 / Alt+F4 不能绕过遮罩 |
+| 网站规则 | 域名 + 子域名共享额度；每日限额与禁用时段；规则在浏览器扩展内执行 |
+| 浏览器扩展 | Manifest V3；只统计活跃、聚焦、未空闲的 http(s) 标签页；每 5 秒心跳；离线时对“记住的已启用规则”保持拦截并提示启动锚点 |
+| 解锁券 | 每天有限张数（默认 2）、提交前等待（默认 60 秒）、每次解锁时长（默认 15 分钟）、理由必填（≤200 字）并由你自行设置 |
+| 解锁记录 | 记录时间、对象、理由和时长，只保存在本机；当天解锁期间时长照常累计，到期重新拦截 |
+| 托盘与常驻 | 关闭窗口隐藏到托盘；托盘菜单可退出；开机自启开关（写入 HKCU Run，不需要管理员） |
+| 本地存储 | 纯 JSON 文件、原子写入并带瞬时失败重试；配置文件损坏自动备份并恢复默认；按天分文件 |
+| 隐私 | 没有账号、云同步、遥测或联网请求；浏览器扩展只和 `127.0.0.1:18731` 通信 |
+| 平台 | Windows 10 / 11；.NET 6（见下方依赖说明） |
+
+### 界面
+
+| 应用规则 | 网站规则 |
+|---|---|
+| ![应用规则](docs/screenshots/02-app-rules.png) | ![网站规则](docs/screenshots/03-site-rules.png) |
+
+| 解锁记录 | 设置 |
+|---|---|
+| ![解锁记录](docs/screenshots/04-unlock-records.png) | ![设置](docs/screenshots/05-settings.png) |
+
+<p align="center">
+  <img src="docs/screenshots/06-overlay-limit.png" width="49%" alt="到点后的全屏提醒">
+  <img src="docs/screenshots/07-overlay-unlock.png" width="49%" alt="解锁券流程：等待并写下理由">
+</p>
+
+## 快速开始
+
+### 方式 A：用发布包
+
+1. 解压 `Anchor-v0.1.0-win-x64.zip`，进入 `Anchor` 文件夹。
+2. **运行依赖**：Windows 10/11 和 [.NET 6 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/6.0)。在终端里运行 `dotnet --list-runtimes`，能看到 `Microsoft.WindowsDesktop.App 6.x` 就可以。若缺少运行库，Windows 会提示安装 .NET。
+   - 说明：.NET 6 已结束官方支持。v0.1 在离线开发环境里只能用本机已有的 .NET 6 SDK 构建；升级到 .NET 8 LTS 已列入路线图，不影响这一版在本机使用。
+3. 双击 `Anchor.exe` 启动。它会出现在系统托盘（右下角船锚图标）；关闭主窗口只是隐藏，守护继续。
+4. 打开左侧 **应用规则**：把想限制的规则右边的开关打开，或点 **添加应用规则**（从正在运行的应用里选，或手动输入进程名）。默认预设全部是关闭的。
+5. 打开左侧 **网站规则**：启用/添加规则，然后按下文安装浏览器扩展。
+6. 在 **设置** 里按自己的需要调整解锁券，也可以打开“登录 Windows 后自动启动锚点”。
+
+> 第一次试用建议先挑一个不重要的应用，把限额设成 2 分钟，体验一下到点提醒和解锁流程，再正式使用。
+
+### 方式 B：从源码运行
+
+环境：Windows 10/11、.NET SDK 6.0.x（自带 Windows Desktop 目标包）。v0.1 **没有任何第三方 NuGet 依赖**，离线即可构建；`NuGet.Config` 清空了包源。
+
+```powershell
+dotnet run --project src/Anchor/Anchor.csproj -c Release
+```
+
+或使用脚本（脚本会设置局部缓存目录，不改你的全局环境）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
+```
+
+开发/测试时可隔离数据目录：`Anchor.exe --data-dir D:\temp\anchor-data`（也支持环境变量 `ANCHOR_DATA_DIR`）。不指定时数据位于 `%LOCALAPPDATA%\Anchor`。
+
+## 浏览器扩展安装
+
+网站规则由 `extension` 文件夹里的 Manifest V3 扩展执行。v0.1 未上架扩展商店，需要以“解压的扩展”方式加载：
+
+**Edge**
+1. 确认锚点正在运行。
+2. 地址栏打开 `edge://extensions/`，打开左侧“开发人员模式”。
+3. 点击“加载解压缩的扩展”，选择 `Anchor.exe` 同级的 `extension` 文件夹（源码运行时选仓库根目录的 `extension`）。
+4. 建议在工具栏的扩展菜单里把“锚点 Anchor · 网站守护”固定（图钉）出来，点图标可以看到连接状态、今日剩余解锁券和已启用规则数。
+
+**Chrome**
+1. 地址栏打开 `chrome://extensions/`，打开右上角“开发者模式”。
+2. 点击“加载已解压的扩展程序”，选择 `extension` 文件夹，其余同上。
+
+扩展会：
+
+- 只有当浏览器窗口处于前台、焦点在普通窗口、当前标签页是 http(s) 且系统未空闲时才累计时间；每 5 秒上报一次。
+- 当锚点返回“拦截”时，把标签页跳转到本机的 `http://127.0.0.1:18731/unlock?...` 页面。页面会先计时等待，倒计时结束后才能填写理由并使用一张解锁券；成功后可点“返回继续浏览”。
+- 锚点没在运行（或本机接口不可用）时：如果该域名命中上次缓存的已启用规则，就跳转到扩展自带的离线提示页，并每 3 秒探测；锚点恢复后自动返回刚才的页面。没有记住的规则或规则已关闭时不会干扰正常浏览。
+
+扩展只与 `http://127.0.0.1:18731` 通信，不向任何外部服务器发送数据。
+
+## 使用说明与边界
+
+### 规则怎么算
+
+- **每日限额**：按当天累计的活跃前台时长（应用）/ 活跃浏览器标签时长（网站）计算。当天累计到限额时拦截；解锁期间时长照常累计。
+- **禁用时段**：每天重复，24 小时制，如 `22:00-08:00, 12:00-13:00`，最多 4 段；跨午夜（开始 > 结束）会正确跨天。开始时刻含在窗口内，结束时刻不含。
+- **网站匹配**：填 `bilibili.com` 会同时覆盖 `www.bilibili.com`、`live.bilibili.com` 等子域名，并共享该规则的额度；最长后缀优先。
+- **应用匹配**：进程名不区分大小写，填 `steam` 或 `steam.exe` 均可（会规范化为小写 `.exe`）。游戏或启动器请填实际占用前台窗口的进程名，可在任务管理器“详细信息”里查看；例如 Steam 客户端窗口通常是 `steamwebhelper.exe`，游戏本体则是各自的 exe（如 `RDR2.exe`）。
+- **解锁券**：每天的张数在本地日历日零点重置。使用流程为：点击“使用解锁券继续” → 等待倒计时 → 写一句非空理由 → 扣一张券并生效。程序重启不会丢失当天已生效的解锁、已写下的理由和已用掉的券。张数设为 0 就完全无法解锁。
+- **时间与记录**：解锁记录页只展示当天的记录；更早的每日数据仍保存在数据目录 `usage` 文件夹的 `usage-YYYY-MM-DD.json` 里，暂未提供界面浏览与导出。
+
+### 退出与自启
+
+- 关闭主窗口 / 点右上角 ✕：只隐藏到托盘，守护不停止。
+- 托盘右键 → **退出锚点**：会弹二次确认；退出后应用与网站规则都会暂停，直到下次启动。今天的数据保留。
+- 开机自启默认关闭。在设置里打开后写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `Anchor` 值，指向当前运行的 `Anchor.exe --minimized`，登录后直接静默进入托盘、不弹主窗口；移动程序位置后重新开关一次即可刷新路径。同一桌面会话只允许运行一个实例。
+
+### v0.1 的边界（请先知道）
+
+- **这是自律工具，不是家长控制。** 拥有管理员权限的你随时可以在任务管理器结束 `Anchor.exe`、改 `config.json`、删除数据或移除浏览器扩展。锚点的约束力来自“等待 + 理由 + 每天有限的券 + 自己事先的承诺”，而不是防止本机管理员绕过。这也是为什么没有把精力花在对抗性隐藏上。
+- **网站拦截依赖随附的 Chromium 扩展**（Edge / Chrome）。其他浏览器、应用内嵌网页、独立客户端（如桌面版抖音）不在网站规则范围内；后者请用应用规则。v0.1 未上架 Edge / Chrome 商店，未做商店审核相关隐私声明与打包。
+- **全屏遮罩面向主显示器。** 当前没有为多显示器做独立遮罩；独占全屏（exclusive fullscreen）游戏能否被遮罩正确覆盖未经实机验证。应用是否被判定拦截只取决于前台窗口的进程名。
+- **.NET 6 已 EOL**，且当前没有代码签名、安装器或自包含发布包，首次运行可能需要安装 .NET 6 Desktop Runtime。发布是框架依赖的 zip + 解压扩展。已验证 `--minimized` 启动时静默进入托盘且 API 正常；但开机自启的注册表写入与“下次登录自动启动”未在真实重启会话中验证。
+- **网站时长的精度**是约 5 秒一次心跳；切换标签页或浏览器短暂失焦时可能有几秒误差；系统时钟被手动大幅修改会影响倒计时与零点重置。
+- **API 信任边界**：本机回环接口拒绝网页来源（校验 `Origin`），但允许任意 `chrome-extension://` 来源的本机扩展，也允许无 `Origin` 的本机进程。也就是说，同一台电脑上的本机程序/其他扩展可以调用解锁接口；它不是跨用户安全边界。
+
+## 数据与隐私
+
+默认位置：`%LOCALAPPDATA%\Anchor\`
+
+| 文件 | 内容 |
+|---|---|
+| `config.json` | 应用/网站规则、解锁券设置、开机自启开关 |
+| `usage\usage-YYYY-MM-DD.json` | 当天各应用/域名活跃秒数、解锁记录、生效中的解锁、拦截次数 |
+| `anchor.log` | 本地运行日志（启动、拦截、解锁事件、错误），不含页面内容或窗口标题 |
+
+全部为可读 JSON（UTF-8）。卸载 = 退出锚点 → 移除扩展 → 删除上述目录与可执行文件。锚点不发起任何出站网络请求；浏览器扩展只访问 `127.0.0.1:18731`。
+
+## 工作原理
+
+```text
+┌────────────────────────────┐     前台窗口轮询 (Win32)        ┌──────────────────────────┐
+│  Anchor.exe (WPF)          │◄───────────────────────────────►│  游戏 / 浏览器 / …        │
+│  ├─ 托盘 + 主界面 + 遮罩     │                                └──────────────────────────┘
+│  └─ ForegroundGuard        │
+│        │                   │
+│  Anchor.Core               │   规则求值 / 解锁券状态机 / 本地 JSON 原子存储
+│        │                   │
+│  LocalApiServer (TcpListener, 仅 127.0.0.1:18731)
+│        ▲                   │
+└────────┼───────────────────┘
+         │ HTTP（心跳 / 规则 / 解锁 / 本机解锁页）
+┌────────┴───────────────────┐
+│ 浏览器扩展（Manifest V3）     │── 活跃标签页 → 每 5 秒心跳；拦截时跳转 /unlock
+└────────────────────────────┘
+```
+
+- 应用项目：`src/Anchor`（WPF .NET 6，界面、托盘、`ForegroundGuard`、回环 HTTP 服务、内嵌解锁页）。
+- 核心库：`src/Anchor.Core`（纯 .NET 6，规则求值、解锁状态机、JSON 存储；时钟可注入，便于测试）。
+- 浏览器扩展：`extension/`（零构建步骤的原生 JS，Manifest V3）。
+- 回环服务基于 `TcpListener` 手写最小 HTTP/1.1，因此**不需要管理员权限、URL ACL 或 http.sys 保留**。仅绑定 `127.0.0.1`，拒绝非允许来源的 `Origin`，解锁页响应带 CSP 与 `X-Frame-Options: DENY`，所有 HTML/JS 插值都经过转义。
+- 无第三方 NuGet 依赖；图标由 `scripts/make_icon.py`（Pillow）生成，商标图形是项目自绘的锚。
+
+## 测试与验证
+
+```powershell
+dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 15 项
+dotnet run --project tests/Anchor.IntegrationTests/Anchor.IntegrationTests.csproj -c Release  # 5 项（真实回环 HTTP 服务）
+node tests/extension.test.mjs                                                         # 5 项（扩展逻辑，假 chrome API + 假时钟）
+```
+
+另有开发用界面巡检模式，可在不激活、不拦截真实桌面的前提下把各个界面与遮罩渲染为 PNG：
+
+```powershell
+Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
+```
+
+**v0.1 实际验证到哪一步：**
+
+- 核心规则与解锁状态机：15 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复）。
+- 回环 HTTP 服务：5 项集成测试全绿（真实 `TcpListener` + `HttpClient`；心跳累计与拦截、CORS 预检与恶意外站来源拒绝、解锁全流程、解锁页输入转义与不安全回跳拒绝、异常请求）。
+- 扩展后台逻辑：5 项行为测试全绿（假 chrome API 与假时钟驱动真实 `background.js`；活跃/空闲/失焦过滤、限速、规则刷新、拦截跳转、离线已记住规则 fail-closed、无关站点不误伤、生命周期监听器）。
+- 实际启动：本机以隔离数据目录启动过 Release 构建（含发布目录中的 `Anchor.exe`），验证了托盘窗口、本机 API、心跳计入本地用量文件、配置/用量原子落盘（含瞬时文件占用重试）、多轮界面巡检渲染（`docs/screenshots`），以及 `--minimized` 静默进入托盘。
+- **未在本离线环境完成的验证**：没有在真实 Edge/Chrome 用户配置里加载扩展做端到端点击测试（本机已有浏览器配置/权限限制）；没有在真实全屏游戏上触发全屏遮罩；解锁页只在测试中校验了 HTML/JS 转义与接口流程，没有在真实浏览器里做视觉截图；开机自启注册表开关与安装器/代码签名未纳入自动测试。建议先用自己的一个不关键的应用/网站试一次完整流程，再开启严格规则。
+
+## 路线图
+
+- 升级到 .NET 8 LTS，补上自包含发布、代码签名与安装器。
+- 好友 / 家人解锁：解锁需要对方手中的验证码或确认，让社会约束接管“钥匙”。
+- 历史用量与周报视图、导出/导入规则、社区规则预设。
+- 应用内“当前运行窗口”选择器的体验打磨；多显示器遮罩；独占全屏兼容性验证。
+- 把扩展发布到 Edge / Chrome 商店，补隐私政策与商店素材；探索 Firefox / macOS / Linux。
+- 更强的防误关与自启动自愈（仍明确不以对抗本机管理员为目标）。
+
+## 贡献
+
+欢迎 issue、设计和 PR。请先读 [CONTRIBUTING.md](CONTRIBUTING.md)。项目采用 [MIT License](LICENSE)。
+
+---
+
+## English
+
+**Anchor (锚点)** is an open-source, local-first self-control tool for Windows 10/11. It is a commitment device, not parental control: you define daily limits and blocked hours for applications and websites; when a boundary is reached, Anchor steps in. Getting past it costs something — a wait, a written reason, and one of a small number of daily unlock tickets.
+
+- **Applications**: foreground window sampling every 0.4 s, idle time excluded, daily quota and recurring blocked windows (overnight supported). At the limit the window is minimised and a full-screen wall appears; switching to another application with Alt+Tab lets you keep working. The wall cannot be dismissed with the close button or Alt+F4.
+- **Websites**: enforced by the bundled Manifest V3 extension for Edge/Chrome (load unpacked from `extension/`). Only active, focused, non-idle http(s) tabs are counted; quota is shared across subdomains; blocked tabs are redirected to a loopback unlock page with a countdown and required reason.
+- **Unlock tickets**: configurable daily count, wait seconds and grant minutes; reasons are logged locally. Grants and used tickets survive restarts; everything resets at local midnight.
+- **Privacy**: no account, no telemetry, no network requests. Data lives in `%LOCALAPPDATA%\Anchor` (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`). The UI and local API talk to the extension only on `127.0.0.1:18731`.
+- **Build**: Windows + .NET SDK 6.0.x (Windows Desktop); zero third-party NuGet dependencies; `dotnet run --project src/Anchor/Anchor.csproj -c Release`, or use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. Release runtime requires .NET 6 Desktop Runtime.
+- **Tests**: `tests/Anchor.Core.Tests` (15), `tests/Anchor.IntegrationTests` (5, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs).
+- **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. .NET 6 is EOL; upgrading to .NET 8 LTS, installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
+
+License: MIT.

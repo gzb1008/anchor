@@ -1,0 +1,140 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace Anchor.Core;
+
+public sealed class AnchorPaths
+{
+    public string RootDir { get; }
+
+    public AnchorPaths(string rootDir)
+    {
+        RootDir = Path.GetFullPath(rootDir);
+    }
+
+    public string ConfigFile => Path.Combine(RootDir, "config.json");
+    public string UsageDir => Path.Combine(RootDir, "usage");
+    public string UsageFile(string date) => Path.Combine(UsageDir, $"usage-{date}.json");
+
+    /// <summary>ANCHOR_DATA_DIR overrides the location (used by development and tests). Default: %LOCALAPPDATA%\Anchor.</summary>
+    public static string DefaultRootDir()
+    {
+        var overridden = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(overridden)) return Path.GetFullPath(overridden);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(local, "Anchor");
+    }
+}
+
+public sealed class AnchorStore
+{
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    public AnchorPaths Paths { get; }
+    public string? LastLoadWarning { get; private set; }
+
+    public AnchorStore(AnchorPaths paths)
+    {
+        Paths = paths;
+        Directory.CreateDirectory(Paths.RootDir);
+        Directory.CreateDirectory(Paths.UsageDir);
+    }
+
+    public AnchorConfig LoadConfig()
+    {
+        if (!File.Exists(Paths.ConfigFile))
+        {
+            var defaults = AnchorConfig.CreateDefault();
+            SaveConfig(defaults);
+            return defaults;
+        }
+        try
+        {
+            var config = JsonSerializer.Deserialize<AnchorConfig>(File.ReadAllText(Paths.ConfigFile), JsonOptions);
+            if (config is null) throw new JsonException("Config file was empty.");
+            config.AppRules ??= new();
+            config.SiteRules ??= new();
+            config.UnlockTicketsPerDay = Math.Clamp(config.UnlockTicketsPerDay, 0, 20);
+            config.UnlockWaitSeconds = Math.Clamp(config.UnlockWaitSeconds, 0, 3600);
+            config.UnlockDurationMinutes = Math.Clamp(config.UnlockDurationMinutes, 1, 480);
+            config.IdleThresholdSeconds = Math.Clamp(config.IdleThresholdSeconds, 10, 3600);
+            return config;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+        {
+            var backup = Path.Combine(Paths.RootDir, $"config.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+            try { File.Copy(Paths.ConfigFile, backup, overwrite: true); } catch { /* best effort */ }
+            LastLoadWarning = $"配置文件无法读取，已备份为 {Path.GetFileName(backup)} 并恢复默认设置。";
+            var defaults = AnchorConfig.CreateDefault();
+            try { SaveConfig(defaults); } catch { /* leave the corrupt file in place */ }
+            return defaults;
+        }
+    }
+
+    public void SaveConfig(AnchorConfig config) => WriteAtomic(Paths.ConfigFile, JsonSerializer.Serialize(config, JsonOptions));
+
+    public DailyUsage? LoadUsage(string date)
+    {
+        var file = Paths.UsageFile(date);
+        if (!File.Exists(file)) return null;
+        try
+        {
+            var usage = JsonSerializer.Deserialize<DailyUsage>(File.ReadAllText(file), JsonOptions);
+            if (usage is null) return null;
+            usage.AppSeconds ??= new();
+            usage.SiteSeconds ??= new();
+            usage.UnlockGrants ??= new();
+            usage.Unlocks ??= new();
+            usage.Date = date;
+            return usage;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)
+        {
+            var backup = Path.Combine(Paths.UsageDir, $"usage-{date}.corrupt-{DateTime.Now:HHmmss}.json");
+            try { File.Copy(file, backup, overwrite: true); } catch { /* best effort */ }
+            LastLoadWarning = $"今日用量文件无法读取，已备份为 {Path.GetFileName(backup)} 并重新开始统计。";
+            return null;
+        }
+    }
+
+    public void SaveUsage(DailyUsage usage) => WriteAtomic(Paths.UsageFile(usage.Date), JsonSerializer.Serialize(usage, JsonOptions));
+
+    private static void WriteAtomic(string path, string content)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        var tmp = path + ".tmp";
+        // Antivirus / indexers can briefly hold a freshly written file on Windows, so a rename over
+        // an existing target may fail transiently. Retry a few times before giving up, then fall
+        // back to an in-place overwrite as a last resort.
+        Exception? lastError = null;
+        for (var attempt = 0; attempt < 7; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(tmp, content);
+                File.Move(tmp, path, overwrite: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                lastError = ex;
+                try { Thread.Sleep(12 * (attempt + 1)); } catch { /* ignore */ }
+            }
+        }
+        try
+        {
+            File.WriteAllText(path, content);
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { /* ignore leftover temp */ }
+        }
+        catch
+        {
+            throw lastError ?? new IOException("Unable to write " + path);
+        }
+    }
+}

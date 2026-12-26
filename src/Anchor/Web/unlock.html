@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>锚点 · 先停一下</title>
+<style>
+  :root {
+    --bg: #0b1117;
+    --surface: #121a22;
+    --panel: #0e161d;
+    --border: #263643;
+    --border-soft: #1f2c38;
+    --text: #eaf2f8;
+    --soft: #b8c7d5;
+    --muted: #7f93a6;
+    --accent: #34d3bd;
+    --accent-hover: #5cead8;
+    --accent-ink: #052e2b;
+    --danger: #fb7185;
+    --success: #4ade80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 36px 16px;
+    color: var(--text);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    background:
+      radial-gradient(ellipse 70% 60% at 50% 35%, #152b31 0%, rgba(15, 27, 34, 0) 70%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before, body::after {
+    content: "";
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    width: 92vmax;
+    height: 92vmax;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    border: 1px solid rgba(40, 95, 90, 0.28);
+    pointer-events: none;
+    z-index: 0;
+  }
+  body::after { width: 68vmax; height: 68vmax; border-color: rgba(45, 110, 103, 0.2); }
+  .card {
+    position: relative;
+    z-index: 1;
+    width: min(680px, 100%);
+    background: rgba(18, 26, 34, 0.96);
+    border: 1px solid var(--border);
+    border-radius: 26px;
+    padding: 34px 46px 28px;
+    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo { display: inline-flex; width: 34px; height: 34px; }
+  .brandName { font-size: 17px; font-weight: 700; letter-spacing: 0.5px; }
+  .brandName em { font-style: normal; font-weight: 500; font-size: 10px; letter-spacing: 3px; color: var(--muted); margin-left: 5px; }
+  .tag {
+    margin-left: auto;
+    font-size: 11px;
+    color: #99f6e4;
+    background: #113a37;
+    border: 1px solid #1c514b;
+    border-radius: 999px;
+    padding: 5px 11px;
+  }
+  .eyebrow { margin: 30px 0 0; color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 2.5px; }
+  h1 { margin: 12px 0 0; font-size: clamp(27px, 4.4vw, 37px); line-height: 1.32; font-weight: 800; letter-spacing: 0.2px; }
+  .lead { margin: 14px 0 0; color: var(--soft); font-size: 14px; line-height: 1.85; }
+  .meta {
+    margin-top: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border-soft);
+    border-radius: 14px;
+    padding: 14px 18px;
+  }
+  .meta span { display: block; color: var(--muted); font-size: 11.5px; }
+  .meta strong { display: block; margin-top: 3px; color: var(--accent); font-size: 21px; font-weight: 700; }
+  .metaNote { color: var(--muted); font-size: 11.5px; text-align: right; line-height: 1.6; max-width: 230px; }
+  #formView { margin-top: 24px; }
+  label { display: block; color: var(--soft); font-size: 13px; font-weight: 600; margin-bottom: 9px; }
+  textarea {
+    display: block;
+    width: 100%;
+    min-height: 96px;
+    resize: vertical;
+    background: #0d151c;
+    color: var(--text);
+    border: 1px solid #2a3847;
+    border-radius: 12px;
+    padding: 13px 14px;
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.65;
+    outline: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  textarea::placeholder { color: #607587; }
+  textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(52, 211, 189, 0.12); }
+  textarea:disabled { opacity: 0.5; }
+  .counter { margin-top: 8px; color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .note { margin: 14px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; text-align: center; }
+  .error { margin: 10px 0 0; min-height: 18px; color: var(--danger); font-size: 12.5px; line-height: 1.6; }
+  .primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    margin-top: 6px;
+    padding: 14px 20px;
+    border: none;
+    border-radius: 12px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.3;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+  }
+  .primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .primary:active:not(:disabled) { transform: translateY(1px); }
+  .primary:disabled { opacity: 0.42; cursor: not-allowed; }
+  .success { text-align: center; padding-top: 22px; }
+  .tick {
+    width: 58px; height: 58px; margin: 0 auto 16px;
+    display: grid; place-items: center;
+    border-radius: 50%;
+    background: #113326; color: var(--success);
+    border: 1px solid #1e5a45; font-size: 26px; font-weight: 700;
+  }
+  .success h2 { margin: 0; font-size: 22px; font-weight: 700; line-height: 1.5; }
+  .metaLine { margin: 9px 0 0; color: var(--soft); font-size: 13px; line-height: 1.7; }
+  .success .primary { width: auto; min-width: 230px; margin: 20px auto 0; padding-left: 28px; padding-right: 28px; }
+  .fatal { text-align: center; padding: 26px 0 4px; }
+  .fatal h2 { margin: 0 0 10px; font-size: 21px; }
+  .fatal p { color: var(--soft); font-size: 13px; line-height: 1.8; margin: 0 0 20px; }
+  footer { margin-top: 28px; padding-top: 16px; border-top: 1px solid #1c2833; color: #5e7488; font-size: 11px; text-align: center; letter-spacing: 0.2px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 540px) {
+    .card { padding: 26px 22px 22px; border-radius: 22px; }
+    .meta { flex-direction: column; align-items: flex-start; gap: 8px; }
+    .metaNote { text-align: left; max-width: none; }
+  }
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/>
+      </svg>
+    </span>
+    <span class="brandName">锚点<em>ANCHOR</em></span>
+    <span class="tag">网站守护</span>
+  </div>
+
+  <p class="eyebrow">PAUSE · 先停一下</p>
+  <h1>「{{NAME_HTML}}」到了<br>你为它设的边界。</h1>
+  <p class="lead">这不是惩罚，是你之前为自己做的决定。先等一会儿，再决定要不要继续。</p>
+
+  <div class="meta">
+    <div><span>今日剩余解锁券</span><strong id="tickets">…</strong></div>
+    <div class="metaNote">解锁期间，浏览时长照常累计。<br>时间到了会重新回到这里。</div>
+  </div>
+
+  <section id="formView">
+    <label for="reason">解锁前，写一句理由</label>
+    <textarea id="reason" maxlength="200" placeholder="例如：查一下明天要交的报告里需要的资料" spellcheck="false" autocomplete="off" disabled></textarea>
+    <div class="counter"><span id="count">0</span> / 200 · 理由会留在今天的记录里，只保存在本机。</div>
+    <p class="note" id="waitNote">正在准备倒计时…</p>
+    <button class="primary" id="submitBtn" type="button" disabled>请稍候…</button>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+
+  <section id="successView" class="success" hidden>
+    <div class="tick" aria-hidden="true">✓</div>
+    <h2>已解锁，去把事情做完吧。</h2>
+    <p class="metaLine" id="successMeta"></p>
+    <a class="primary" id="returnLink" href="#" hidden>返回继续浏览</a>
+    <p class="note" id="returnNote"></p>
+  </section>
+
+  <section id="fatalView" class="fatal" hidden>
+    <h2>暂时打不开这扇门</h2>
+    <p id="fatalMsg"></p>
+    <button class="primary" type="button" id="retryBtn">重试</button>
+  </section>
+
+  <footer>锚点 Anchor · 开源、本地优先 · 数据只保存在这台电脑上</footer>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var TARGET = {{TARGET_JS}};
+  var RULE_NAME = {{NAME_JS}};
+  var RETURN_URL = {{RETURN_JS}};
+
+  var $ = function (id) { return document.getElementById(id); };
+  var eligibleAt = 0;
+  var timer = null;
+  var busy = false;
+  var ready = false;
+
+  function showFatal(message) {
+    $('formView').hidden = true;
+    $('successView').hidden = true;
+    $('fatalView').hidden = false;
+    $('fatalMsg').textContent = message;
+  }
+
+  async function postJson(path, payload) {
+    var response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store'
+    });
+    var text = await response.text();
+    var data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error('本机服务返回了无法识别的内容'); }
+    if (!response.ok) throw new Error(data.error || ('请求失败（' + response.status + '）'));
+    return data;
+  }
+
+  function tick() {
+    var remain = Math.max(0, Math.ceil((eligibleAt - Date.now()) / 1000));
+    var button = $('submitBtn');
+    if (remain > 0) {
+      ready = false;
+      button.disabled = true;
+      button.textContent = '再等 ' + remain + ' 秒…';
+      $('waitNote').textContent = '倒计时结束后，才可以写下理由并使用解锁券。';
+    } else {
+      ready = true;
+      button.disabled = busy;
+      button.textContent = busy ? '正在记录…' : '用掉 1 张解锁券';
+      $('waitNote').textContent = '倒计时结束。写清理由，再用掉一张解锁券。';
+      if (timer) { clearInterval(timer); timer = null; }
+    }
+  }
+
+  async function submit() {
+    if (busy || !ready) return;
+    var reason = $('reason').value.trim();
+    if (!reason) {
+      $('error').textContent = '请先写一句解锁理由，哪怕只有几个字。';
+      $('reason').focus();
+      return;
+    }
+    busy = true;
+    $('error').textContent = '';
+    tick();
+    try {
+      var result = await postJson('/api/unlock', { target: TARGET, reason: reason });
+      if (!result.success) {
+        $('error').textContent = result.error || '解锁没有成功，请再试一次。';
+        busy = false;
+        tick();
+        return;
+      }
+      if (timer) { clearInterval(timer); timer = null; }
+      $('formView').hidden = true;
+      $('successView').hidden = false;
+      $('tickets').textContent = result.ticketsRemaining + ' 张';
+      var until = new Date(result.unlockUntil);
+      var hh = String(until.getHours()).padStart(2, '0');
+      var mm = String(until.getMinutes()).padStart(2, '0');
+      $('successMeta').textContent = RULE_NAME + ' 已解锁 ' + result.durationMinutes + ' 分钟 · 有效至 ' + hh + ':' + mm;
+      if (RETURN_URL) {
+        $('returnLink').href = RETURN_URL;
+        $('returnLink').hidden = false;
+        $('returnNote').textContent = '解锁券已扣减。时间到了之后，它会再次回到这里。';
+      } else {
+        $('returnNote').textContent = '解锁券已扣减。现在可以关闭这个标签页，回到刚才的网站。';
+      }
+    } catch (err) {
+      $('error').textContent = '解锁失败：' + err.message;
+      busy = false;
+      tick();
+    }
+  }
+
+  async function init() {
+    $('reason').addEventListener('input', function () {
+      $('count').textContent = String($('reason').value.length);
+      if ($('error').textContent) $('error').textContent = '';
+    });
+    $('submitBtn').addEventListener('click', submit);
+    $('returnLink').addEventListener('click', function () {
+      // Navigation happens through the normal link; the server already holds the grant.
+    });
+    $('retryBtn').addEventListener('click', function () { location.reload(); });
+
+    try {
+      var start = await postJson('/api/unlock/start', { target: TARGET });
+      if (!start.success) {
+        showFatal(start.error || '现在无法使用解锁券。');
+        return;
+      }
+      $('tickets').textContent = start.ticketsRemaining + ' 张';
+      eligibleAt = new Date(start.eligibleAt).getTime();
+      if (!isFinite(eligibleAt)) eligibleAt = Date.now();
+      $('reason').disabled = false;
+      tick();
+      if (eligibleAt > Date.now()) timer = setInterval(tick, 250);
+    } catch (err) {
+      showFatal('无法连接锚点主程序：' + err.message + '。请确认锚点正在运行，然后重试。');
+    }
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

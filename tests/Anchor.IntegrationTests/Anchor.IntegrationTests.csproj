@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>10.0</LangVersion>
+    <RootNamespace>Anchor.IntegrationTests</RootNamespace>
+    <AssemblyName>Anchor.IntegrationTests</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Anchor.Core\Anchor.Core.csproj" />
+  </ItemGroup>
+
+  <!--
+    The HTTP server and unlock page live in the WPF app project. Referencing a WinExe from a
+    console test project is awkward for MSBuild, so the same source files are linked here.
+  -->
+  <ItemGroup>
+    <Compile Include="..\..\src\Anchor\LocalApiServer.cs" Link="Linked\LocalApiServer.cs" />
+    <Compile Include="..\..\src\Anchor\UnlockPage.cs" Link="Linked\UnlockPage.cs" />
+    <Compile Include="..\..\src\Anchor\AppLog.cs" Link="Linked\AppLog.cs" />
+    <EmbeddedResource Include="..\..\src\Anchor\Web\unlock.html" LogicalName="Anchor.Web.unlock.html" />
+  </ItemGroup>
+
+</Project>

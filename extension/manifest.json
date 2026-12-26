@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "锚点 Anchor · 网站守护",
+  "short_name": "锚点 Anchor",
+  "version": "0.1.0",
+  "description": "锚点的浏览器搭档：统计活跃网站时长，到点把页面换成一张需要等待的拦截页。",
+  "permissions": ["tabs", "windows", "idle", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1:18731/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "锚点 Anchor",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

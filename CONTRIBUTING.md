@@ -1,0 +1,59 @@
+# 贡献指南
+
+感谢愿意一起把锚点做得更好用。v0.1 刻意保持小而透明：无第三方包、无构建步骤的扩展、纯本地数据。请尽量延续这些取舍。
+
+## 开发环境
+
+- Windows 10/11。
+- .NET SDK 6.0.x（含 Windows Desktop 目标包）。仓库根目录的 `NuGet.Config` 清空了包源，v0.1 不依赖任何 NuGet 包；新增第三方依赖前请先开 issue 讨论。
+- Node.js 18+（仅用于运行 `tests/extension.test.mjs` 与 `node --check` 语法检查）。
+- Python 3 + Pillow（仅在重新生成图标 `scripts/make_icon.py` 时需要）。
+
+```powershell
+# 构建
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build.ps1
+
+# 全部自动测试（核心 / 回环 HTTP 集成 / 扩展行为）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1
+
+# 发布 zip 到 dist\
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
+```
+
+脚本会把 dotnet 的局部缓存放在 `.dotnet-home` 与 `.nuget`，不改全局环境。数据目录用 `--data-dir` 或 `ANCHOR_DATA_DIR` 隔离，避免污染 `%LOCALAPPDATA%\Anchor`。
+
+## 代码结构
+
+| 路径 | 说明 |
+|---|---|
+| `src/Anchor.Core/RuleEvaluator.cs` | 纯函数规则求值：进程/域名规范化、时段判断、限额与解锁放行 |
+| `src/Anchor.Core/AnchorService.cs` | 线程安全的门面：计时入库、心跳、解锁券状态机、每日滚动、配置更新 |
+| `src/Anchor.Core/AnchorStore.cs` | JSON 原子读写、损坏配置备份恢复 |
+| `src/Anchor/ForegroundGuard.cs` | 前台窗口采样（0.4 秒）、空闲判断、最小化并唤起遮罩 |
+| `src/Anchor/OverlayWindow.*` | 全屏提醒与解锁券交互 |
+| `src/Anchor/LocalApiServer.cs` | 仅回环的最小 HTTP/1.1 服务 |
+| `src/Anchor/Web/unlock.html` | 内嵌的本机网站解锁页（占位符由 `UnlockPage.cs` 填充） |
+| `extension/` | Manifest V3 浏览器扩展，无打包步骤 |
+| `tests/` | 核心测试、HTTP 集成测试、扩展行为测试 |
+| `scripts/` | 构建/测试/发布、图标生成、开发截图辅助 |
+
+## 改动约定
+
+- **规则逻辑优先写成纯函数并配测试。** 时间相关的逻辑通过可注入时钟测试，不要依赖真实等待。
+- 不引入遥测、外部请求或云依赖；新增任何本地存储字段时同步更新 `README.md` 的数据说明。
+- UI 文案面向使用者，用清晰的中文；避免“管教”口吻，强调“你为自己设的边界”。
+- 解锁券是产品的核心约束：不要增加绕过等待或理由校验的快捷路径；任何改变解锁语义的 PR 必须补测试。
+- 扩展的后台逻辑改动请更新 `tests/extension.test.mjs`；接口改动请更新 `tests/Anchor.IntegrationTests`。
+- 界面改动可运行 `Anchor.exe --data-dir <空临时目录> --ui-tour <输出目录>` 做离屏巡检（不会激活真实遮罩），并附上改动前后截图。
+- 提交信息建议用简短的中文或英文祈使句；一个 PR 聚焦一件事。首次贡献无需签署 CLA。
+
+## 安全与隐私
+
+- 回环 API 只绑定 `127.0.0.1`，只允许无 `Origin`、本机解锁页来源或 `chrome-extension://` 来源；不要放宽为任意网页来源。
+- 解锁页的任何查询参数都要经过转义；`return` 只接受 http(s) URL。响应附带 CSP 与 `X-Frame-Options: DENY`。
+- 日志不要写入网页内容、窗口标题或其他敏感信息。
+- v0.1 不以对抗本机管理员为安全目标；请勿把它宣传为防绕过的家长控制产品。
+
+## 报告问题
+
+附上 Windows 版本、锚点版本、复现步骤，以及（可选）`%LOCALAPPDATA%\Anchor\anchor.log` 中相关片段。贴日志前请自行检查并打码任何不想公开的信息。不要在 issue 中粘贴解锁理由等私人内容。

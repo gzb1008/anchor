@@ -1,0 +1,175 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Media;
+using Anchor.Core;
+
+namespace Anchor.ViewModels;
+
+/// <summary>One rule row in the dashboard. Usage and status refresh live via property change notifications.</summary>
+public sealed class RuleVm : INotifyPropertyChanged
+{
+    private static readonly Brush AccentBrush = Freeze("#34D3BD");
+    private static readonly Brush AmberBrush = Freeze("#FBBF24");
+    private static readonly Brush DangerBrush = Freeze("#FB7185");
+    private static readonly Brush SuccessBrush = Freeze("#4ADE80");
+    private static readonly Brush MutedBrush = Freeze("#7F93A6");
+    private static readonly Brush AmberBg = Freeze("#3A2D12");
+    private static readonly Brush DangerBg = Freeze("#3A1B25");
+    private static readonly Brush SuccessBg = Freeze("#113326");
+    private static readonly Brush MutedBg = Freeze("#1B2530");
+
+    private string _name = "";
+    private string _target = "";
+    private string _usageLine = "";
+    private string _scheduleText = "";
+    private string _statusText = "";
+    private string _statusShort = "";
+    private Brush _statusForeground = MutedBrush;
+    private Brush _statusBackground = MutedBg;
+    private Brush _progressBrush = AccentBrush;
+    private double _progressPercent;
+    private bool _enabled;
+    private Visibility _progressVisibility = Visibility.Visible;
+
+    public RuleVm(string id, bool isSite, Action<RuleVm, bool>? toggleRequested = null)
+    {
+        Id = id;
+        IsSite = isSite;
+        ToggleRequested = toggleRequested;
+    }
+
+    public string Id { get; }
+    public bool IsSite { get; }
+    public Action<RuleVm, bool>? ToggleRequested { get; }
+    public string KindLabel => IsSite ? "网站" : "应用";
+    public string TargetHint => _target;
+    public string Name => _name;
+    public string UsageLine => _usageLine;
+    public string ScheduleText => _scheduleText;
+    public string StatusText => _statusText;
+    public string StatusShort => _statusShort;
+    public Brush StatusForeground => _statusForeground;
+    public Brush StatusBackground => _statusBackground;
+    public Brush ProgressBrush => _progressBrush;
+    public double ProgressPercent => _progressPercent;
+    public Visibility ProgressVisibility => _progressVisibility;
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (_enabled == value) return;
+            _enabled = value;
+            OnPropertyChanged();
+            ToggleRequested?.Invoke(this, value);
+        }
+    }
+
+    public void UpdateFrom(string name, string target, bool enabled, int limitMinutes, IReadOnlyList<TimeWindow> windows,
+        int usedSeconds, RuleDecision decision, DateTime now)
+    {
+        _name = name;
+        _target = target;
+        _enabled = enabled;
+        _usageLine = limitMinutes > 0
+            ? $"今日 {FormatMinutes(usedSeconds)} / {limitMinutes} 分钟"
+            : $"不限时长 · 今日 {FormatMinutes(usedSeconds)}";
+        _scheduleText = windows.Count == 0
+            ? "未设置禁用时段"
+            : "禁用时段：" + string.Join("、", windows.Select(w => $"{w.Start}–{w.End}"));
+        _progressPercent = limitMinutes > 0 ? Math.Min(100, usedSeconds * 100.0 / (limitMinutes * 60)) : 0;
+        _progressVisibility = limitMinutes > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!enabled)
+        {
+            _statusText = "未启用";
+            _statusShort = "已停用";
+            _statusForeground = MutedBrush;
+            _statusBackground = MutedBg;
+            _progressBrush = AccentBrush;
+        }
+        else if (decision.ActiveUnlock && decision.UnlockUntil.HasValue)
+        {
+            var left = Math.Max(0, (int)Math.Ceiling((decision.UnlockUntil.Value - now).TotalMinutes));
+            _statusText = $"解锁中 · 约剩 {left} 分钟";
+            _statusShort = "解锁中";
+            _statusForeground = AmberBrush;
+            _statusBackground = AmberBg;
+            _progressBrush = AmberBrush;
+        }
+        else if (decision.Code == DecisionCode.LimitReached)
+        {
+            _statusText = "额度已用完";
+            _statusShort = "已限额";
+            _statusForeground = DangerBrush;
+            _statusBackground = DangerBg;
+            _progressBrush = DangerBrush;
+        }
+        else if (decision.Code == DecisionCode.ScheduleBlocked)
+        {
+            _statusText = "当前处于禁用时段";
+            _statusShort = "时段禁用";
+            _statusForeground = DangerBrush;
+            _statusBackground = DangerBg;
+            _progressBrush = limitMinutes > 0 && _progressPercent >= 80 ? AmberBrush : AccentBrush;
+        }
+        else
+        {
+            _statusText = "守护中";
+            _statusShort = "守护中";
+            _statusForeground = SuccessBrush;
+            _statusBackground = SuccessBg;
+            _progressBrush = _progressPercent >= 100 ? DangerBrush : _progressPercent >= 80 ? AmberBrush : AccentBrush;
+        }
+        OnPropertyChanged(nameof(Name));
+        OnPropertyChanged(nameof(TargetHint));
+        OnPropertyChanged(nameof(Enabled));
+        OnPropertyChanged(nameof(UsageLine));
+        OnPropertyChanged(nameof(ScheduleText));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(StatusShort));
+        OnPropertyChanged(nameof(StatusForeground));
+        OnPropertyChanged(nameof(StatusBackground));
+        OnPropertyChanged(nameof(ProgressBrush));
+        OnPropertyChanged(nameof(ProgressPercent));
+        OnPropertyChanged(nameof(ProgressVisibility));
+    }
+
+    public static string FormatMinutes(int seconds)
+    {
+        if (seconds <= 0) return "0 分钟";
+        if (seconds < 60) return "<1 分钟";
+        var minutes = seconds / 60;
+        if (minutes < 60) return $"{minutes} 分钟";
+        return $"{minutes / 60} 小时 {minutes % 60} 分钟";
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    private static Brush Freeze(string hex)
+    {
+        var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+        brush.Freeze();
+        return brush;
+    }
+}
+
+public sealed class UnlockVm
+{
+    public string TimeText { get; init; } = "";
+    public string TargetName { get; init; } = "";
+    public string TargetKey { get; init; } = "";
+    public string Reason { get; init; } = "";
+    public string DurationText { get; init; } = "";
+}
+
+public sealed class RunningAppVm
+{
+    public string ProcessName { get; init; } = "";
+    public string DisplayName { get; init; } = "";
+    public string WindowTitle { get; init; } = "";
+}

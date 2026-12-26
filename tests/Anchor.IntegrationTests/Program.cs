@@ -1,0 +1,345 @@
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Anchor;
+using Anchor.Core;
+
+var tests = new List<(string Name, Func<Task> Run)>();
+void Test(string name, Func<Task> run) => tests.Add((name, run));
+
+const string ExtensionOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+
+static void EnableSite(AnchorService svc, string domain, int limitMinutes)
+{
+    var d = RuleEvaluator.NormalizeDomain(domain);
+    svc.UpdateConfig(c =>
+    {
+        c.SiteRules.RemoveAll(r => RuleEvaluator.NormalizeDomain(r.Domain) == d);
+        c.SiteRules.Add(new SiteRule { Domain = d, DisplayName = "测试站点", Enabled = true, DailyLimitMinutes = limitMinutes });
+    });
+}
+
+static HttpContent Json(object payload) => new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+static async Task<JsonElement> ReadJson(HttpResponseMessage response)
+{
+    var text = await response.Content.ReadAsStringAsync();
+    using var doc = JsonDocument.Parse(text);
+    return doc.RootElement.Clone();
+}
+
+Test("health, rules and CORS preflight", async () =>
+{
+    using var f = new ApiFixture("cors");
+    EnableSite(f.Service, "youtube.com", 1);
+
+    var health = await f.Client.GetAsync("/api/health");
+    Eq(HttpStatusCode.OK, health.StatusCode);
+    var h = await ReadJson(health);
+    True(h.GetProperty("ok").GetBoolean());
+    Eq("anchor", h.GetProperty("name").GetString());
+    Eq("0.1.0", h.GetProperty("version").GetString());
+    Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
+
+    using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
+    rulesReq.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+    var rulesRes = await f.Client.SendAsync(rulesReq);
+    Eq(HttpStatusCode.OK, rulesRes.StatusCode);
+    True(rulesRes.Headers.TryGetValues("Access-Control-Allow-Origin", out var acao));
+    Eq(ExtensionOrigin, acao!.Single());
+    True(rulesRes.Headers.TryGetValues("Vary", out var vary) && vary!.Single().Contains("Origin"));
+    var rules = await ReadJson(rulesRes);
+    var enabled = rules.GetProperty("siteRules").EnumerateArray().Where(r => r.GetProperty("enabled").GetBoolean()).ToList();
+    Eq(1, enabled.Count);
+    Eq("youtube.com", enabled[0].GetProperty("domain").GetString());
+    Eq(1, enabled[0].GetProperty("dailyLimitMinutes").GetInt32());
+    Eq(0, rules.GetProperty("unlockWaitSeconds").GetInt32());
+    Eq(1, rules.GetProperty("unlockDurationMinutes").GetInt32());
+
+    using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/site/heartbeat");
+    preflight.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+    preflight.Headers.TryAddWithoutValidation("Access-Control-Request-Method", "POST");
+    preflight.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "content-type");
+    var pre = await f.Client.SendAsync(preflight);
+    Eq(HttpStatusCode.NoContent, pre.StatusCode);
+    Eq(ExtensionOrigin, pre.Headers.GetValues("Access-Control-Allow-Origin").Single());
+    True(pre.Headers.GetValues("Access-Control-Allow-Methods").Single().Contains("POST"));
+    True(pre.Headers.GetValues("Access-Control-Allow-Headers").Single().ToLowerInvariant().Contains("content-type"));
+
+    using var evilPre = new HttpRequestMessage(HttpMethod.Options, "/api/site/heartbeat");
+    evilPre.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
+    var evilRes = await f.Client.SendAsync(evilPre);
+    Eq(HttpStatusCode.Forbidden, evilRes.StatusCode);
+});
+
+Test("site heartbeat blocks at the limit and foreign origins are rejected", async () =>
+{
+    using var f = new ApiFixture("heartbeat");
+    EnableSite(f.Service, "youtube.com", 1);
+
+    JsonElement last = default;
+    for (var i = 0; i < 12; i++)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat")
+        {
+            Content = Json(new { domain = i % 2 == 0 ? "www.youtube.com" : "m.youtube.com", seconds = 5 }),
+        };
+        req.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+        var res = await f.Client.SendAsync(req);
+        Eq(HttpStatusCode.OK, res.StatusCode);
+        Eq(ExtensionOrigin, res.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        last = await ReadJson(res);
+        if (i < 11)
+        {
+            True(last.GetProperty("allowed").GetBoolean());
+            Eq("allowed", last.GetProperty("code").GetString());
+        }
+    }
+    False(last.GetProperty("allowed").GetBoolean());
+    Eq("limit", last.GetProperty("code").GetString());
+    Eq("site:youtube.com", last.GetProperty("target").GetString());
+    Eq("测试站点", last.GetProperty("ruleName").GetString());
+    Eq(60, last.GetProperty("usedSeconds").GetInt32());
+    Eq(60, last.GetProperty("limitSeconds").GetInt32());
+    Eq(0, last.GetProperty("remainingSeconds").GetInt32());
+    True(last.GetProperty("message").GetString()!.Contains("额度"));
+    False(last.GetProperty("activeUnlock").GetBoolean());
+    Eq(60, f.Service.Usage.SiteSeconds["youtube.com"]);
+    Eq(1, f.Service.Usage.BlocksToday);
+
+    // A random website must not be able to call the API and consume/changes tickets.
+    using var evil = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat") { Content = Json(new { domain = "youtube.com", seconds = 10 }) };
+    evil.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
+    var evilRes = await f.Client.SendAsync(evil);
+    Eq(HttpStatusCode.Forbidden, evilRes.StatusCode);
+    Eq(60, f.Service.Usage.SiteSeconds["youtube.com"]);
+    False(evilRes.Headers.Contains("Access-Control-Allow-Origin"));
+
+    // CORS must not block other extensions or the app's own unlock page (loopback origin).
+    using var pageOrigin = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat") { Content = Json(new { domain = "youtube.com", seconds = 0 }) };
+    pageOrigin.Headers.TryAddWithoutValidation("Origin", $"http://127.0.0.1:{f.Port}");
+    var pageRes = await f.Client.SendAsync(pageOrigin);
+    Eq(HttpStatusCode.OK, pageRes.StatusCode);
+    Eq($"http://127.0.0.1:{f.Port}", pageRes.Headers.GetValues("Access-Control-Allow-Origin").Single());
+});
+
+Test("HTTP unlock flow: wait, reason, grant expiry and ticket exhaustion", async () =>
+{
+    using var f = new ApiFixture("unlock");
+    EnableSite(f.Service, "youtube.com", 1);
+    for (var i = 0; i < 12; i++)
+    {
+        var hb = await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
+        True((await ReadJson(hb)).GetProperty("allowed").GetBoolean() == (i < 11));
+    }
+
+    var startRes = await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:www.youtube.com" }));
+    var start = await ReadJson(startRes);
+    True(start.GetProperty("success").GetBoolean());
+    Eq("site:youtube.com", start.GetProperty("target").GetString());
+    Eq(0, start.GetProperty("waitSeconds").GetInt32());
+    Eq(2, start.GetProperty("ticketsRemaining").GetInt32());
+    Eq(f.Clock.Now, DateTime.Parse(start.GetProperty("eligibleAt").GetString()!));
+
+    var blank = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "   " })));
+    False(blank.GetProperty("success").GetBoolean());
+    True(blank.GetProperty("error").GetString()!.Contains("理由"));
+    Eq(2, f.Service.TicketsRemaining);
+
+    var ok = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "查教程" })));
+    True(ok.GetProperty("success").GetBoolean());
+    Eq(1, ok.GetProperty("ticketsRemaining").GetInt32());
+    Eq(1, ok.GetProperty("durationMinutes").GetInt32());
+    Eq(f.Clock.Now.AddMinutes(1), DateTime.Parse(ok.GetProperty("unlockUntil").GetString()!));
+    Eq("查教程", ok.GetProperty("record").GetProperty("reason").GetString());
+    Eq("测试站点", ok.GetProperty("record").GetProperty("targetName").GetString());
+
+    var during = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 })));
+    True(during.GetProperty("allowed").GetBoolean());
+    True(during.GetProperty("activeUnlock").GetBoolean());
+    Eq(65, during.GetProperty("usedSeconds").GetInt32());
+
+    f.Clock.Now = f.Clock.Now.AddSeconds(61);
+    var expired = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 })));
+    False(expired.GetProperty("allowed").GetBoolean());
+    Eq("limit", expired.GetProperty("code").GetString());
+    False(expired.GetProperty("activeUnlock").GetBoolean());
+
+    True((await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })))).GetProperty("success").GetBoolean());
+    var second = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:youtube.com", reason = "再看一章" })));
+    True(second.GetProperty("success").GetBoolean());
+    Eq(0, second.GetProperty("ticketsRemaining").GetInt32());
+
+    f.Clock.Now = f.Clock.Now.AddSeconds(61);
+    await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
+    var thirdStart = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })));
+    False(thirdStart.GetProperty("success").GetBoolean());
+    True(thirdStart.GetProperty("error").GetString()!.Contains("用完"));
+    Eq(0, thirdStart.GetProperty("ticketsRemaining").GetInt32());
+    var health = await ReadJson(await f.Client.GetAsync("/api/health"));
+    Eq(0, health.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, f.Service.Usage.Unlocks.Count);
+    Eq(2, f.Service.Usage.BlocksToday);
+});
+
+Test("loopback unlock page escapes query input and rejects unsafe return URLs", async () =>
+{
+    using var f = new ApiFixture("html");
+    EnableSite(f.Service, "youtube.com", 1);
+    var maliciousName = "抖音<script>alert('x')</script>&\"";
+    var url = "/unlock?target=" + Uri.EscapeDataString("site:youtube.com")
+              + "&name=" + Uri.EscapeDataString(maliciousName)
+              + "&return=" + Uri.EscapeDataString("https://www.youtube.com/watch?v=1");
+    var res = await f.Client.GetAsync(url);
+    Eq(HttpStatusCode.OK, res.StatusCode);
+    Eq("text/html", res.Content.Headers.ContentType!.MediaType);
+    Eq("utf-8", res.Content.Headers.ContentType!.CharSet);
+    var html = await res.Content.ReadAsStringAsync();
+    True(html.Contains("抖音&lt;script&gt;"));
+    False(html.Contains("<script>alert('x')</script>"));
+    False(html.Contains(maliciousName));
+    True(html.Contains("var TARGET = \"site:youtube.com\";"));
+    True(html.Contains("var RETURN_URL = \"https://www.youtube.com/watch?v=1\";"));
+    True(html.Contains("var RULE_NAME = "));
+    True(html.Contains("/api/unlock/start"));
+    True(html.Contains("/api/unlock"));
+    // Only the page's own script tag should exist.
+    Eq(1, CountOccurrences(html, "<script"));
+    Eq(1, CountOccurrences(html, "</script>"));
+
+    var badReturn = "/unlock?target=site:youtube.com&name=x&return=" + Uri.EscapeDataString("javascript:alert(1)");
+    var badHtml = await f.Client.GetStringAsync(badReturn);
+    True(badHtml.Contains("var RETURN_URL = \"\";"));
+    False(badHtml.Contains("javascript:alert"));
+
+    var maliciousTarget = "/unlock?target=" + Uri.EscapeDataString("site:youtube.com\"</script><script>alert(1)</script>") + "&name=x";
+    var targetHtml = await f.Client.GetStringAsync(maliciousTarget);
+    False(targetHtml.Contains("</script><script>alert(1)"));
+    Eq(1, CountOccurrences(targetHtml, "</script>"));
+});
+
+Test("malformed requests and unknown routes fail cleanly", async () =>
+{
+    using var f = new ApiFixture("errors");
+    using var badJson = new StringContent("{oops", Encoding.UTF8, "application/json");
+    var bad = await f.Client.PostAsync("/api/site/heartbeat", badJson);
+    Eq(HttpStatusCode.BadRequest, bad.StatusCode);
+    True((await ReadJson(bad)).GetProperty("error").GetString()!.Contains("json"));
+
+    var missing = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { seconds = 5 })));
+    Eq("domain is required", missing.GetProperty("error").GetString());
+
+    var missingRes = await f.Client.PostAsync("/api/site/heartbeat", Json(new { seconds = 5 }));
+    Eq(HttpStatusCode.BadRequest, missingRes.StatusCode);
+
+    var notFound = await f.Client.GetAsync("/nope");
+    Eq(HttpStatusCode.NotFound, notFound.StatusCode);
+    Eq("not found", (await ReadJson(notFound)).GetProperty("error").GetString());
+
+    var unknownUnlock = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:not-configured.example" })));
+    False(unknownUnlock.GetProperty("success").GetBoolean());
+    True(unknownUnlock.GetProperty("error").GetString()!.Contains("找不到"));
+
+    var postHealth = await f.Client.PostAsync("/api/health", Json(new { }));
+    Eq(HttpStatusCode.NotFound, postHealth.StatusCode);
+});
+
+// ---------- runner ----------
+var failed = 0;
+var passed = 0;
+foreach (var (name, run) in tests)
+{
+    try
+    {
+        await run();
+        passed++;
+        Console.WriteLine($"  PASS  {name}");
+    }
+    catch (Exception ex)
+    {
+        failed++;
+        Console.WriteLine($"  FAIL  {name}");
+        Console.WriteLine($"        {ex.GetType().Name}: {ex.Message}");
+    }
+}
+Console.WriteLine();
+Console.WriteLine($"  {passed} passed, {failed} failed, {tests.Count} total");
+return failed == 0 ? 0 : 1;
+
+static int CountOccurrences(string haystack, string needle)
+{
+    var count = 0;
+    var index = 0;
+    while ((index = haystack.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+    {
+        count++;
+        index += needle.Length;
+    }
+    return count;
+}
+
+static void Eq<T>(T expected, T actual)
+{
+    if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        throw new Exception($"expected <{expected}> but got <{actual}>");
+}
+
+static void True(bool condition)
+{
+    if (!condition) throw new Exception("expected true but got false");
+}
+
+static void False(bool condition) => True(!condition);
+
+sealed class Clock
+{
+    public Clock(DateTime now) => Now = now;
+    public DateTime Now { get; set; }
+}
+
+sealed class ApiFixture : IDisposable
+{
+    private readonly string _root;
+    public Clock Clock { get; }
+    public AnchorService Service { get; }
+    public LocalApiServer Server { get; }
+    public HttpClient Client { get; }
+    public int Port { get; }
+
+    public ApiFixture(string name)
+    {
+        _root = Path.Combine(AppContext.BaseDirectory, "it-" + name + "-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_root);
+        Clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+        Service = new AnchorService(new AnchorStore(new AnchorPaths(_root)), () => Clock.Now);
+        Service.UpdateConfig(c =>
+        {
+            c.UnlockWaitSeconds = 0;
+            c.UnlockDurationMinutes = 1;
+            c.UnlockTicketsPerDay = 2;
+        });
+        Port = FreePort();
+        Server = new LocalApiServer(Service, Port);
+        Server.Start();
+        if (!Server.IsRunning) throw new Exception("test server failed to start: " + Server.LastError);
+        Client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{Port}"), Timeout = TimeSpan.FromSeconds(10) };
+    }
+
+    private static int FreePort()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        return port;
+    }
+
+    public void Dispose()
+    {
+        Client.Dispose();
+        Server.Dispose();
+        try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+    }
+}

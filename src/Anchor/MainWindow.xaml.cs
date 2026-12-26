@@ -1,0 +1,593 @@
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Anchor.Core;
+using Anchor.ViewModels;
+
+namespace Anchor;
+
+public partial class MainWindow : Window
+{
+    private readonly AnchorService _service;
+    private readonly App _app;
+    private readonly DispatcherTimer _timer;
+    private readonly ObservableCollection<RuleVm> _appVms = new();
+    private readonly ObservableCollection<RuleVm> _siteVms = new();
+    private readonly ObservableCollection<RuleVm> _activeVms = new();
+    private readonly ObservableCollection<UnlockVm> _overviewUnlocks = new();
+    private readonly ObservableCollection<UnlockVm> _unlockVms = new();
+    private bool _loaded;
+    private bool _suppressAutoStart;
+    private string _currentSection = "overview";
+    private string _unlockSignature = "";
+    private bool _warningShown;
+
+    public MainWindow(AnchorService service, App app)
+    {
+        _service = service;
+        _app = app;
+        InitializeComponent();
+        AppRulesList.ItemsSource = _appVms;
+        SiteRulesList.ItemsSource = _siteVms;
+        ActiveRulesList.ItemsSource = _activeVms;
+        OverviewUnlockList.ItemsSource = _overviewUnlocks;
+        UnlockRecordsList.ItemsSource = _unlockVms;
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _timer.Tick += (_, _) => RefreshDashboard();
+    }
+
+    public void ShowSection(string section)
+    {
+        SelectNav(section);
+        if (!IsVisible) Show();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+        Activate();
+        // A brief topmost toggle brings the window above other apps without keeping it pinned.
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    /// <summary>Development diagnostics: switches section without activating the window.</summary>
+    internal void NavigateForTour(string section) => SelectNav(section);
+
+    private void SelectNav(string section)
+    {
+        var target = section switch
+        {
+            "apps" => NavApps,
+            "sites" => NavSites,
+            "unlocks" => NavUnlocks,
+            "settings" => NavSettings,
+            _ => NavOverview,
+        };
+        section = section == "apps" || section == "sites" || section == "unlocks" || section == "settings" ? section : "overview";
+        if (target.IsChecked == true) ApplySection(section);
+        else target.IsChecked = true;
+    }
+
+    private void Nav_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        if (ReferenceEquals(sender, NavApps)) ApplySection("apps");
+        else if (ReferenceEquals(sender, NavSites)) ApplySection("sites");
+        else if (ReferenceEquals(sender, NavUnlocks)) ApplySection("unlocks");
+        else if (ReferenceEquals(sender, NavSettings)) ApplySection("settings");
+        else ApplySection("overview");
+    }
+
+    private void ApplySection(string section)
+    {
+        _currentSection = section;
+        OverviewPanel.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
+        AppRulesPanel.Visibility = section == "apps" ? Visibility.Visible : Visibility.Collapsed;
+        SiteRulesPanel.Visibility = section == "sites" ? Visibility.Visible : Visibility.Collapsed;
+        UnlockPanel.Visibility = section == "unlocks" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        switch (section)
+        {
+            case "apps":
+                PageTitle.Text = "应用规则";
+                PageSubtitle.Text = "给容易失控的程序设一条边界。";
+                break;
+            case "sites":
+                PageTitle.Text = "网站规则";
+                PageSubtitle.Text = "浏览器里的时间，也算数。";
+                break;
+            case "unlocks":
+                PageTitle.Text = "今日解锁记录";
+                PageSubtitle.Text = "今天每一次破例，都留下理由。";
+                break;
+            case "settings":
+                PageTitle.Text = "设置";
+                PageSubtitle.Text = "解锁成本、开机自启与本地数据。";
+                LoadSettingsFields();
+                break;
+            default:
+                PageTitle.Text = "总览";
+                PageSubtitle.Text = "今天的状态，一眼看清。";
+                break;
+        }
+        ContentScroll.ScrollToTop();
+        RefreshDashboard();
+    }
+
+    private void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        _loaded = true;
+        _timer.Start();
+        ApplySection(_currentSection);
+        if (!_warningShown && !string.IsNullOrWhiteSpace(_service.LoadWarning))
+        {
+            _warningShown = true;
+            var warning = _service.LoadWarning;
+            Dispatcher.BeginInvoke(new Action(() =>
+                MessageBox.Show(this, warning, "锚点 · 数据恢复", MessageBoxButton.OK, MessageBoxImage.Information)));
+        }
+        if (_app.StartMinimized)
+        {
+            // Auto-start (or --minimized) lives in the tray from the beginning.
+            Opacity = 1;
+            Hide();
+        }
+    }
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_app.IsExiting) return;
+        e.Cancel = true;
+        Hide();
+    }
+
+    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ButtonState == MouseButtonState.Pressed)
+        {
+            try { DragMove(); } catch { /* releasing the mouse mid-drag is harmless */ }
+        }
+    }
+
+    private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void Close_Click(object sender, RoutedEventArgs e) => Hide();
+
+    private void ManageRules_Click(object sender, RoutedEventArgs e) => SelectNav("apps");
+
+    private void GoUnlockSettings_Click(object sender, RoutedEventArgs e) => SelectNav("settings");
+
+    // ------------------------------------------------------------------ refresh
+
+    private void RefreshDashboard()
+    {
+        try
+        {
+            var cfg = _service.Config;
+            var usage = _service.Usage;
+            var now = _service.Now;
+            DateText.Text = now.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
+
+            SyncAppRules(cfg, usage, now);
+            SyncSiteRules(cfg, usage, now);
+            SyncActiveRules();
+
+            var appTotal = cfg.AppRules
+                .Select(r => RuleEvaluator.NormalizeProcessName(r.ProcessName))
+                .Where(p => p.Length > 0).Distinct()
+                .Sum(p => GetSeconds(usage.AppSeconds, p));
+            var siteTotal = cfg.SiteRules
+                .Select(r => RuleEvaluator.NormalizeDomain(r.Domain))
+                .Where(d => d.Length > 0).Distinct()
+                .Sum(d => GetSeconds(usage.SiteSeconds, d));
+            StatAppTime.Text = FormatStat(appTotal);
+            StatAppTime.FontSize = StatAppTime.Text.Length > 7 ? 22 : 26;
+            StatAppSub.Text = $"{cfg.AppRules.Count(r => r.Enabled)} 条规则启用中";
+            StatSiteTime.Text = FormatStat(siteTotal);
+            StatSiteTime.FontSize = StatSiteTime.Text.Length > 7 ? 22 : 26;
+            StatSiteSub.Text = $"{cfg.SiteRules.Count(r => r.Enabled)} 条规则启用中";
+            var tickets = _service.TicketsRemaining;
+            StatTickets.Text = tickets.ToString();
+            StatTicketsSub.Text = $"每天 {cfg.UnlockTicketsPerDay} 张 · 每次 {cfg.UnlockDurationMinutes} 分钟";
+            StatBlocks.Text = usage.BlocksToday.ToString();
+
+            AppRulesSummary.Text = $"共 {cfg.AppRules.Count} 条 · {cfg.AppRules.Count(r => r.Enabled)} 条启用中";
+            SiteRulesSummary.Text = $"共 {cfg.SiteRules.Count} 条 · {cfg.SiteRules.Count(r => r.Enabled)} 条启用中";
+            AppRulesEmpty.Visibility = cfg.AppRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            SiteRulesEmpty.Visibility = cfg.SiteRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            UnlockPolicyText.Text =
+                $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 每次解锁 {cfg.UnlockDurationMinutes} 分钟\n" +
+                $"今天还剩 {tickets} 张。解锁期间时长照常累计，时间到了会重新拦截；程序重启后，已生效的解锁也不会丢。\n" +
+                "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。";
+
+            SyncUnlockRecords(usage);
+
+            DataDirBox.Text = _service.RootDir;
+            DataFilesHint.Text = $"今日文件：usage-{usage.Date}.json · 规则与设置：config.json";
+            if (_app.ServerRunning)
+            {
+                ApiStatusText.Text = "运行中 · http://127.0.0.1:18731";
+                ApiStatusText.Foreground = (Brush)FindResource("SuccessBrush");
+            }
+            else
+            {
+                ApiStatusText.Text = "未启动 · " + (_app.ServerError ?? "未知原因");
+                ApiStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("RefreshDashboard failed: " + ex);
+        }
+    }
+
+    private void SyncAppRules(AnchorConfig cfg, DailyUsage usage, DateTime now)
+    {
+        var validIds = new HashSet<string>(cfg.AppRules.Select(r => r.Id));
+        for (var i = _appVms.Count - 1; i >= 0; i--)
+            if (!validIds.Contains(_appVms[i].Id)) _appVms.RemoveAt(i);
+
+        foreach (var rule in cfg.AppRules)
+        {
+            var vm = _appVms.FirstOrDefault(v => v.Id == rule.Id);
+            if (vm is null)
+            {
+                vm = new RuleVm(rule.Id, isSite: false, OnRuleToggleRequested);
+                _appVms.Add(vm);
+            }
+            var hint = RuleEvaluator.NormalizeProcessName(rule.ProcessName);
+            var display = string.IsNullOrWhiteSpace(rule.DisplayName) ? hint : rule.DisplayName!;
+            var used = GetSeconds(usage.AppSeconds, hint);
+            var decision = RuleEvaluator.EvaluateApp(cfg, usage, hint, now);
+            vm.UpdateFrom(display, hint, rule.Enabled, rule.DailyLimitMinutes,
+                (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
+        }
+    }
+
+    private void SyncSiteRules(AnchorConfig cfg, DailyUsage usage, DateTime now)
+    {
+        var validIds = new HashSet<string>(cfg.SiteRules.Select(r => r.Id));
+        for (var i = _siteVms.Count - 1; i >= 0; i--)
+            if (!validIds.Contains(_siteVms[i].Id)) _siteVms.RemoveAt(i);
+
+        foreach (var rule in cfg.SiteRules)
+        {
+            var vm = _siteVms.FirstOrDefault(v => v.Id == rule.Id);
+            if (vm is null)
+            {
+                vm = new RuleVm(rule.Id, isSite: true, OnRuleToggleRequested);
+                _siteVms.Add(vm);
+            }
+            var hint = RuleEvaluator.NormalizeDomain(rule.Domain);
+            var display = string.IsNullOrWhiteSpace(rule.DisplayName) ? hint : rule.DisplayName!;
+            var used = GetSeconds(usage.SiteSeconds, hint);
+            var decision = RuleEvaluator.EvaluateSite(cfg, usage, hint, now);
+            vm.UpdateFrom(display, hint, rule.Enabled, rule.DailyLimitMinutes,
+                (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
+        }
+    }
+
+    private void SyncActiveRules()
+    {
+        var desired = _appVms.Where(v => v.Enabled).Concat(_siteVms.Where(v => v.Enabled)).ToList();
+        var same = desired.Count == _activeVms.Count && desired.Select(v => v.Id).SequenceEqual(_activeVms.Select(v => v.Id));
+        if (!same)
+        {
+            _activeVms.Clear();
+            foreach (var vm in desired) _activeVms.Add(vm);
+        }
+        ActiveRulesEmpty.Visibility = desired.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SyncUnlockRecords(DailyUsage usage)
+    {
+        var last = usage.Unlocks.Count > 0 ? usage.Unlocks[^1] : null;
+        var signature = $"{usage.Unlocks.Count}|{last?.At.Ticks ?? 0}|{last?.Reason}";
+        if (signature != _unlockSignature)
+        {
+            _unlockSignature = signature;
+            _overviewUnlocks.Clear();
+            _unlockVms.Clear();
+            foreach (var u in usage.Unlocks.OrderByDescending(x => x.At))
+            {
+                var entry = new UnlockVm
+                {
+                    TimeText = u.At.ToString("HH:mm"),
+                    TargetName = u.TargetName,
+                    TargetKey = u.Target,
+                    Reason = u.Reason,
+                    DurationText = $"+{u.DurationMinutes} 分钟",
+                };
+                _overviewUnlocks.Add(entry);
+                _unlockVms.Add(entry);
+            }
+        }
+        var count = usage.Unlocks.Count;
+        OverviewUnlockSummary.Text = count > 0 ? $"已用 {count} 张" : "";
+        OverviewUnlockEmpty.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UnlockRecordsEmpty.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------ rule actions
+
+    private void OnRuleToggleRequested(RuleVm vm, bool enabled)
+    {
+        try
+        {
+            _service.UpdateConfig(cfg =>
+            {
+                if (vm.IsSite)
+                {
+                    var rule = cfg.SiteRules.FirstOrDefault(r => r.Id == vm.Id);
+                    if (rule is not null) rule.Enabled = enabled;
+                }
+                else
+                {
+                    var rule = cfg.AppRules.FirstOrDefault(r => r.Id == vm.Id);
+                    if (rule is not null) rule.Enabled = enabled;
+                }
+            });
+            AppLog.Write($"rule {(vm.IsSite ? "site" : "app")} {vm.TargetHint} enabled={enabled}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("toggle rule failed: " + ex);
+            MessageBox.Show(this, "保存规则状态失败：" + ex.Message, "锚点", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        RefreshDashboard();
+    }
+
+    private void AddApp_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new AppPickerWindow { Owner = this };
+        picker.ShowDialog();
+        if (picker.SelectedApp is null && !picker.ManualEntry) return;
+        RuleEditorWindow editor;
+        if (picker.SelectedApp is { } selected)
+        {
+            editor = new RuleEditorWindow(isSite: false, existingApp: null, existingSite: null,
+                existingTargets: _service.Config.AppRules.Select(r => r.ProcessName),
+                initialName: selected.DisplayName, initialTarget: selected.ProcessName) { Owner = this };
+        }
+        else
+        {
+            editor = new RuleEditorWindow(isSite: false, existingApp: null, existingSite: null,
+                existingTargets: _service.Config.AppRules.Select(r => r.ProcessName)) { Owner = this };
+        }
+        if (editor.ShowDialog() == true && editor.ResultApp is not null)
+        {
+            var newRule = editor.ResultApp;
+            _service.UpdateConfig(cfg => cfg.AppRules.Add(newRule));
+            RefreshDashboard();
+        }
+    }
+
+    private void EditApp_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RuleVm vm) return;
+        var existing = _service.Config.AppRules.FirstOrDefault(r => r.Id == vm.Id);
+        if (existing is null) return;
+        var editor = new RuleEditorWindow(isSite: false, existingApp: existing, existingSite: null,
+            existingTargets: _service.Config.AppRules.Where(r => r.Id != vm.Id).Select(r => r.ProcessName)) { Owner = this };
+        if (editor.ShowDialog() == true && editor.ResultApp is not null)
+        {
+            var updated = editor.ResultApp;
+            _service.UpdateConfig(cfg =>
+            {
+                var index = cfg.AppRules.FindIndex(r => r.Id == updated.Id);
+                if (index >= 0) cfg.AppRules[index] = updated;
+            });
+            RefreshDashboard();
+        }
+    }
+
+    private void DeleteApp_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RuleVm vm) return;
+        var answer = MessageBox.Show(this,
+            $"删除后不再受这条规则约束，今天已统计的时长会保留。\n\n确定删除「{vm.Name}」吗？", "锚点",
+            MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        _service.UpdateConfig(cfg => cfg.AppRules.RemoveAll(r => r.Id == vm.Id));
+        RefreshDashboard();
+    }
+
+    private void AddSite_Click(object sender, RoutedEventArgs e)
+    {
+        var editor = new RuleEditorWindow(isSite: true, existingApp: null, existingSite: null,
+            existingTargets: _service.Config.SiteRules.Select(r => r.Domain)) { Owner = this };
+        if (editor.ShowDialog() == true && editor.ResultSite is not null)
+        {
+            var newRule = editor.ResultSite;
+            _service.UpdateConfig(cfg => cfg.SiteRules.Add(newRule));
+            RefreshDashboard();
+        }
+    }
+
+    private void EditSite_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RuleVm vm) return;
+        var existing = _service.Config.SiteRules.FirstOrDefault(r => r.Id == vm.Id);
+        if (existing is null) return;
+        var editor = new RuleEditorWindow(isSite: true, existingApp: null, existingSite: existing,
+            existingTargets: _service.Config.SiteRules.Where(r => r.Id != vm.Id).Select(r => r.Domain)) { Owner = this };
+        if (editor.ShowDialog() == true && editor.ResultSite is not null)
+        {
+            var updated = editor.ResultSite;
+            _service.UpdateConfig(cfg =>
+            {
+                var index = cfg.SiteRules.FindIndex(r => r.Id == updated.Id);
+                if (index >= 0) cfg.SiteRules[index] = updated;
+            });
+            RefreshDashboard();
+        }
+    }
+
+    private void DeleteSite_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not RuleVm vm) return;
+        var answer = MessageBox.Show(this,
+            $"删除后不再限制这个网站，今天已统计的时长会保留。\n\n确定删除「{vm.Name}」吗？", "锚点",
+            MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        _service.UpdateConfig(cfg => cfg.SiteRules.RemoveAll(r => r.Id == vm.Id));
+        RefreshDashboard();
+    }
+
+    // ------------------------------------------------------------------ settings actions
+
+    private void LoadSettingsFields()
+    {
+        var cfg = _service.Config;
+        _suppressAutoStart = true;
+        AutoStartCheck.IsChecked = cfg.AutoStart;
+        _suppressAutoStart = false;
+        AutoStartHint.Text = "";
+        UnlockSavedText.Text = "";
+        CopyHint.Text = "";
+        // The settings card has just become visible; assign the field values after WPF has
+        // completed a layout pass, otherwise a never-rendered TextBox can show up blank.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            if (!_loaded || _currentSection != "settings") return;
+            var latest = _service.Config;
+            TicketCountBox.Text = latest.UnlockTicketsPerDay.ToString();
+            WaitSecondsBox.Text = latest.UnlockWaitSeconds.ToString();
+            UnlockMinutesBox.Text = latest.UnlockDurationMinutes.ToString();
+        }));
+    }
+
+    private void SaveUnlockSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(TicketCountBox.Text.Trim(), out var tickets) || tickets < 0 || tickets > 20)
+        {
+            ShowSettingResult("每天张数需要是 0–20 的整数。", false);
+            return;
+        }
+        if (!int.TryParse(WaitSecondsBox.Text.Trim(), out var wait) || wait < 0 || wait > 3600)
+        {
+            ShowSettingResult("等待秒数需要是 0–3600 的整数。", false);
+            return;
+        }
+        if (!int.TryParse(UnlockMinutesBox.Text.Trim(), out var duration) || duration < 1 || duration > 480)
+        {
+            ShowSettingResult("每次解锁分钟数需要是 1–480 的整数。", false);
+            return;
+        }
+        try
+        {
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.UnlockTicketsPerDay = tickets;
+                cfg.UnlockWaitSeconds = wait;
+                cfg.UnlockDurationMinutes = duration;
+            });
+            ShowSettingResult("已保存", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save unlock settings failed: " + ex);
+            ShowSettingResult("保存失败：" + ex.Message, false);
+        }
+    }
+
+    private void ShowSettingResult(string text, bool ok)
+    {
+        UnlockSavedText.Text = text;
+        UnlockSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
+    }
+
+    private void AutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressAutoStart || !_loaded) return;
+        var enabled = AutoStartCheck.IsChecked == true;
+        try
+        {
+            AutoStartManager.Apply(enabled);
+            _service.UpdateConfig(cfg => cfg.AutoStart = enabled);
+            AutoStartHint.Text = enabled
+                ? "已加入当前用户启动项：下次登录 Windows 后自动运行。"
+                : "已从当前用户启动项移除。";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("auto start failed: " + ex);
+            _suppressAutoStart = true;
+            AutoStartCheck.IsChecked = !enabled;
+            _suppressAutoStart = false;
+            MessageBox.Show(this, "设置开机自启失败：" + ex.Message, "锚点", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OpenDataDir_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{_service.RootDir}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("open data dir failed: " + ex);
+            MessageBox.Show(this, "打开目录失败：" + ex.Message, "锚点", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void CopyDataDir_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Clipboard.SetText(_service.RootDir);
+            CopyHint.Text = "已复制到剪贴板";
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("copy data dir failed: " + ex);
+            CopyHint.Text = "复制失败";
+        }
+    }
+
+    private void OpenExtensionFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = _app.ExtensionDir;
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        {
+            MessageBox.Show(this, "没有找到扩展目录。发布包中它位于 Anchor.exe 同级的 extension 文件夹。", "锚点",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("open extension dir failed: " + ex);
+            MessageBox.Show(this, "打开扩展目录失败：" + ex.Message, "锚点", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private static int GetSeconds(Dictionary<string, int> map, string key)
+    {
+        if (map.TryGetValue(key, out var exact)) return exact;
+        foreach (var pair in map)
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) return pair.Value;
+        return 0;
+    }
+
+    /// <summary>Compact duration for the four narrow overview cards (e.g. "1 小时 12 分").</summary>
+    private static string FormatStat(int seconds)
+    {
+        if (seconds <= 0) return "0 分钟";
+        if (seconds < 60) return "<1 分钟";
+        var minutes = seconds / 60;
+        if (minutes < 60) return $"{minutes} 分钟";
+        var hours = minutes / 60;
+        var rest = minutes % 60;
+        return rest == 0 ? $"{hours} 小时" : $"{hours} 小时 {rest} 分";
+    }
+}

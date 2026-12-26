@@ -1,0 +1,22 @@
+# build output
+bin/
+obj/
+dist/
+
+# local caches used by the offline build scripts
+.dotnet-home/
+.nuget/
+
+# local test / diagnostic data
+.devdata/
+.tourdata/
+.uitestdata/
+TestResults/
+
+# tooling
+.vs/
+*.user
+*.suo
+node_modules/
+__pycache__/
+*.pyc

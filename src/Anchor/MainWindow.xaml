@@ -1,0 +1,489 @@
+<Window x:Class="Anchor.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="clr-namespace:Anchor.ViewModels"
+        Title="锚点 Anchor" Width="1180" Height="790" WindowStartupLocation="CenterScreen"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent" ResizeMode="NoResize"
+        ShowInTaskbar="True" FontFamily="Microsoft YaHei UI, Segoe UI" Foreground="{StaticResource TextBrush}"
+        Closing="Window_Closing" Loaded="Window_Loaded" UseLayoutRounding="True"
+        SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
+
+    <Border Margin="16" CornerRadius="20" Background="{StaticResource BgBrush}" BorderBrush="#22303D" BorderThickness="1">
+        <Border.Effect>
+            <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.5" Color="#000000"/>
+        </Border.Effect>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="220"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Sidebar -->
+            <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" CornerRadius="20,0,0,20"
+                    BorderBrush="#1C2833" BorderThickness="0,0,1,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Orientation="Horizontal" Margin="24,28,20,24" VerticalAlignment="Center">
+                        <Viewbox Width="38" Height="38" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="{StaticResource AnchorGeometry}" Stroke="{StaticResource AccentBrush}"
+                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                        <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="锚点" FontSize="22" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                            <TextBlock Text="A N C H O R" FontSize="9.5" Foreground="{StaticResource MutedBrush}" Margin="2,2,0,0"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="1" Margin="14,14,14,0">
+                        <TextBlock Text="空间" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,10"/>
+                        <RadioButton x:Name="NavOverview" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="总览" Tag="&#xE80F;" IsChecked="True" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavApps" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="应用规则" Tag="&#xE71D;" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavSites" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="网站规则" Tag="&#xE774;" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavUnlocks" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="解锁记录" Tag="&#xE81C;" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavSettings" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="设置" Tag="&#xE713;" Checked="Nav_Checked"/>
+                    </StackPanel>
+
+                    <StackPanel Grid.Row="2" Margin="18,0,18,22">
+                        <Border Background="#102B2B" CornerRadius="12" Padding="13,11" BorderBrush="#1B4440" BorderThickness="1">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Text="守护运行中" Foreground="#B8F5EC" FontSize="12.5" FontWeight="SemiBold" Margin="8,0,0,0"/>
+                                </StackPanel>
+                                <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
+                            </StackPanel>
+                        </Border>
+                        <TextBlock Text="v0.1.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- Content -->
+            <Grid Grid.Column="1">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="46"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,2,12,0">
+                        <Button Style="{StaticResource IconButton}" Click="Minimize_Click" Content="—" ToolTip="最小化"/>
+                        <Button Style="{StaticResource IconButton}" Click="Close_Click" Content="✕" ToolTip="隐藏到托盘（守护继续）"/>
+                    </StackPanel>
+                </Grid>
+
+                <ScrollViewer Grid.Row="1" x:Name="ContentScroll" VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="36,4,36,30">
+                        <Grid Margin="0,0,0,22">
+                            <StackPanel>
+                                <TextBlock x:Name="PageTitle" Text="总览" FontSize="28" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                <TextBlock x:Name="PageSubtitle" Text="今天的状态，一眼看清。" FontSize="12.5" Foreground="{StaticResource MutedBrush}" Margin="1,7,0,0"/>
+                            </StackPanel>
+                            <Border Background="{StaticResource SurfaceBrush}" CornerRadius="10" Padding="14,8"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DateText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="8,0,0,0"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <!-- ================= OVERVIEW ================= -->
+                        <StackPanel x:Name="OverviewPanel">
+                            <Border CornerRadius="20" Padding="28,25" BorderBrush="#21423F" BorderThickness="1">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                                        <GradientStop Color="#14282E" Offset="0"/>
+                                        <GradientStop Color="#0F1D22" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="180"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="TODAY · 今天" Foreground="{StaticResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                        <TextBlock FontSize="30" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,11,0,0" LineHeight="42">
+                                            把时间花在<LineBreak/>真正想做的事上。
+                                        </TextBlock>
+                                        <TextBlock Text="锚点不替你决定，只帮你守住已经想清楚的边界。" Foreground="{StaticResource TextSoftBrush}"
+                                                   FontSize="13" Margin="0,13,0,0"/>
+                                    </StackPanel>
+                                    <Grid Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Width="160" Height="160">
+                                        <Ellipse Width="154" Height="154" Stroke="#1D4442" StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Ellipse Width="114" Height="114" Stroke="#22534F" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        <Viewbox Width="64" Height="64" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Canvas Width="24" Height="24">
+                                                <Path Data="{StaticResource AnchorGeometry}" Stroke="{StaticResource AccentBrush}"
+                                                      StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Grid>
+                                </Grid>
+                            </Border>
+
+                            <Grid Margin="0,16,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <TextBlock Text="受管应用 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <TextBlock x:Name="StatAppTime" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock x:Name="StatAppSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="1" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <TextBlock Text="受管网站 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <TextBlock x:Name="StatSiteTime" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock x:Name="StatSiteSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <TextBlock Text="剩余解锁券" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <TextBlock x:Name="StatTickets" Text="2" FontSize="26" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock x:Name="StatTicketsSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="3" Style="{StaticResource Card}" Padding="18,16">
+                                    <StackPanel>
+                                        <TextBlock Text="今日拦截" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <TextBlock x:Name="StatBlocks" Text="0" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock Text="次 · 到点帮你踩刹车" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <Grid Margin="0,26,0,12">
+                                <TextBlock Text="进行中的守护" Style="{StaticResource SectionTitle}"/>
+                                <Button Style="{StaticResource SmallGhostButton}" Content="管理规则 →" HorizontalAlignment="Right" Click="ManageRules_Click"/>
+                            </Grid>
+                            <ItemsControl x:Name="ActiveRulesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:RuleVm}">
+                                        <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="13" Padding="16,13" Margin="0,0,0,8"
+                                                BorderBrush="#24313E" BorderThickness="1">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" Foreground="{StaticResource TextBrush}"/>
+                                                        <Border Background="#263442" CornerRadius="5" Padding="7,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding KindLabel}" FontSize="10.5" Foreground="{StaticResource MutedBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <Border Background="{Binding StatusBackground}" CornerRadius="6" Padding="9,3" HorizontalAlignment="Right">
+                                                        <TextBlock Text="{Binding StatusShort}" Foreground="{Binding StatusForeground}" FontSize="11" FontWeight="SemiBold"/>
+                                                    </Border>
+                                                </Grid>
+                                                <ProgressBar Style="{StaticResource SlimProgress}" Margin="0,11,0,8" Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                             Foreground="{Binding ProgressBrush}" Visibility="{Binding ProgressVisibility}"/>
+                                                <Grid>
+                                                    <TextBlock Text="{Binding UsageLine}" Foreground="{StaticResource TextSoftBrush}" FontSize="11.5"/>
+                                                    <TextBlock Text="{Binding ScheduleText}" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="ActiveRulesEmpty" Visibility="Collapsed" TextWrapping="Wrap"
+                                       Text="还没有启用的规则。打开「应用规则」或「网站规则」，挑一个最想守住的边界，把开关打开。"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="13" Margin="0,4,0,10"/>
+
+                            <Grid Margin="0,20,0,10">
+                                <TextBlock Text="今天用掉的解锁券" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock x:Name="OverviewUnlockSummary" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ItemsControl x:Name="OverviewUnlockList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:UnlockVm}">
+                                        <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="12" Padding="15,12" Margin="0,0,0,8" BorderBrush="#24313E" BorderThickness="1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="52"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="{Binding TimeText}" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center"/>
+                                                <StackPanel Grid.Column="1">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding TargetName}" FontWeight="SemiBold" FontSize="13" Foreground="{StaticResource TextBrush}"/>
+                                                        <TextBlock Text="{Binding TargetKey}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Reason}" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <Border Grid.Column="2" Background="{StaticResource AmberBgBrush}" CornerRadius="6" Padding="9,3" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DurationText}" Foreground="{StaticResource AmberBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="OverviewUnlockEmpty" Text="今天还没有破例记录。希望一直用不到。" Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,2,0,6"/>
+                        </StackPanel>
+
+                        <!-- ================= APP RULES ================= -->
+                        <StackPanel x:Name="AppRulesPanel" Visibility="Collapsed">
+                            <Grid Margin="0,0,0,14">
+                                <Button Style="{StaticResource PrimaryButton}" Content="+ 添加应用规则" HorizontalAlignment="Left" Click="AddApp_Click"/>
+                                <TextBlock x:Name="AppRulesSummary" Foreground="{StaticResource MutedBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ItemsControl x:Name="AppRulesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:RuleVm}">
+                                        <Border Style="{StaticResource Card}" Padding="19,16" Margin="0,0,0,11">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15.5" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
+                                                        <Border Background="#0E161D" CornerRadius="6" Padding="8,3" Margin="11,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding TargetHint}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                        <Border Background="{Binding StatusBackground}" CornerRadius="6" Padding="9,4" Margin="0,0,13,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding StatusShort}" Foreground="{Binding StatusForeground}" FontSize="11" FontWeight="SemiBold"/>
+                                                        </Border>
+                                                        <CheckBox Style="{StaticResource SwitchStyle}" IsChecked="{Binding Enabled, Mode=TwoWay}" VerticalAlignment="Center" ToolTip="启用或停用这条规则"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <ProgressBar Style="{StaticResource SlimProgress}" Margin="0,15,0,9" Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                             Foreground="{Binding ProgressBrush}" Visibility="{Binding ProgressVisibility}"/>
+                                                <Grid>
+                                                    <TextBlock Text="{Binding UsageLine}" Foreground="{StaticResource TextSoftBrush}" FontSize="12"/>
+                                                    <TextBlock Text="{Binding ScheduleText}" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                                                    <Button Style="{StaticResource SmallGhostButton}" Content="编辑" Margin="0,0,8,0" Click="EditApp_Click"/>
+                                                    <Button Style="{StaticResource SmallGhostButton}" Background="#241A20" Foreground="{StaticResource DangerBrush}" Content="删除" Click="DeleteApp_Click"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="AppRulesEmpty" Visibility="Collapsed" Text="还没有应用规则。点右上角「添加应用规则」，从正在运行的程序里选一个。"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="13" Margin="0,4,0,10" TextWrapping="Wrap"/>
+                            <Border Background="#111C24" CornerRadius="12" Padding="15,12" Margin="0,4,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19"
+                                           Text="限额按当天累计的活跃前台时间计算；空闲超过阈值不计时。规则到点后会把窗口最小化并显示全屏提醒，切到别的应用即可继续工作。"/>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================= SITE RULES ================= -->
+                        <StackPanel x:Name="SiteRulesPanel" Visibility="Collapsed">
+                            <Border Background="#112326" CornerRadius="12" Padding="15,12" Margin="0,0,0,14" BorderBrush="#1E3F3C" BorderThickness="1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Background="{StaticResource AccentDimBrush}" CornerRadius="6" Padding="9,4" VerticalAlignment="Top">
+                                        <TextBlock Text="需要扩展" Foreground="{StaticResource AccentSoftBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="1" Margin="12,0,14,0" Foreground="{StaticResource TextSoftBrush}" FontSize="12" TextWrapping="Wrap" LineHeight="19"
+                                               Text="网站拦截由随附的浏览器扩展执行（支持 Edge / Chrome）。在主程序运行时安装并启用扩展，之后这里的规则与解锁券会实时生效。"/>
+                                    <Button Grid.Column="2" Style="{StaticResource SmallGhostButton}" Content="打开扩展目录" VerticalAlignment="Center" Click="OpenExtensionFolder_Click"/>
+                                </Grid>
+                            </Border>
+                            <Grid Margin="0,0,0,14">
+                                <Button Style="{StaticResource PrimaryButton}" Content="+ 添加网站规则" HorizontalAlignment="Left" Click="AddSite_Click"/>
+                                <TextBlock x:Name="SiteRulesSummary" Foreground="{StaticResource MutedBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ItemsControl x:Name="SiteRulesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:RuleVm}">
+                                        <Border Style="{StaticResource Card}" Padding="19,16" Margin="0,0,0,11">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="15.5" Foreground="{StaticResource TextBrush}" VerticalAlignment="Center"/>
+                                                        <Border Background="#0E161D" CornerRadius="6" Padding="8,3" Margin="11,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding TargetHint}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                        <Border Background="{Binding StatusBackground}" CornerRadius="6" Padding="9,4" Margin="0,0,13,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding StatusShort}" Foreground="{Binding StatusForeground}" FontSize="11" FontWeight="SemiBold"/>
+                                                        </Border>
+                                                        <CheckBox Style="{StaticResource SwitchStyle}" IsChecked="{Binding Enabled, Mode=TwoWay}" VerticalAlignment="Center" ToolTip="启用或停用这条规则"/>
+                                                    </StackPanel>
+                                                </Grid>
+                                                <ProgressBar Style="{StaticResource SlimProgress}" Margin="0,15,0,9" Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                             Foreground="{Binding ProgressBrush}" Visibility="{Binding ProgressVisibility}"/>
+                                                <Grid>
+                                                    <TextBlock Text="{Binding UsageLine}" Foreground="{StaticResource TextSoftBrush}" FontSize="12"/>
+                                                    <TextBlock Text="{Binding ScheduleText}" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right"/>
+                                                </Grid>
+                                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                                                    <Button Style="{StaticResource SmallGhostButton}" Content="编辑" Margin="0,0,8,0" Click="EditSite_Click"/>
+                                                    <Button Style="{StaticResource SmallGhostButton}" Background="#241A20" Foreground="{StaticResource DangerBrush}" Content="删除" Click="DeleteSite_Click"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="SiteRulesEmpty" Visibility="Collapsed" Text="还没有网站规则。点「添加网站规则」，把最容易一刷就停不下来的那个站点交给锚点。"
+                                       Foreground="{StaticResource MutedBrush}" FontSize="13" Margin="0,4,0,10" TextWrapping="Wrap"/>
+                        </StackPanel>
+
+                        <!-- ================= UNLOCK RECORDS ================= -->
+                        <StackPanel x:Name="UnlockPanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource Card}" Padding="22,19">
+                                <Grid>
+                                    <StackPanel>
+                                        <TextBlock Text="解锁券怎么用" Style="{StaticResource SectionTitle}"/>
+                                        <TextBlock x:Name="UnlockPolicyText" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" LineHeight="22" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Button Style="{StaticResource SmallGhostButton}" Content="调整解锁设置" HorizontalAlignment="Right" VerticalAlignment="Top" Click="GoUnlockSettings_Click"/>
+                                </Grid>
+                            </Border>
+                            <ItemsControl x:Name="UnlockRecordsList" Margin="0,16,0,0">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:UnlockVm}">
+                                        <Border Style="{StaticResource Card}" Padding="19,16" Margin="0,0,0,10">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="64"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Grid.Column="0">
+                                                    <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="17" FontWeight="SemiBold"/>
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding TargetName}" FontWeight="SemiBold" FontSize="14.5" Foreground="{StaticResource TextBrush}"/>
+                                                        <Border Background="#0E161D" CornerRadius="6" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding TargetKey}" FontFamily="Cascadia Mono, Consolas" FontSize="10.5" Foreground="{StaticResource MutedBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Reason}" Foreground="{StaticResource TextSoftBrush}" FontSize="13" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                                </StackPanel>
+                                                <Border Grid.Column="2" Background="{StaticResource AmberBgBrush}" CornerRadius="7" Padding="11,5" VerticalAlignment="Top">
+                                                    <TextBlock Text="{Binding DurationText}" Foreground="{StaticResource AmberBrush}" FontSize="11.5" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <Border x:Name="UnlockRecordsEmpty" Style="{StaticResource Card}" Padding="28,30" Margin="0,16,0,0">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <TextBlock Text="今天还没有用过解锁券" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextSoftBrush}" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="每一次解锁都会连同写下的理由记录在这里，只保存在本机。" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================= SETTINGS ================= -->
+                        <StackPanel x:Name="SettingsPanel" Visibility="Collapsed">
+                            <Border Style="{StaticResource Card}" Padding="22,19">
+                                <StackPanel>
+                                    <TextBlock Text="解锁券" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="给「破例」定一个价格：先等待、写清理由，而且每天有上限。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,16"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                            <TextBlock Text="每天几张（0–20）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="TicketCountBox" Style="{StaticResource InputBox}" Height="38"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="0,0,14,0">
+                                            <TextBlock Text="使用前等待（秒）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="WaitSecondsBox" Style="{StaticResource InputBox}" Height="38"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="每次解锁（分钟）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="UnlockMinutesBox" Style="{StaticResource InputBox}" Height="38"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存解锁设置" Click="SaveUnlockSettings_Click"/>
+                                        <TextBlock x:Name="UnlockSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="启动与运行" Style="{StaticResource SectionTitle}"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <CheckBox x:Name="AutoStartCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"
+                                                  Checked="AutoStart_Changed" Unchecked="AutoStart_Changed"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="登录 Windows 后自动启动锚点" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
+                                            <TextBlock Text="写入当前用户的启动项（HKCU），不需要管理员权限。关闭主窗口只会隐藏到托盘，守护不会停止。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <TextBlock x:Name="AutoStartHint" Text="" Foreground="{StaticResource AccentSoftBrush}" FontSize="11.5" Margin="55,8,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="本机接口" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock x:Name="ApiStatusText" Text="检查中…" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="浏览器扩展通过 127.0.0.1:18731 的本地接口上报活跃网站时长、查询规则和发起解锁。接口只监听本机回环地址，拒绝网页来源的跨域调用。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap" LineHeight="19"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="数据与隐私" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="所有统计、规则和解锁理由只保存在本机这个目录里；没有账号、没有云同步、没有遥测。"
+                                               Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                    <TextBox x:Name="DataDirBox" IsReadOnly="True" Style="{StaticResource InputBox}" Height="38" Margin="0,12,0,0"
+                                             FontFamily="Cascadia Mono, Consolas" FontSize="12" Foreground="{StaticResource TextSoftBrush}"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                        <Button Style="{StaticResource SmallGhostButton}" Content="打开数据目录" Click="OpenDataDir_Click"/>
+                                        <Button Style="{StaticResource SmallGhostButton}" Content="复制路径" Margin="8,0,0,0" Click="CopyDataDir_Click"/>
+                                        <TextBlock x:Name="CopyHint" Text="" Foreground="{StaticResource AccentSoftBrush}" FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="DataFilesHint" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,11,0,0"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="v0.1.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
+                                               Text="v0.1 的边界：程序和网站额度、跨午夜的禁用时段、解锁券、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。第一版只支持 Windows 10/11。"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </Grid>
+    </Border>
+</Window>

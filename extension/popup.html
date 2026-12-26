@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>锚点 Anchor</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    width: 286px;
+    padding: 18px 18px 15px;
+    color: #eaf2f8;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+    background: linear-gradient(155deg, #14262c 0%, #0f171e 62%);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; }
+  .brand svg { display: block; }
+  .brand strong { font-size: 15px; letter-spacing: 0.4px; }
+  .brand em { font-style: normal; font-size: 9px; letter-spacing: 2.4px; color: #7f93a6; margin-left: 4px; }
+  .status {
+    display: flex; align-items: center; gap: 8px;
+    margin-top: 16px; padding: 11px 12px;
+    background: #102b2b; border: 1px solid #1b4440; border-radius: 11px;
+    font-size: 12.5px; font-weight: 600; color: #b8f5ec;
+  }
+  .status.offline { background: #2a1c22; border-color: #4a2a35; color: #fecdd3; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; flex: 0 0 auto; }
+  .status.offline .dot { background: #fb7185; }
+  .hint { margin: 9px 1px 0; color: #7f93a6; font-size: 11px; line-height: 1.65; }
+  .row { display: flex; justify-content: space-between; align-items: baseline; margin-top: 15px; padding-top: 14px; border-top: 1px solid #1f2c38; }
+  .row span { color: #b8c7d5; font-size: 12px; }
+  .row strong { color: #34d3bd; font-size: 20px; font-weight: 700; }
+  .row strong small { font-size: 11px; font-weight: 500; color: #7f93a6; margin-left: 3px; }
+  .actions { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .version { color: #5e7488; font-size: 10.5px; }
+  button {
+    border: 0; border-radius: 8px; padding: 7px 12px;
+    background: #1d2833; color: #b8c7d5; font: inherit; font-size: 11.5px; cursor: pointer;
+  }
+  button:hover { background: #2a3a4a; color: #eaf2f8; }
+</style>
+</head>
+<body>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" width="27" height="27" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/>
+    </svg>
+    <strong>锚点<em>ANCHOR</em></strong>
+  </div>
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">正在连接本机锚点…</span></div>
+  <p class="hint" id="hint">网站时长只在浏览器窗口活跃且未空闲时累计。</p>
+  <div class="row"><span>今日剩余解锁券</span><strong id="tickets">—</strong></div>
+  <div class="row"><span>已启用的网站规则</span><strong id="rules" style="font-size:15px;color:#eaf2f8">—</strong></div>
+  <div class="actions">
+    <span class="version">v0.1.0 · 仅本机通信</span>
+    <button id="refreshBtn" type="button">重新检查</button>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>
