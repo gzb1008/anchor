@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Threading;
 using Anchor.Core;
 using Drawing = System.Drawing;
 using WF = System.Windows.Forms;
@@ -14,6 +15,10 @@ public partial class App : Application
     private LocalApiServer? _server;
     private string? _tourDir;
     private Mutex? _instanceMutex;
+    private const string ShowEventName = @"Local\Anchor.Desktop.Show";
+    private EventWaitHandle? _showEvent;
+    private Thread? _showListener;
+    private volatile bool _stopShowListener;
 
     public AnchorService Service { get; private set; } = null!;
     public bool IsExiting { get; private set; }
@@ -42,8 +47,12 @@ public partial class App : Application
         {
             _instanceMutex.Dispose();
             _instanceMutex = null;
-            MessageBox.Show("锚点已经在运行了。\n\n请在系统托盘（右下角）找到船锚图标，双击打开。", "锚点",
-                MessageBoxButton.OK, MessageBoxImage.Information);
+            var signaled = !tourRequested && SignalExistingInstance();
+            if (!signaled)
+            {
+                MessageBox.Show("锚点已经在运行了。\n\n请在系统托盘（右下角）找到船锚图标，双击打开。", "锚点",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
             Shutdown(0);
             return;
         }
@@ -106,6 +115,7 @@ public partial class App : Application
             SetupTray();
             _guard = new ForegroundGuard(Service, _overlay, this);
             _guard.Start();
+            StartShowListener();
         }
         catch (Exception ex)
         {
@@ -208,6 +218,12 @@ public partial class App : Application
         _guard?.Dispose();
         try { _server?.Dispose(); } catch { /* ignore */ }
         try { _tray?.Dispose(); } catch { /* ignore */ }
+        _stopShowListener = true;
+        try { _showEvent?.Set(); } catch { /* ignore */ }
+        try { _showListener?.Join(300); } catch { /* ignore */ }
+        try { _showEvent?.Dispose(); } catch { /* ignore */ }
+        _showEvent = null;
+        _showListener = null;
         try
         {
             if (_instanceMutex is not null)
@@ -219,6 +235,69 @@ public partial class App : Application
         }
         catch { /* the process is exiting anyway */ }
         base.OnExit(e);
+    }
+
+    /// <summary>
+    /// A second launch (desktop shortcut / Start menu) wakes the already-running instance instead of only
+    /// showing an "already running" box. The hidden window is shown and activated on its UI thread.
+    /// </summary>
+    private static bool SignalExistingInstance()
+    {
+        for (var i = 0; i < 25; i++)
+        {
+            try
+            {
+                using var show = EventWaitHandle.OpenExisting(ShowEventName);
+                show.Set();
+                return true;
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                Thread.Sleep(120);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private void StartShowListener()
+    {
+        try
+        {
+            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            _stopShowListener = false;
+            _showListener = new Thread(() =>
+            {
+                while (!_stopShowListener)
+                {
+                    try
+                    {
+                        if (!_showEvent!.WaitOne(250)) continue;
+                        if (_stopShowListener) break;
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            if (!IsExiting) ShowSection("overview");
+                        }));
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "Anchor show listener",
+            };
+            _showListener.Start();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("show listener init failed: " + ex.Message);
+        }
     }
 
     private static string? FindExtensionDir()
