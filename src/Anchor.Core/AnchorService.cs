@@ -26,8 +26,56 @@ public sealed class AnchorService
         }
     }
 
+    /// <summary>
+    /// Resolves where the app keeps its data. An explicit --data-dir / ANCHOR_DATA_DIR is used strictly.
+    /// Otherwise: if a portable data folder was already created next to the exe, keep using it (so the
+    /// location stays stable across launches); else prefer %LOCALAPPDATA%\Anchor; if that folder is not
+    /// writable (locked-down or sandboxed environments), fall back to the portable "data" folder next to
+    /// the executable. The chosen folder is verified with a real write before the app starts using it.
+    /// </summary>
     public static AnchorService CreateDefault(Func<DateTime>? clock = null)
-        => new(new AnchorStore(new AnchorPaths(AnchorPaths.DefaultRootDir())), clock);
+    {
+        var overridden = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
+        if (!string.IsNullOrWhiteSpace(overridden))
+            return new AnchorService(new AnchorStore(new AnchorPaths(Path.GetFullPath(overridden))), clock);
+
+        var portable = AnchorPaths.PortableRoot;
+        var local = AnchorPaths.LocalAppDataRoot;
+        var candidates = new List<string>();
+        if (File.Exists(Path.Combine(portable, "config.json"))) candidates.Add(portable);
+        if (!string.Equals(local, portable, StringComparison.OrdinalIgnoreCase)) candidates.Add(local);
+        if (!candidates.Contains(portable, StringComparer.OrdinalIgnoreCase)) candidates.Add(portable);
+
+        Exception? lastError = null;
+        var tried = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            tried.Add(candidate);
+            try
+            {
+                var store = new AnchorStore(new AnchorPaths(candidate));
+                VerifyWritable(store.Paths.RootDir);
+                VerifyWritable(store.Paths.UsageDir);
+                return new AnchorService(store, clock);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+            {
+                lastError = ex;
+            }
+        }
+
+        throw new InvalidOperationException(
+            "锚点无法创建或写入数据目录。已尝试：\n" + string.Join("\n", tried) +
+            "\n\n请确认当前用户对其中一个目录有写入权限，或用 --data-dir 指定一个可写目录。\n\n系统信息：" +
+            (lastError?.Message ?? "未知错误"), lastError);
+    }
+
+    private static void VerifyWritable(string directory)
+    {
+        var probe = Path.Combine(directory, ".write-test-" + Guid.NewGuid().ToString("N")[..8]);
+        File.WriteAllText(probe, "ok");
+        try { File.Delete(probe); } catch { /* a leftover probe file is harmless */ }
+    }
 
     public AnchorConfig Config { get { lock (_sync) return _config; } }
     public DailyUsage Usage { get { lock (_sync) { Rollover(_clock()); return _usage; } } }

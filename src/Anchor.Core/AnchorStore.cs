@@ -21,9 +21,20 @@ public sealed class AnchorPaths
     {
         var overridden = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
         if (!string.IsNullOrWhiteSpace(overridden)) return Path.GetFullPath(overridden);
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(local, "Anchor");
+        return LocalAppDataRoot;
     }
+
+    public static string LocalAppDataRoot
+    {
+        get
+        {
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(local, "Anchor");
+        }
+    }
+
+    /// <summary>Portable data folder next to Anchor.exe (used when %LOCALAPPDATA% is not writable).</summary>
+    public static string PortableRoot => Path.Combine(AppContext.BaseDirectory, "data");
 }
 
 public sealed class AnchorStore

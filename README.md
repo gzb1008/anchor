@@ -82,6 +82,17 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 
 想彻底去掉这个提示，需要给发布包做 Authenticode 代码签名（OV/EV 证书、Azure Trusted Signing 或面向开源项目的 SignPath 等）并积累信誉；同时建议在 CI 里构建并公布校验值，这些已列入开源发布待办。
 
+### 启动时提示 `Access to the path 'C:\Users\…\AppData\Local\Anchor' is denied`？
+
+这说明当前启动上下文不允许写 `%LOCALAPPDATA%`（常见于通过受限的代理/聊天工具直接“打开”程序，或安全软件拦截了未签名程序的写入）。
+
+- **新版已自动处理**：默认数据目录写不进去时，会改用 `Anchor.exe` 同级的 `data` 文件夹（可移动、随程序走）；一旦用了 `data`，以后启动会继续用它，不会出现两份数据。实际使用的位置会显示在「设置 → 数据与隐私」里。
+- 如果连 `data` 也写不了（例如把程序放在 `Program Files` 或只读盘里）：把整个 `Anchor` 文件夹解压到当前用户可写的位置（如 `D:\Apps\Anchor`），或手动指定一个可写目录：
+  ```powershell
+  .\Anchor.exe --data-dir D:\AnchorData
+  ```
+- 如果是从聊天/代理工具的附件卡片点的“打开”，可以改从资源管理器进入程序文件夹直接双击 `Anchor.exe`；新版在受限上下文里会自动回退到 `data`，两种方式都可以用。
+
 ### 方式 B：从源码运行
 
 环境：Windows 10/11、.NET SDK 6.0.x（自带 Windows Desktop 目标包）。v0.1 **没有任何第三方 NuGet 依赖**，离线即可构建；`NuGet.Config` 清空了包源。
@@ -98,7 +109,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ```
 
-开发/测试时可隔离数据目录：`Anchor.exe --data-dir D:\temp\anchor-data`（也支持环境变量 `ANCHOR_DATA_DIR`）。不指定时数据位于 `%LOCALAPPDATA%\Anchor`。
+开发/测试时可隔离数据目录：`Anchor.exe --data-dir D:\temp\anchor-data`（也支持环境变量 `ANCHOR_DATA_DIR`）。不指定时优先使用 `%LOCALAPPDATA%\Anchor`；如果该目录无法创建或写入，就自动改用 `Anchor.exe` 同级的 `data` 文件夹（写过一次后，以后保持使用它）。实际目录会显示在设置页。
 
 ## 浏览器扩展安装
 
@@ -150,7 +161,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 
 ## 数据与隐私
 
-默认位置：`%LOCALAPPDATA%\Anchor\`
+默认位置：`%LOCALAPPDATA%\Anchor\`。如果它不可写，会自动回退到 `Anchor.exe` 同级的 `data\`；也可以随时用 `--data-dir` 指定任意可写目录。三个位置的文件结构相同：
 
 | 文件 | 内容 |
 |---|---|
@@ -229,7 +240,7 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - **Applications**: foreground window sampling every 0.4 s, idle time excluded, daily quota and recurring blocked windows (overnight supported). At the limit the window is minimised and a full-screen wall appears; switching to another application with Alt+Tab lets you keep working. The wall cannot be dismissed with the close button or Alt+F4.
 - **Websites**: enforced by the bundled Manifest V3 extension for Edge/Chrome (load unpacked from `extension/`). Only active, focused, non-idle http(s) tabs are counted; quota is shared across subdomains; blocked tabs are redirected to a loopback unlock page with a countdown and required reason.
 - **Unlock tickets**: configurable daily count, wait seconds and grant minutes; reasons are logged locally. Grants and used tickets survive restarts; everything resets at local midnight.
-- **Privacy**: no account, no telemetry, no network requests. Data lives in `%LOCALAPPDATA%\Anchor` (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`). The UI and local API talk to the extension only on `127.0.0.1:18731`.
+- **Privacy**: no account, no telemetry, no network requests. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. The UI and local API talk to the extension only on `127.0.0.1:18731`.
 - **Build**: Windows + .NET SDK 6.0.x (Windows Desktop); zero third-party NuGet dependencies; `dotnet run --project src/Anchor/Anchor.csproj -c Release`, or use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. Release runtime requires .NET 6 Desktop Runtime.
 - **Tests**: `tests/Anchor.Core.Tests` (15), `tests/Anchor.IntegrationTests` (5, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs).
 - **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. .NET 6 is EOL; upgrading to .NET 8 LTS, installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.

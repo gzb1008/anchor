@@ -20,7 +20,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\test.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ```
 
-脚本会把 dotnet 的局部缓存放在 `.dotnet-home` 与 `.nuget`，不改全局环境。数据目录用 `--data-dir` 或 `ANCHOR_DATA_DIR` 隔离，避免污染 `%LOCALAPPDATA%\Anchor`。
+脚本会把 dotnet 的局部缓存放在 `.dotnet-home` 与 `.nuget`，不改全局环境。数据目录用 `--data-dir` 或 `ANCHOR_DATA_DIR` 隔离，避免污染真实数据。未显式指定时程序优先用 `%LOCALAPPDATA%\Anchor`，不可写时回退到 `Anchor.exe` 同级 `data\`（写过一次后保持使用它）。
 
 ## 代码结构
 
@@ -56,4 +56,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 
 ## 报告问题
 
-附上 Windows 版本、锚点版本、复现步骤，以及（可选）`%LOCALAPPDATA%\Anchor\anchor.log` 中相关片段。贴日志前请自行检查并打码任何不想公开的信息。不要在 issue 中粘贴解锁理由等私人内容。
+附上 Windows 版本、锚点版本、复现步骤，以及（可选）数据目录里的 `anchor.log` 相关片段（实际位置可在设置页看到：通常是 `%LOCALAPPDATA%\Anchor` 或程序同级的 `data\`）。贴日志前请自行检查并打码任何不想公开的信息。不要在 issue 中粘贴解锁理由等私人内容。
