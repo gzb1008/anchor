@@ -99,6 +99,14 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
   ```
 - 如果是从聊天/代理工具的附件卡片点的“打开”，可以改从资源管理器进入程序文件夹直接双击 `Anchor.exe`；新版在受限上下文里会自动回退到 `data`，两种方式都可以用。
 
+### 开启开机自启时提示 `Requested registry access is not allowed`？
+
+这不是“没有管理员权限”的问题——自启写的是当前用户自己的 `HKCU\...\Run`，不需要管理员。真正的常见原因是 **Anchor 所在目录/文件带有“低完整性（Low Mandatory Level）”标记**（常见于从某些工作区、沙盒或受限工具目录里直接运行），或安全软件拦截了未签名程序写注册表。低完整性进程不被允许写 `HKCU\Run` 或 `%LOCALAPPDATA%`，所以会同时出现“数据目录退回程序同级 `data`”和“写启动项被拒绝”。
+
+- 检查：在终端运行 `icacls "Anchor.exe 的完整路径"`，如果看到 `Mandatory Label\Low Mandatory Level`，就是这个原因。
+- 处理：把整个 `Anchor` 文件夹**复制/解压到普通用户目录**，例如 `%LOCALAPPDATA%\Programs\Anchor` 或 `D:\Apps\Anchor`（不要在原低完整性目录里直接改权限硬跑）；退出旧程序，从新位置启动 `Anchor.exe`；如果新目录文件仍是低完整性，可对目录执行一次 `icacls "<新目录>" /setintegritylevel "(OI)(CI)M" /T /C`。之后在设置里打开自启开关即可。
+- 从新位置首次启动后，把原 `data` 文件夹（规则、今日用量）复制到新位置的 `data` 即可保留设置。桌面/用户目录通常为中等完整性，写入与自启都正常。
+
 ### 方式 B：从源码运行
 
 环境：Windows 10/11、.NET SDK 6.0.x（自带 Windows Desktop 目标包）。v0.1 **没有任何第三方 NuGet 依赖**，离线即可构建；`NuGet.Config` 清空了包源。
