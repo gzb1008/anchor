@@ -174,6 +174,17 @@ public static class RuleEvaluator
         UsedSeconds = usedSeconds, LimitSeconds = limitSeconds,
     };
 
+    /// <summary>
+    /// True once a rule with a finite daily limit has used at least the reminder threshold (default 80%)
+    /// but has not reached/exceeded the limit yet. At 100% the normal block takes over instead.
+    /// </summary>
+    public static bool IsQuotaNearingLimit(int usedSeconds, int limitMinutes, int thresholdPercent = 80)
+    {
+        if (limitMinutes <= 0 || usedSeconds <= 0) return false;
+        var limitSeconds = (long)limitMinutes * 60;
+        return usedSeconds < limitSeconds && (long)usedSeconds * 100 >= limitSeconds * thresholdPercent;
+    }
+
     /// <summary>True when the global night lock is enabled and the local clock is inside its daily window. Unlock grants bypass it elsewhere.</summary>
     public static bool IsNightLockActive(AnchorConfig config, DateTime now)
         => config.NightLock is not null && config.NightLock.Enabled

@@ -14,6 +14,7 @@ public sealed class ForegroundGuard : IDisposable
     private readonly App _app;
     private readonly DispatcherTimer _timer;
     private readonly HashSet<string> _remindedExpiry = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _remindedQuota = new(StringComparer.Ordinal);
     private DateTime _lastTick;
     private double _carry;
     private string? _blockedTarget;
@@ -43,6 +44,7 @@ public sealed class ForegroundGuard : IDisposable
             var elapsed = Math.Clamp((now - _lastTick).TotalSeconds, 0, 1.5);
             _lastTick = now;
             CheckUnlockExpiryReminders();
+            CheckDailyQuotaReminders();
 
             var info = ForegroundInspector.Capture();
             if (info is null) return;
@@ -143,5 +145,60 @@ public sealed class ForegroundGuard : IDisposable
             return string.IsNullOrWhiteSpace(rule?.DisplayName) ? d : rule!.DisplayName!;
         }
         return target;
+    }
+
+    /// <summary>
+    /// Heads-up when an enabled rule with a finite daily quota reaches 80% of that quota.
+    /// Once per rule per local day; reaching 100% still just blocks as before.
+    /// </summary>
+    private void CheckDailyQuotaReminders()
+    {
+        var cfg = _service.Config;
+        var usage = _service.Usage;
+        _remindedQuota.RemoveWhere(k => !k.StartsWith(usage.Date + "|", StringComparison.Ordinal));
+
+        foreach (var rule in cfg.AppRules)
+        {
+            if (!rule.Enabled || rule.DailyLimitMinutes <= 0) continue;
+            var p = RuleEvaluator.NormalizeProcessName(rule.ProcessName);
+            if (p.Length == 0) continue;
+            var used = GetSeconds(usage.AppSeconds, p);
+            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes)) continue;
+            if (!_remindedQuota.Add($"{usage.Date}|app:{p}")) continue;
+            var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName!;
+            NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
+        }
+
+        foreach (var rule in cfg.SiteRules)
+        {
+            if (!rule.Enabled || rule.DailyLimitMinutes <= 0) continue;
+            var d = RuleEvaluator.NormalizeDomain(rule.Domain);
+            if (d.Length == 0) continue;
+            var used = GetSeconds(usage.SiteSeconds, d);
+            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes)) continue;
+            if (!_remindedQuota.Add($"{usage.Date}|site:{d}")) continue;
+            var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? d : rule.DisplayName!;
+            NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
+        }
+    }
+
+    private void NotifyQuotaNear(string name, int usedSeconds, int limitMinutes)
+    {
+        var limitSeconds = limitMinutes * 60;
+        var remaining = Math.Max(0, limitSeconds - usedSeconds);
+        var percent = Math.Min(99, (int)Math.Floor(usedSeconds * 100.0 / limitSeconds));
+        var left = remaining >= 120
+            ? $"{remaining / 60} 分钟"
+            : remaining >= 60 ? "约 1 分钟" : $"{Math.Max(1, remaining)} 秒";
+        _app.NotifyTray("锚点 · 今日额度快用完了",
+            $"「{name}」今天的额度已用 {percent}%，还剩约 {left}。到 100% 后会进入拦截，趁现在保存并收尾吧。");
+    }
+
+    private static int GetSeconds(Dictionary<string, int> map, string key)
+    {
+        if (map.TryGetValue(key, out var exact)) return exact;
+        foreach (var pair in map)
+            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) return pair.Value;
+        return 0;
     }
 }

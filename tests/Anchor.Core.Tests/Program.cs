@@ -1320,6 +1320,25 @@ Test("active unlock grants snapshot only lists grants whose expiry is still in t
     Eq(DecisionCode.LimitReached, blockedAgain.Code);
 });
 
+Test("daily quota warning threshold fires at 80% and only below the hard limit", () =>
+{
+    // 10-minute limit: 7:59 (479 s) is still below 80%, 8:00 (480 s) is the first warning tick.
+    False(RuleEvaluator.IsQuotaNearingLimit(0, 10));
+    False(RuleEvaluator.IsQuotaNearingLimit(479, 10));
+    True(RuleEvaluator.IsQuotaNearingLimit(480, 10));
+    True(RuleEvaluator.IsQuotaNearingLimit(599, 10));
+    False(RuleEvaluator.IsQuotaNearingLimit(600, 10)); // at 100% the normal block takes over, expected no "nearly" reminder
+    False(RuleEvaluator.IsQuotaNearingLimit(601, 10)); // over-limit data does not re-trigger
+    // 1-minute limit: warnings start at 48 s, not 47 s.
+    False(RuleEvaluator.IsQuotaNearingLimit(47, 1));
+    True(RuleEvaluator.IsQuotaNearingLimit(48, 1));
+    False(RuleEvaluator.IsQuotaNearingLimit(60, 1));
+    // Unlimited rules never warn; an explicit custom threshold is respected.
+    False(RuleEvaluator.IsQuotaNearingLimit(5000, 0));
+    False(RuleEvaluator.IsQuotaNearingLimit(500, 10, 90));
+    True(RuleEvaluator.IsQuotaNearingLimit(540, 10, 90));
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {
