@@ -19,6 +19,7 @@ public sealed class ForegroundGuard : IDisposable
     private double _carry;
     private string? _blockedTarget;
     private bool _disposed;
+    private DateTime _overlayGraceUntilUtc = DateTime.MinValue;
 
     public ForegroundGuard(AnchorService service, OverlayWindow overlay, App app)
     {
@@ -80,15 +81,29 @@ public sealed class ForegroundGuard : IDisposable
                 }
                 ForegroundInspector.Minimize(info.Hwnd);
                 _overlay.ShowFor(decision);
+                // Minimizing a fullscreen game is asynchronous; Windows briefly returns focus to the
+                // previously active window (often the dashboard). Keep the wall up during that race
+                // so the user actually lands on the unlock screen after switching back to the game.
+                _overlayGraceUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
             }
             else
             {
-                if (_blockedTarget is not null)
+                var keepWallForFocusHandover = _blockedTarget is not null
+                    && _overlay.IsVisible
+                    && DateTime.UtcNow < _overlayGraceUntilUtc;
+                if (keepWallForFocusHandover)
                 {
-                    _service.NoteBlockState(_blockedTarget, false);
-                    _blockedTarget = null;
+                    _overlay.ReassertTopmost();
                 }
-                if (_overlay.IsVisible) _overlay.HideOverlay();
+                else
+                {
+                    if (_blockedTarget is not null)
+                    {
+                        _service.NoteBlockState(_blockedTarget, false);
+                        _blockedTarget = null;
+                    }
+                    if (_overlay.IsVisible) _overlay.HideOverlay();
+                }
             }
         }
         catch (Exception ex)

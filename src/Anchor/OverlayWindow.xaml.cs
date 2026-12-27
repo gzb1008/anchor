@@ -36,9 +36,17 @@ public partial class OverlayWindow : Window
     {
         PopulateForTour(decision);
         if (!IsVisible) Show();
-        WindowState = WindowState.Maximized;
+        ReassertTopmost();
+    }
+
+    /// <summary>Keeps the wall maximized/topmost/active without resetting the unlock flow (used during focus races).</summary>
+    public void ReassertTopmost()
+    {
+        if (!IsVisible) return;
+        if (WindowState != WindowState.Maximized) WindowState = WindowState.Maximized;
         Topmost = true;
         Activate();
+        Focus();
     }
 
     /// <summary>Fills all texts and counters without showing or activating the window.</summary>
