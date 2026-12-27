@@ -74,6 +74,8 @@ public sealed class AnchorStore
             config.UnlockWaitSeconds = Math.Clamp(config.UnlockWaitSeconds, 0, 3600);
             config.UnlockDurationMinutes = Math.Clamp(config.UnlockDurationMinutes, 1, 480);
             config.IdleThresholdSeconds = Math.Clamp(config.IdleThresholdSeconds, 10, 3600);
+            config.QuotaReminderPercent = Math.Clamp(config.QuotaReminderPercent, 0, 99);
+            config.UnlockReminderSeconds = Math.Clamp(config.UnlockReminderSeconds, 0, 600);
             config.Ai ??= new AiJudgeConfig();
             if (string.IsNullOrWhiteSpace(config.Ai.Endpoint)) config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
             if (string.IsNullOrWhiteSpace(config.Ai.Model)) config.Ai.Model = AiJudgeConfig.DefaultModel;

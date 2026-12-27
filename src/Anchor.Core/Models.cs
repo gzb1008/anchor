@@ -66,6 +66,12 @@ public sealed class AnchorConfig
     public int UnlockDurationMinutes { get; set; } = 15;
     public bool AutoStart { get; set; }
     public int IdleThresholdSeconds { get; set; } = 60;
+    /// <summary>Daily quota usage percentage at which a tray reminder is shown; 0 disables it.</summary>
+    public int QuotaReminderPercent { get; set; } = 80;
+    /// <summary>How many seconds before an unlock grant expires to show a tray reminder; 0 disables it.</summary>
+    public int UnlockReminderSeconds { get; set; } = 60;
+    /// <summary>Play a short system beep together with tray reminder balloons.</summary>
+    public bool ReminderSound { get; set; }
     public AiJudgeConfig Ai { get; set; } = new();
     public NightLockConfig NightLock { get; set; } = new();
 

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Threading;
+using System.Runtime.InteropServices;
 using Anchor.Core;
 using Drawing = System.Drawing;
 using WF = System.Windows.Forms;
@@ -188,12 +189,19 @@ public partial class App : Application
         try
         {
             if (_tray is { Visible: true }) _tray.ShowBalloonTip(6000, title, message, WF.ToolTipIcon.Info);
+            if (Service?.Config.ReminderSound == true)
+            {
+                try { MessageBeep(0x00000040); } catch { /* a missing beep is harmless */ }
+            }
         }
         catch (Exception ex)
         {
             AppLog.Write("tray notification failed: " + ex.Message);
         }
     }
+
+    [DllImport("user32.dll")]
+    private static extern bool MessageBeep(uint uType);
 
     internal void FinishTour()
     {

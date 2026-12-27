@@ -419,6 +419,7 @@
                                 </StackPanel>
                             </Border>
 
+
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="夜间怎么解锁" Style="{StaticResource SectionTitle}"/>
@@ -518,6 +519,42 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
+                                    <TextBlock Text="提醒（托盘气泡）" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="每日额度用到设定比例、或解锁快到期时，在右下角托盘弹一次气泡提醒；每条规则每天只提醒一次，每笔解锁只提醒一次。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <Grid Margin="0,16,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,14,0">
+                                            <TextBlock Text="每日额度提醒阈值（%，0=关闭）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="QuotaReminderPercentBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="解锁到期提前提醒（秒，0=关闭）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBox x:Name="UnlockReminderSecondsBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="默认：每日额度用到 80% 提醒；解锁到期前 60 秒提醒。额度阈值可填 1–99（0 关闭）；到期提前量可填 1–600 秒（0 关闭）。触发后仍按原规则拦截。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <CheckBox x:Name="ReminderSoundCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
+                                        <StackPanel Margin="13,0,0,0">
+                                            <TextBlock Text="提醒时播放系统提示音" Foreground="{StaticResource TextBrush}" FontSize="13"/>
+                                            <TextBlock Text="默认关闭；开启后每次托盘气泡提醒会同时响一声系统提示音（受系统音量/静音影响）。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存提醒设置" Click="SaveReminderSettings_Click"/>
+                                        <TextBlock x:Name="ReminderSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
                                     <TextBlock Text="AI 解锁审核（可选）" Style="{StaticResource SectionTitle}"/>
                                     <TextBlock Text="开启后，点确认解锁时先和 AI 多轮协商：你写理由和期望时长，AI 可以同意并给出分钟数、还价给更短时间或拒绝；你可以接受报价、继续说明或放弃。只有你接受报价后才扣券并按最终分钟数解锁，到点重新拦截。拒绝或连不上时不扣券。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
@@ -575,8 +612,10 @@
                                     </Border>
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存 AI 设置" Click="SaveAiSettings_Click"/>
+                                        <Button x:Name="TestAiButton" Style="{StaticResource SmallGhostButton}" Content="测试 AI 连接" Margin="10,0,0,0" VerticalAlignment="Center" Click="TestAiConnection_Click"/>
                                         <TextBlock x:Name="AiSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
+                                    <TextBlock x:Name="AiTestText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="0,10,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
 

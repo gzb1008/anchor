@@ -488,6 +488,11 @@ public partial class MainWindow : Window
             AiFallbackCheck.IsChecked = ai.AllowWhenUnavailable;
             AiMaxRoundsBox.Text = Math.Clamp(ai.MaxRounds, 1, 10).ToString();
             AiSavedText.Text = "";
+            AiTestText.Text = "";
+            QuotaReminderPercentBox.Text = Math.Clamp(latest.QuotaReminderPercent, 0, 99).ToString();
+            UnlockReminderSecondsBox.Text = Math.Clamp(latest.UnlockReminderSeconds, 0, 600).ToString();
+            ReminderSoundCheck.IsChecked = latest.ReminderSound;
+            ReminderSavedText.Text = "";
         }));
     }
 
@@ -498,6 +503,43 @@ public partial class MainWindow : Window
         NightStartBox.Text = night.Start;
         NightEndBox.Text = night.End;
         NightSavedText.Text = "";
+    }
+
+    private void SaveReminderSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(QuotaReminderPercentBox.Text.Trim(), out var percent) || percent < 0 || percent > 99)
+        {
+            ShowReminderResult("每日额度提醒阈值需要是 0–99 的整数（0 表示关闭）。", false);
+            return;
+        }
+        if (!int.TryParse(UnlockReminderSecondsBox.Text.Trim(), out var lead) || lead < 0 || lead > 600)
+        {
+            ShowReminderResult("解锁到期提前提醒需要是 0–600 的整数秒（0 表示关闭）。", false);
+            return;
+        }
+        try
+        {
+            var sound = ReminderSoundCheck.IsChecked == true;
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.QuotaReminderPercent = percent;
+                cfg.UnlockReminderSeconds = lead;
+                cfg.ReminderSound = sound;
+            });
+            ShowReminderResult("已保存提醒设置", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save reminder settings failed: " + ex);
+            ShowReminderResult("保存失败：" + ex.Message, false);
+        }
+    }
+
+    private void ShowReminderResult(string text, bool ok)
+    {
+        ReminderSavedText.Text = text;
+        ReminderSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
     }
 
     private void SaveNightLock_Click(object sender, RoutedEventArgs e)
@@ -544,36 +586,56 @@ public partial class MainWindow : Window
         NightSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
     }
 
-    private void SaveAiSettings_Click(object sender, RoutedEventArgs e)
+    /// <summary>Validates and builds an AI config from the fields currently in the form (unsaved changes included).</summary>
+    private bool TryReadAiSettings(out AiJudgeConfig ai, out string error)
     {
-        var enabled = AiEnabledCheck.IsChecked == true;
+        ai = new AiJudgeConfig();
+        error = "";
         var endpoint = AiEndpointBox.Text.Trim();
         var model = AiModelBox.Text.Trim();
-        var apiKey = AiKeyBox.Password.Trim();
-        var allowFallback = AiFallbackCheck.IsChecked == true;
         if (endpoint.Length == 0)
         {
-            ShowAiResult(enabled ? "开启 AI 审核前需要填写 API 地址。" : "API 地址不能为空。", false);
-            return;
+            error = "请填写 API 地址，例如 https://api.deepseek.com/chat/completions。";
+            return false;
         }
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            ShowAiResult("API 地址需要是 http(s) 开头的完整地址，例如 https://api.deepseek.com/chat/completions。", false);
-            return;
+            error = "API 地址需要是 http(s) 开头的完整地址，例如 https://api.deepseek.com/chat/completions。";
+            return false;
         }
         if (uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback)
         {
-            ShowAiResult("除本机模型（127.0.0.1 / localhost）外，请使用 https，避免理由和 API Key 明文经过网络。", false);
-            return;
+            error = "除本机模型（127.0.0.1 / localhost）外，请使用 https，避免理由和 API Key 明文经过网络。";
+            return false;
         }
         if (model.Length == 0)
         {
-            ShowAiResult("请填写模型名称，例如 deepseek-chat。", false);
-            return;
+            error = "请填写模型名称，例如 deepseek-chat。";
+            return false;
         }
         if (!int.TryParse(AiMaxRoundsBox.Text.Trim(), out var maxRounds) || maxRounds < 1 || maxRounds > 10)
         {
-            ShowAiResult("最多协商轮数需要是 1–10 的整数。", false);
+            error = "最多协商轮数需要是 1–10 的整数。";
+            return false;
+        }
+        ai = new AiJudgeConfig
+        {
+            Enabled = AiEnabledCheck.IsChecked == true,
+            Endpoint = endpoint,
+            Model = model,
+            ApiKey = AiKeyBox.Password.Trim(),
+            AllowWhenUnavailable = AiFallbackCheck.IsChecked == true,
+            MaxRounds = maxRounds,
+            TimeoutSeconds = _service.Config.Ai?.TimeoutSeconds ?? 30,
+        };
+        return true;
+    }
+
+    private void SaveAiSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryReadAiSettings(out var ai, out var error))
+        {
+            ShowAiResult(error, false);
             return;
         }
         try
@@ -581,14 +643,15 @@ public partial class MainWindow : Window
             _service.UpdateConfig(cfg =>
             {
                 cfg.Ai ??= new AiJudgeConfig();
-                cfg.Ai.Enabled = enabled;
-                cfg.Ai.Endpoint = endpoint;
-                cfg.Ai.Model = model;
-                cfg.Ai.ApiKey = apiKey;
-                cfg.Ai.AllowWhenUnavailable = allowFallback;
-                cfg.Ai.MaxRounds = maxRounds;
+                cfg.Ai.Enabled = ai.Enabled;
+                cfg.Ai.Endpoint = ai.Endpoint;
+                cfg.Ai.Model = ai.Model;
+                cfg.Ai.ApiKey = ai.ApiKey;
+                cfg.Ai.AllowWhenUnavailable = ai.AllowWhenUnavailable;
+                cfg.Ai.MaxRounds = ai.MaxRounds;
             });
-            ShowAiResult(enabled ? "已保存并开启 AI 审核" : "已保存（AI 审核关闭）", true);
+            ShowAiResult(ai.Enabled ? "已保存并开启 AI 审核" : "已保存（AI 审核关闭）", true);
+            AiTestText.Text = "";
             RefreshDashboard();
         }
         catch (Exception ex)
@@ -596,6 +659,42 @@ public partial class MainWindow : Window
             AppLog.Write("save AI settings failed: " + ex);
             ShowAiResult("保存失败：" + ex.Message, false);
         }
+    }
+
+    private async void TestAiConnection_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryReadAiSettings(out var ai, out var error))
+        {
+            ShowAiTestResult(error, false);
+            return;
+        }
+        TestAiButton.IsEnabled = false;
+        ShowAiTestResult("正在向 AI 服务发送一条小测试请求，请稍候…", true);
+        try
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var result = await _service.TestAiConnectionAsync(ai);
+            watch.Stop();
+            if (result.Success)
+                ShowAiTestResult($"连接成功（{watch.ElapsedMilliseconds} ms）：{result.Message}。此测试不会保存设置、扣券或生成解锁记录。", true);
+            else
+                ShowAiTestResult("连接失败：" + (string.IsNullOrWhiteSpace(result.Error) ? "未知错误" : result.Error), false);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("test AI connection failed: " + ex);
+            ShowAiTestResult("连接测试出错：" + ex.Message, false);
+        }
+        finally
+        {
+            TestAiButton.IsEnabled = true;
+        }
+    }
+
+    private void ShowAiTestResult(string text, bool ok)
+    {
+        AiTestText.Text = text;
+        AiTestText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
     }
 
     private void ShowAiResult(string text, bool ok)

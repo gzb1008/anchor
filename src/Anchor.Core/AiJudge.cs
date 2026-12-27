@@ -46,6 +46,14 @@ public sealed class AiVerdict
     public string RawContent { get; init; } = "";
 }
 
+public sealed class AiTestResult
+{
+    public bool Success { get; init; }
+    /// <summary>Short human-readable success detail (e.g. the model's tiny reply), never the API key.</summary>
+    public string Message { get; init; } = "";
+    public string Error { get; init; } = "";
+}
+
 public interface IAiJudge
 {
     Task<AiVerdict> JudgeAsync(AiJudgeRequest request, CancellationToken cancellationToken = default);
@@ -158,6 +166,95 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
             return Unavailable("AI 审核出错：" + ex.Message);
         }
     }
+
+    /// <summary>
+    /// Lightweight "test connection" button backend: one tiny chat completion using the fields currently
+    /// typed in settings (which may be unsaved). It validates endpoint/auth/model and a readable message,
+    /// but never grades a reason, never touches tickets and never writes an unlock record.
+    /// </summary>
+    public async Task<AiTestResult> TestConnectionAsync(AiJudgeConfig? settings, CancellationToken cancellationToken = default)
+    {
+        var cfg = settings ?? new AiJudgeConfig();
+        var endpoint = (cfg.Endpoint ?? "").Trim();
+        var model = (cfg.Model ?? "").Trim();
+        if (endpoint.Length == 0) return TestUnavailable("AI 审核尚未配置：缺少 API 地址。");
+        if (model.Length == 0) return TestUnavailable("AI 审核尚未配置：缺少模型名称。");
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            return TestUnavailable("AI 审核的 API 地址需要是 http(s) 开头的完整地址。");
+
+        var apiKey = !string.IsNullOrWhiteSpace(cfg.ApiKey)
+            ? cfg.ApiKey.Trim()
+            : (Environment.GetEnvironmentVariable("ANCHOR_AI_API_KEY") ?? "").Trim();
+        var timeoutSeconds = Math.Clamp(cfg.TimeoutSeconds, 1, 120);
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        try
+        {
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, uri);
+            if (apiKey.Length > 0) httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            var payload = new
+            {
+                model,
+                messages = new object[]
+                {
+                    new { role = "system", content = "这是连接测试。无论用户说什么，只回复两个字：正常" },
+                    new { role = "user", content = "请回复：正常" },
+                },
+                temperature = 0,
+                max_tokens = 16,
+                stream = false,
+            };
+            httpRequest.Content = new StringContent(JsonSerializer.Serialize(payload, RequestJson), Encoding.UTF8, "application/json");
+
+            using var response = await _http.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            var body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                var detail = ErrorSnippet(body);
+                return TestUnavailable($"AI 服务返回 HTTP {(int)response.StatusCode}" + (detail.Length > 0 ? "：" + detail : "。"));
+            }
+
+            string content;
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (!doc.RootElement.TryGetProperty("choices", out var choices)
+                    || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+                    return TestUnavailable("AI 服务的响应里没有 choices。");
+                var message = choices[0].ValueKind == JsonValueKind.Object && choices[0].TryGetProperty("message", out var m) ? m : default;
+                if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var c) || c.ValueKind != JsonValueKind.String)
+                    return TestUnavailable("AI 服务的响应里没有 message.content。");
+                content = c.GetString() ?? "";
+            }
+            catch (JsonException)
+            {
+                return TestUnavailable("AI 服务的响应不是有效 JSON。");
+            }
+            if (string.IsNullOrWhiteSpace(content)) return TestUnavailable("AI 服务返回了空内容。");
+            var snippet = string.Join(" ", content.Split(new[] { '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries)).Trim();
+            if (snippet.Length > 60) snippet = snippet[..60] + "…";
+            return new AiTestResult { Success = true, Message = $"模型返回「{snippet}」" };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TestUnavailable($"AI 服务在 {timeoutSeconds} 秒内没有响应。");
+        }
+        catch (OperationCanceledException)
+        {
+            return TestUnavailable("AI 连接测试已取消。");
+        }
+        catch (HttpRequestException ex)
+        {
+            return TestUnavailable("无法连接 AI 服务：" + ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return TestUnavailable("AI 审核出错：" + ex.Message);
+        }
+    }
+
+    private static AiTestResult TestUnavailable(string error) => new() { Success = false, Error = error };
 
     private static List<object> BuildMessages(AiJudgeRequest r)
     {

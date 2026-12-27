@@ -101,6 +101,13 @@ public sealed class AnchorService
         get { lock (_sync) { var now = _clock(); Rollover(now); return TicketsRemainingAt(now); } }
     }
 
+    /// <summary>Tests endpoint/auth/chat availability with a tiny one-off request using the supplied (possibly unsaved) settings.</summary>
+    public Task<AiTestResult> TestAiConnectionAsync(AiJudgeConfig settings, CancellationToken cancellationToken = default)
+    {
+        if (_aiJudge is OpenAiCompatibleJudge judge) return judge.TestConnectionAsync(settings, cancellationToken);
+        return Task.FromResult(new AiTestResult { Success = false, Error = "当前注入的 AI 裁判不支持连接测试。" });
+    }
+
     /// <summary>Snapshot of unlock grants that are still in force (target key + local expiry), for reminders/diagnostics.</summary>
     public List<(string Target, DateTime Until)> ActiveUnlockGrants()
     {
@@ -124,6 +131,8 @@ public sealed class AnchorService
             _config.UnlockWaitSeconds = Math.Clamp(_config.UnlockWaitSeconds, 0, 3600);
             _config.UnlockDurationMinutes = Math.Clamp(_config.UnlockDurationMinutes, 1, 480);
             _config.IdleThresholdSeconds = Math.Clamp(_config.IdleThresholdSeconds, 10, 3600);
+            _config.QuotaReminderPercent = Math.Clamp(_config.QuotaReminderPercent, 0, 99);
+            _config.UnlockReminderSeconds = Math.Clamp(_config.UnlockReminderSeconds, 0, 600);
             _config.Ai ??= new AiJudgeConfig();
             if (string.IsNullOrWhiteSpace(_config.Ai.Endpoint)) _config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
             if (string.IsNullOrWhiteSpace(_config.Ai.Model)) _config.Ai.Model = AiJudgeConfig.DefaultModel;

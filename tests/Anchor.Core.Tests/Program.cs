@@ -446,11 +446,24 @@ Test("out-of-range config values are sanitized", () =>
         c.UnlockWaitSeconds = -5;
         c.UnlockDurationMinutes = 0;
         c.IdleThresholdSeconds = 1;
+        c.QuotaReminderPercent = 150;
+        c.UnlockReminderSeconds = 900;
+        c.ReminderSound = true;
     });
     Eq(20, svc.Config.UnlockTicketsPerDay);
     Eq(0, svc.Config.UnlockWaitSeconds);
     Eq(1, svc.Config.UnlockDurationMinutes);
     Eq(10, svc.Config.IdleThresholdSeconds);
+    Eq(99, svc.Config.QuotaReminderPercent);
+    Eq(600, svc.Config.UnlockReminderSeconds);
+    True(svc.Config.ReminderSound);
+    svc.UpdateConfig(c =>
+    {
+        c.QuotaReminderPercent = -5;
+        c.UnlockReminderSeconds = -10;
+    });
+    Eq(0, svc.Config.QuotaReminderPercent);
+    Eq(0, svc.Config.UnlockReminderSeconds);
 });
 
 // ---------- optional AI judge ----------
@@ -875,6 +888,55 @@ Test("OpenAI-compatible judge turns HTTP, format, network and timeout errors int
     var timedOut = slow.JudgeAsync(slowRequest).GetAwaiter().GetResult();
     False(timedOut.Available);
     True(timedOut.Error!.Contains("1 秒内没有响应"));
+});
+
+Test("AI connection test sends a tiny chat request, reports auth errors, and never requires a verdict", () =>
+{
+    var reply = new StubHttpHandler(_ => ChatCompletionResponse("正常"));
+    var client = new OpenAiCompatibleJudge(new HttpClient(reply));
+    var cfg = new AiJudgeConfig
+    {
+        Enabled = true, Endpoint = "https://ai.example.test/v1/chat/completions", Model = "demo-model",
+        ApiKey = "sk-secret", TimeoutSeconds = 5,
+    };
+    var ok = client.TestConnectionAsync(cfg).GetAwaiter().GetResult();
+    True(ok.Success);
+    True(ok.Message.Contains("正常"));
+    Eq(HttpMethod.Post, reply.LastRequest!.Method);
+    Eq("https://ai.example.test/v1/chat/completions", reply.LastRequest.RequestUri!.ToString());
+    Eq("Bearer sk-secret", reply.LastAuthorization);
+    using (var doc = JsonDocument.Parse(reply.LastBody!))
+    {
+        var root = doc.RootElement;
+        Eq("demo-model", root.GetProperty("model").GetString());
+        Eq(0, root.GetProperty("temperature").GetInt32());
+        True(root.GetProperty("max_tokens").GetInt32() <= 32);
+        False(root.GetProperty("stream").GetBoolean());
+        var messages = root.GetProperty("messages");
+        Eq(2, messages.GetArrayLength());
+        Eq("system", messages[0].GetProperty("role").GetString());
+        Eq("user", messages[1].GetProperty("role").GetString());
+        True(messages[1].GetProperty("content").GetString()!.Contains("正常"));
+    }
+
+    var unauthorized = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler((_, _, _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"error\":{\"message\":\"invalid api key\"}}", Encoding.UTF8, "application/json"),
+        }))));
+    var denied = unauthorized.TestConnectionAsync(cfg).GetAwaiter().GetResult();
+    False(denied.Success);
+    True(denied.Error.Contains("HTTP 401"));
+    True(denied.Error.Contains("invalid api key"));
+
+    var missingEndpoint = client.TestConnectionAsync(new AiJudgeConfig { Endpoint = "", Model = "demo-model" }).GetAwaiter().GetResult();
+    False(missingEndpoint.Success);
+    True(missingEndpoint.Error.Contains("API 地址"));
+
+    var emptyReply = new OpenAiCompatibleJudge(new HttpClient(new StubHttpHandler(_ => ChatCompletionResponse(""))));
+    var empty = emptyReply.TestConnectionAsync(cfg).GetAwaiter().GetResult();
+    False(empty.Success);
+    True(empty.Error.Contains("空内容"));
 });
 
 // ---------- multi-round AI negotiation & global night lock ----------

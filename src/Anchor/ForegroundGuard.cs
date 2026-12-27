@@ -109,6 +109,12 @@ public sealed class ForegroundGuard : IDisposable
     /// </summary>
     private void CheckUnlockExpiryReminders()
     {
+        var leadSeconds = Math.Clamp(_service.Config.UnlockReminderSeconds, 0, 600);
+        if (leadSeconds <= 0)
+        {
+            _remindedExpiry.Clear();
+            return;
+        }
         var now = _service.Now;
         var active = _service.ActiveUnlockGrants();
         var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -117,16 +123,23 @@ public sealed class ForegroundGuard : IDisposable
             var key = target + "|" + until.Ticks;
             keys.Add(key);
             var remaining = until - now;
-            if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(60)) continue;
+            if (remaining <= TimeSpan.Zero || remaining > TimeSpan.FromSeconds(leadSeconds)) continue;
             if (!_remindedExpiry.Add(key)) continue;
             var name = DisplayNameFor(target);
-            var left = remaining.TotalSeconds >= 59
-                ? "约 1 分钟"
-                : $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds))} 秒";
+            var left = FormatRemaining(remaining);
             _app.NotifyTray("锚点 · 解锁快到期了",
                 $"「{name}」的解锁还有{left}到期（{until:HH:mm}）。到点后会重新拦截，记得保存并收尾。");
         }
         _remindedExpiry.RemoveWhere(k => !keys.Contains(k));
+    }
+
+    private static string FormatRemaining(TimeSpan remaining)
+    {
+        var seconds = Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds));
+        if (seconds < 60) return $"{seconds} 秒";
+        var minutes = seconds / 60;
+        var rest = seconds % 60;
+        return rest == 0 ? $"约 {minutes} 分钟" : $"约 {minutes} 分 {rest} 秒";
     }
 
     private string DisplayNameFor(string target)
@@ -155,6 +168,12 @@ public sealed class ForegroundGuard : IDisposable
     {
         var cfg = _service.Config;
         var usage = _service.Usage;
+        var threshold = Math.Clamp(cfg.QuotaReminderPercent, 0, 99);
+        if (threshold <= 0)
+        {
+            _remindedQuota.Clear();
+            return;
+        }
         _remindedQuota.RemoveWhere(k => !k.StartsWith(usage.Date + "|", StringComparison.Ordinal));
 
         foreach (var rule in cfg.AppRules)
@@ -163,7 +182,7 @@ public sealed class ForegroundGuard : IDisposable
             var p = RuleEvaluator.NormalizeProcessName(rule.ProcessName);
             if (p.Length == 0) continue;
             var used = GetSeconds(usage.AppSeconds, p);
-            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes)) continue;
+            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes, threshold)) continue;
             if (!_remindedQuota.Add($"{usage.Date}|app:{p}")) continue;
             var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName!;
             NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
@@ -175,7 +194,7 @@ public sealed class ForegroundGuard : IDisposable
             var d = RuleEvaluator.NormalizeDomain(rule.Domain);
             if (d.Length == 0) continue;
             var used = GetSeconds(usage.SiteSeconds, d);
-            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes)) continue;
+            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes, threshold)) continue;
             if (!_remindedQuota.Add($"{usage.Date}|site:{d}")) continue;
             var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? d : rule.DisplayName!;
             NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
