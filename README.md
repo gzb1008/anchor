@@ -65,7 +65,25 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 
 ## 快速开始
 
-### 方式 A：用发布包
+### 方式 A：运行安装包（推荐）
+
+运行 `dist\Anchor-Setup-0.1.0.exe`：
+
+- 当前用户安装，**不需要管理员权限**；默认安装到 `%LOCALAPPDATA%\Programs\Anchor`；
+- 自动创建桌面和开始菜单快捷方式，并在“应用和功能”里登记卸载项；
+- 升级/重装不会覆盖或删除 `data\` 里的规则、今日用量、解锁记录与 AI 配置（卸载程序只删程序文件，保留用户数据）；
+- 安装或升级时如果锚点正在运行：交互模式会询问是否自动结束它；静默安装会直接结束旧进程再替换文件；安装完成后可勾选“启动锚点 Anchor（最小化到托盘）”；
+- 安装后如需开机自启，在「设置」里打开自启开关即可（安装器不会擅自接管启动项）。
+
+安装包由 [Inno Setup](https://jrsoftware.org/isinfo.php) 根据 `installer\Anchor.iss` 生成；需要自行重打时运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
+```
+
+（需要安装 Inno Setup 6；更多说明见 `installer\README.md`。）
+
+### 方式 B：用免安装 zip
 
 1. 解压 `Anchor-v0.1.0-win-x64.zip`，进入 `Anchor` 文件夹。
 2. **运行环境**：Windows 10/11 x64。发布包为自包含（self-contained）win-x64 版本，已内置 .NET 10 LTS 运行时，**不需要**再单独安装 .NET Desktop Runtime；因此压缩包约 67 MB（解压后更大）。.NET 6 已于 2024 年结束支持，本项目已升级到 .NET 10 LTS（支持到 2028-11）。
@@ -106,7 +124,7 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 - 处理：把整个 `Anchor` 文件夹**复制/解压到普通用户目录**，例如 `%LOCALAPPDATA%\Programs\Anchor` 或 `D:\Apps\Anchor`（不要在原低完整性目录里直接改权限硬跑）；退出旧程序，从新位置启动 `Anchor.exe`；如果新目录文件仍是低完整性，可对目录执行一次 `icacls "<新目录>" /setintegritylevel "(OI)(CI)M" /T /C`。之后在设置里打开自启开关即可。
 - 从新位置首次启动后，把原 `data` 文件夹（规则、今日用量）复制到新位置的 `data` 即可保留设置。桌面/用户目录通常为中等完整性，写入与自启都正常。
 
-### 方式 B：从源码运行
+### 方式 C：从源码运行
 
 环境：Windows 10/11 x64、.NET SDK 10.0.x（自带 Windows Desktop 目标包）。应用本身**没有任何第三方 NuGet 依赖**；`NuGet.Config` 清空了包源，`build.ps1` / `test.ps1` 离线即可运行。`publish.ps1` 使用 `-r win-x64 --self-contained true`，首次需要联网从 NuGet 下载 .NET 10 运行时包（之后缓存在 `.nuget`）；如果 SDK 装在 `%LOCALAPPDATA%\Microsoft\dotnet10`，脚本会自动优先使用它，不需要改全局 PATH。
 
@@ -215,7 +233,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - **统一夜间禁用默认开启（00:00–07:00）。** 升级后即使不改任何设置，所有已启用的规则在此时段都会先被夜间规则拦住；不想用就在设置里关闭或改时段。只有已启用的规则受影响；受管应用/网站是否被拦截仍按进程名/域名匹配，不覆盖未添加规则的软件。
 - **网站拦截依赖随附的 Chromium 扩展**（Edge / Chrome）。其他浏览器、应用内嵌网页、独立客户端（如桌面版抖音）不在网站规则范围内；后者请用应用规则。v0.1 未上架 Edge / Chrome 商店，未做商店审核相关隐私声明与打包。
 - **全屏遮罩面向主显示器。** 当前没有为多显示器做独立遮罩；已在《全面战争：三国》的真实全屏窗口上验证最小化/遮罩与切回修复，但不同游戏/独占全屏模式仍可能有各自的焦点行为。应用是否被判定拦截只取决于前台窗口的进程名。
-- **发布与运行时**：已升级到 .NET 10 LTS 并改为自包含 win-x64 发布，不再需要用户安装 .NET 运行时（代价是 zip 从约 2 MB 增加到约 67 MB）；真实重启自启与 `--minimized` 静默进托盘已验证。目前还没有安装器与代码签名，SmartScreen 仍可能提示“未知发布者”。
+- **发布、运行时与安装器**：已升级到 .NET 10 LTS 并改为自包含 win-x64 发布，不再需要用户安装 .NET 运行时（代价是 zip 从约 2 MB 增加到约 67 MB，安装包约 51.5 MB）；真实重启自启与 `--minimized` 静默进托盘已验证。安装器已提供（Inno Setup，当前用户安装/升级/卸载保留数据）；目前还没有代码签名，SmartScreen 仍可能提示“未知发布者”。
 - **网站时长的精度**是约 5 秒一次心跳；切换标签页或浏览器短暂失焦时可能有几秒误差；系统时钟被手动大幅修改会影响倒计时与零点重置。
 - **API 信任边界**：本机回环接口拒绝网页来源（校验 `Origin`），但允许任意 `chrome-extension://` 来源的本机扩展，也允许无 `Origin` 的本机进程。也就是说，同一台电脑上的本机程序/其他扩展可以调用解锁接口；它不是跨用户安全边界。
 
@@ -280,11 +298,12 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - 真实浏览器端到端探测（2026-12-27，Edge + 已加载的锚点扩展示例，隔离测试数据、合成站点规则，未动真实规则/用量/券）：在保持 Edge 新窗口聚焦且键鼠活跃的条件下打开 `https://example.com/`，扩展按 5 秒心跳把站点用量从预置的 40 秒累加到 50 秒（11:02:21，日志记录 80% 额度气泡：已用 83%、约剩 10 秒）；到 60 秒后心跳返回拦截，标签页被换成 `http://127.0.0.1:18731/unlock?...` 解锁页。解锁页显示 AI 协商（2 张券、单次上限 1 分钟），输入“查一个课程作业公式，一分钟够吗”后点「发给 AI 协商」，真实 DeepSeek 返回「AI 的报价 · 第 1/5 轮：可以给你 1 分钟。查作业公式属正事，一分钟够用，同意。」；点「接受 1 分钟并解锁」后成功页显示有效至 11:04、券从 2 张变 1 张、记录标记 `aiChecked=true/aiApproved=true/deepseek-chat`，同时日志记录到期前提醒（11:03:47）。返回网站后有效期内心跳继续放行并把站点用量从 60 累加到 90 秒；到期后下一次心跳再次被拦并回到解锁页（券仍为 1 张）。随后用同一隔离数据重启并启用夜间禁用（00:00–23:59）再访问 `https://example.org/`，立即被夜间规则拦截并跳到 `target=site:example.org` 的解锁页，本机心跳返回 `allowed=false, code="night"`。测试后已关闭测试窗口、删除临时数据并恢复原安装实例；通知气泡的后台调用已由日志证实，但没有截取到 Windows 通知气泡本身的屏幕照片（是否显示仍取决于系统通知/勿扰设置）。
 - 真实开机自启探测（2026-12-27）：本机 Windows 重启后系统启动时间为 11:09:27；未手动运行 `Anchor.exe`，进程于 11:10:51 自动出现（Windows 启动项延迟），命令行确认为 `"C:\Users\zibo\AppData\Local\Programs\Anchor\Anchor.exe" --minimized`，路径为普通用户安装目录、主窗口句柄为 0（隐藏到托盘，没有弹主界面），`/api/health` 返回 `ok=true` 且今日券数正常，`anchor.log` 记录了 11:10:51 的新启动与 `api listening on 127.0.0.1:18731`；注册表 `HKCU\...\Run\Anchor` 与配置 `autoStart=true` 均保持。说明真实重启登录后自启进托盘验证通过。
 - 真实全屏游戏探测（2026-12-27，Total War: Three Kingdoms / `Three_Kingdoms.exe`，1920×1080 全屏）：临时添加一条限额 1 分钟、预置 50 秒用量的测试规则后进入游戏，几秒内游戏窗口被最小化并弹出锚点全屏遮罩。首次实测发现一个焦点竞态：从别的窗口切回被拦游戏时，系统在游戏最小化的瞬间把焦点还给之前的窗口，守卫误以为用户切走了，于是隐藏遮罩，表现成“只看到游戏被最小化、点不到使用解锁券”。已在 `ForegroundGuard` + `OverlayWindow.ReassertTopmost` 修复：拦截并最小化后保留 2 秒焦点交接宽限期，期间持续把遮罩置顶/激活，不因瞬时前台变化隐藏；用同一款游戏重测，切走后从任务栏回到游戏，遮罩稳定出现且可以点到「使用解锁券继续」。测试后已恢复原始 `config.json` 与当天 `usage`，无测试规则/用量残留。说明：最小化不会挂起游戏进程，所以游戏音频可能继续（Windows 最小化窗口的常规行为），需要的话请在游戏内暂停/静音。
-- **尚未完成的真实验证**：Ollama 与其他 OpenAI 兼容服务、真实模型的拒绝/还价/多轮历史/超时/异常回复分支未逐一实测（这些由假裁判/假 HTTP 自动化测试覆盖），模型实际判断质量因模型和提示词而异；安装器/代码签名未纳入自动测试。建议保留自己的真实规则备份，在低风险站点上再试一次完整流程。
+- 真实安装器探测（2026-12-27，Inno Setup 6.7.3，`Anchor-Setup-0.1.0.exe`，约 51.5 MB）：把隔离目录静默安装 → 退出码 0、安装 293 个文件、没有把 `data` 打进安装包 → 用安装出来的 `Anchor.exe --ui-tour` 跑过 9 张界面截图 → 静默卸载退出码 0、隔离目录和程序文件已删除。随后对已有安装目录执行覆盖升级：退出码 0，`data\config.json` SHA-256 与升级前一致、用户数据文件数量保持 4 个，桌面快捷方式、开始菜单启动/卸载快捷方式和当前用户卸载项均正确登记；在锚点运行中执行静默升级：旧进程被安装程序结束、退出码 0，重新启动安装版 `--minimized` 后 `/api/health` 返回 `ok=true`、券数 3、版本 0.1.0，`anchor.log` 正常。交互式“是否自动结束锚点”提示分支未人工点击测试；静默升级路径已验证。
+- **尚未完成的真实验证**：Ollama 与其他 OpenAI 兼容服务、真实模型的拒绝/还价/多轮历史/超时/异常回复分支未逐一实测（这些由假裁判/假 HTTP 自动化测试覆盖），模型实际判断质量因模型和提示词而异；代码签名未接入自动测试。建议保留自己的真实规则备份，在低风险站点上再试一次完整流程。
 
 ## 路线图
 
-- 补上代码签名与安装器（.NET 10 LTS 与自包含 win-x64 发布已完成）。
+- 补上代码签名（.NET 10 LTS、自包含 win-x64 发布与 Inno Setup 安装器已完成）。
 - 好友 / 家人解锁：解锁需要对方手中的验证码或确认，让社会约束接管“钥匙”。
 - 历史用量与周报视图、导出/导入规则、社区规则预设。
 - 应用内“当前运行窗口”选择器的体验打磨；多显示器遮罩；独占全屏兼容性验证。
@@ -307,8 +326,8 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - **Global night lock** (on by default, 00:00–07:00 daily, editable/disableable): every enabled app/site rule is blocked during the window regardless of remaining daily quota. With AI on, continuing at night requires a negotiated offer that you explicitly accept and a ticket; with AI off the normal ticket flow applies. When the granted minutes expire during the night, the rule is blocked again immediately; at the window's end normal per-rule limits apply.
 - **Optional multi-round AI negotiation** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait you send a reason/desired minutes; each round sends the full negotiation history plus target, local time, usage/limit, per-unlock cap and night-lock context. The model answers `{"approved": true|false, "minutes": int, "comment": "…"}`: `approved=true` is only an offer. You can accept the latest offer (consumes exactly one ticket, grants the AI's minutes clamped to 1..cap, re-blocks at expiry) or keep negotiating, up to the configured max rounds (default 5, range 1–10); if no agreement, no ticket is consumed. Refusals or an unavailable/invalid judge consume no round/ticket. Opt-in "allow when unavailable" produces a fallback offer at the fixed cap that still needs acceptance and a ticket. Actual durations, AI comments/models are stored locally. The judge can be wrong or manipulated; it is not a security boundary.
 - **Privacy**: no account, no telemetry; no outbound requests unless the optional AI judge is enabled and an unlock is submitted, in which case only the data above goes to the endpoint you configure. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. API keys stored in `config.json` are plain text; prefer a local model or `ANCHOR_AI_API_KEY` if that matters. The UI and local API talk to the extension only on `127.0.0.1:18731`.
-- **Build**: Windows + .NET SDK 10.0.x (Windows Desktop); the app itself has zero third-party NuGet dependencies. Use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. The published win-x64 release is self-contained (.NET 10 LTS runtime included, ~67 MB zip); no separate .NET runtime installation is needed. The first self-contained publish downloads the runtime packs from NuGet.
+- **Build**: Windows + .NET SDK 10.0.x (Windows Desktop); the app itself has zero third-party NuGet dependencies. Use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`, then `scripts/build-installer.ps1` (requires Inno Setup 6) to produce `dist/Anchor-Setup-0.1.0.exe`. The published win-x64 release is self-contained (.NET 10 LTS runtime included, ~67 MB zip, ~51.5 MB installer); no separate .NET runtime installation is needed. The first self-contained publish downloads the runtime packs from NuGet.
 - **Tests**: `tests/Anchor.Core.Tests` (36), `tests/Anchor.IntegrationTests` (8, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). Multi-round negotiation, fallback, night lock, custom overnight windows, grant-expiry snapshot, configurable reminder settings, the quota threshold and midnight grant carry-over are covered with scripted fake judges and stub HTTP responses; the automated suite makes no network/model calls. A separate manual probe against the real DeepSeek endpoint is recorded in the verification section above. The tray balloon display and AI connection button themselves are UI-driven and are not covered by an automated click test; their backends use the tested snapshot/threshold and connection-test helpers.
-- **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. The project is on .NET 10 LTS with a self-contained win-x64 release; installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
+- **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. The project is on .NET 10 LTS with a self-contained win-x64 release and an Inno Setup per-user installer; code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
 
 License: MIT.
