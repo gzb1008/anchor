@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隐私政策与扩展权限 · 锚点 Anchor</title>
+<meta name="description" content="锚点 Anchor 隐私政策：不收集账号、不上传浏览历史、数据只保存在本机；说明桌面程序与浏览器扩展处理哪些数据以及权限用途。">
+<style>
+  :root { --bg:#071217; --panel:#0f1e26; --line:#20353f; --text:#eaf2f8; --soft:#c3d1dd; --muted:#8da0b2; --accent:#34d3bd; --accent2:#b8f5ec; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:radial-gradient(900px 500px at 85% -10%, #123b3a 0%, transparent 60%), var(--bg); color:var(--text); font-family:"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; line-height:1.8; }
+  a { color:var(--accent2); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  .wrap { max-width:900px; margin:0 auto; padding:36px 24px 64px; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+  .brand { display:flex; align-items:center; gap:10px; font-weight:700; }
+  .brand svg { width:34px; height:34px; }
+  .back { font-size:13px; color:var(--muted); }
+  h1 { font-size:clamp(28px, 4vw, 40px); line-height:1.25; margin:40px 0 8px; }
+  .meta { color:var(--muted); font-size:12px; }
+  .toc { display:flex; flex-wrap:wrap; gap:8px; margin:22px 0 8px; }
+  .toc a { border:1px solid var(--line); background:rgba(15,30,38,.65); border-radius:999px; padding:5px 12px; color:var(--soft); font-size:12px; }
+  section { margin-top:28px; padding:20px 22px; border:1px solid var(--line); border-radius:16px; background:linear-gradient(160deg, rgba(21,42,50,.88), rgba(12,25,32,.9)); }
+  h2 { font-size:18px; margin:0 0 10px; }
+  h3 { font-size:14px; margin:18px 0 6px; color:var(--accent2); }
+  p, li { color:var(--soft); font-size:14px; }
+  p { margin:8px 0; }
+  ul { margin:8px 0 0; padding-left:20px; }
+  li { margin:5px 0; }
+  code { background:#0a171d; border:1px solid var(--line); border-radius:5px; padding:1px 6px; color:var(--accent2); font-family:"Cascadia Mono", Consolas, monospace; font-size:12.5px; }
+  .callout { border-color:#2a5b55; background:linear-gradient(160deg, rgba(21,58,55,.72), rgba(12,28,32,.9)); }
+  table { width:100%; border-collapse:collapse; margin-top:10px; font-size:13px; }
+  th, td { text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid var(--line); }
+  th { color:var(--accent2); font-weight:600; width:160px; }
+  td { color:var(--soft); }
+  .en { font-size:13px; color:var(--muted); }
+  footer { margin-top:40px; padding-top:18px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px; }
+  @media (max-width:600px) { th { width:auto; } table, thead, tbody, tr, th, td { display:block; } tr { padding:8px 0; border-bottom:1px solid var(--line); } th, td { border:0; padding:3px 0; } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="top">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+      <span>锚点 Anchor</span>
+    </div>
+    <a class="back" href="index.html">← 返回首页</a>
+  </div>
+
+  <h1>隐私政策与扩展权限说明</h1>
+  <p class="meta">适用产品：锚点 Anchor 桌面应用（Windows）与「锚点 Anchor · 网站守护」浏览器扩展（Edge / Chrome，Manifest V3） · 生效日期 / 最后更新：2026-12-27</p>
+
+  <div class="toc">
+    <a href="#summary">摘要</a>
+    <a href="#desktop">桌面端数据</a>
+    <a href="#extension">扩展数据与权限</a>
+    <a href="#ai">可选 AI 功能</a>
+    <a href="#control">你的控制</a>
+    <a href="#english">English summary</a>
+  </div>
+
+  <section id="summary" class="callout">
+    <h2>摘要</h2>
+    <p><strong>锚点不设账号、不做遥测、不加广告，也不出售或共享你的个人数据。</strong>规则、使用时长、解锁记录和配置默认只保存在你自己的电脑上。浏览器扩展的单一用途是与本机运行的锚点桌面程序配合，执行你自己设置的网站额度/禁用时段并为活跃浏览计时；它不读取网页正文、表单、密码或浏览历史，只把当前活跃标签页的主机名和固定心跳秒数发给本机 <code>127.0.0.1:18731</code>。</p>
+    <p>唯一的出站网络请求来自可选的 AI 解锁协商：只有你在桌面程序中主动开启 AI 并发送解锁/协商消息时，才会把判定所需内容发送到你在设置里填写的 AI 服务地址。你可以始终使用本机 Ollama，或保持 AI 关闭。</p>
+  </section>
+
+  <section id="desktop">
+    <h2>1. 桌面端在本机保存哪些数据</h2>
+    <p>锚点桌面程序的数据保存在 <code>%LOCALAPPDATA%\Anchor</code>，不可写时回退到程序同级的 <code>data\</code>（也可用 <code>--data-dir</code> 指定）。这些数据不会上传到开发者或任何云服务：</p>
+    <ul>
+      <li><code>config.json</code>：应用/网站规则、解锁券与夜间禁用设置、开机自启开关、托盘提醒设置；如果启用 AI，还包括你填写并选择保存在本机的 API 地址、模型名、最多协商轮数与 API Key（<strong>明文保存在本机文件</strong>，也可留空改用环境变量 <code>ANCHOR_AI_API_KEY</code>）。</li>
+      <li><code>usage\usage-YYYY-MM-DD.json</code>：当天各应用进程/网站的累计活跃秒数、生效中的解锁与拦截次数，以及解锁记录（时间、对象、你写的理由、实际分钟数、可选的 AI 评语与模型名）。</li>
+      <li><code>anchor.log</code>：本机运行与错误日志（规则命中的目标名、状态码、托盘提醒调用等），不写入 API Key。</li>
+    </ul>
+    <p>桌面端不读取你的屏幕内容、键盘输入或文件正文；它只通过 Windows API 获取当前前台窗口所属的进程名及系统空闲时间，用于计时与拦截。</p>
+  </section>
+
+  <section id="extension">
+    <h2>2. 浏览器扩展处理的数据与权限用途</h2>
+    <h3>扩展会做什么</h3>
+    <ul>
+      <li>在你主动使用浏览器且窗口普通、聚焦、未空闲时，读取<strong>当前活动标签页的 http/https 地址</strong>以判断命中哪条你已启用的网站规则，并把主机名与固定 5 秒心跳发送给本机锚点桌面程序 <code>http://127.0.0.1:18731/api/site/heartbeat</code>。</li>
+      <li>当本机桌面程序回答该网站被拦截时，把当前标签页导航到本机 <code>http://127.0.0.1:18731/unlock</code> 暂停页；当锚点暂时未运行时，如果该域名命中本地缓存的已启用规则，会显示扩展自带的离线提示页，并定时探测本机锚点是否恢复。</li>
+      <li>在 <code>chrome.storage.local</code> 缓存最近一次从本机获取的网站规则列表（域名、显示名称、启用状态、每日限额、禁用时段等），仅用于上述离线拦截和弹窗状态显示。</li>
+    </ul>
+    <h3>扩展不会做什么</h3>
+    <ul>
+      <li>不读取或上传网页正文、表单、密码、Cookie、书签或完整浏览历史；不注入脚本修改页面内容；不收集账号、联系人、位置、广告标识或分析数据。</li>
+      <li>不与你配置的 AI 服务直接通信（AI 协商由桌面程序发起）；不向开发者服务器或第三方发送任何数据。扩展代码全部随安装包提供，不加载远程代码，不使用 <code>eval</code> 或远程脚本。</li>
+    </ul>
+    <h3>权限逐项说明</h3>
+    <table>
+      <thead><tr><th>权限</th><th>用途</th></tr></thead>
+      <tbody>
+        <tr><th><code>tabs</code></th><td>读取当前活动标签页的 URL/主机名与标题，用于判断命中的网站规则、计时与跳转到本机暂停页；不读取页面内容。</td></tr>
+        <tr><th><code>windows</code></th><td>判断浏览器窗口是否为普通窗口、是否获得焦点，只在活跃使用时计时。</td></tr>
+        <tr><th><code>idle</code></th><td>通过 <code>chrome.idle.queryState(60)</code> 判断键鼠是否空闲超过 60 秒；空闲时不向本机计秒。</td></tr>
+        <tr><th><code>storage</code></th><td>在浏览器本地缓存最近的已启用网站规则，供锚点离线时保持提醒/拦截，并显示扩展弹窗状态；不用于同步或跟踪。</td></tr>
+        <tr><th><code>alarms</code></th><td>后台每 30 秒唤醒一次以检查当前活动标签页是否仍需心跳/拦截（Manifest V3 的定时器）。</td></tr>
+        <tr><th><code>host_permissions</code> <code>http://127.0.0.1:18731/*</code></th><td>只访问你本机回环地址上的锚点桌面程序 API；不申请任何外部网站主机权限。</td></tr>
+      </tbody>
+    </table>
+    <p class="en"><strong>Limited Use:</strong> Data handled by the extension is used solely to provide its single purpose: local website-time accounting and enforcing the site limits you configured with the local Anchor desktop app. It is not sold, not used for advertising, not shared with third parties (other than the local desktop app on your own machine), and not read by humans. No analytics or telemetry are included.</p>
+  </section>
+
+  <section id="ai">
+    <h2>3. 可选的 AI 解锁协商（仅桌面端，默认关闭）</h2>
+    <p>AI 功能默认关闭，只有你在设置里开启后才会工作。每次你点击「发给 AI 协商」或提交解锁理由时，桌面程序会把以下内容发送到<strong>你在设置里填写的 API 地址</strong>（例如 DeepSeek 或本机 Ollama）：</p>
+    <ul>
+      <li>你填写/发送的协商消息（理由、期望时长、还价说明）以及本次解锁流程已经产生的对话历史；</li>
+      <li>受限对象的显示名称、类型与内部键（如网站域名或应用进程名）；</li>
+      <li>当前本地时间、今日已用秒数、每日限额、单次解锁上限、最多协商轮数，以及当前是否处于统一夜间禁用时段。</li>
+    </ul>
+    <p>请求使用你在设置里填写的模型名称与 API Key（Bearer 认证）；API Key 不会写入日志或本扩展。AI 服务如何处理和保留请求由其提供方决定，请阅读你选择的服务条款与隐私政策；使用本机 Ollama 时，这些数据只在本机回环网络内传输。开启 AI 后，桌面端不会向其他第三方发起网络请求。</p>
+  </section>
+
+  <section id="control">
+    <h2>4. 你的数据控制与删除</h2>
+    <ul>
+      <li><strong>本地删除：</strong>退出锚点后删除 <code>%LOCALAPPDATA%\Anchor</code>（或程序同级的 <code>data\</code>）即可移除全部规则、用量、解锁记录与日志；卸载桌面程序不会自动删除该数据文件夹。</li>
+      <li><strong>浏览器数据：</strong>在浏览器扩展管理页移除「锚点 Anchor · 网站守护」会删除扩展的本地规则缓存；扩展不保留云端副本。</li>
+      <li><strong>关闭 AI：</strong>在桌面程序「设置 → AI 解锁审核」关闭开关并清空 API Key 即可停止所有 AI 请求。</li>
+      <li>开发者没有你的任何服务器端副本，因此也不存在需要向开发者申请导出、更正或删除的云端数据。</li>
+    </ul>
+  </section>
+
+  <section id="changes">
+    <h2>5. 变更、联系与开源许可</h2>
+    <p>本政策随产品功能变化更新，最新版本始终位于本页面，并在顶部标注最后更新日期。锚点以 MIT License 开源，源代码、发布包与问题反馈均在 <a href="https://github.com/gzb1008/anchor">github.com/gzb1008/anchor</a>；如有疑问可通过 <a href="https://github.com/gzb1008/anchor/issues">GitHub Issues</a> 联系维护者。我们不要求你提供账号或任何个人资料即可使用。</p>
+  </section>
+
+  <section id="english" class="en">
+    <h2>English summary</h2>
+    <p><strong>Anchor is local-first and does not collect, sell, or share personal data.</strong> The Windows desktop app stores rules, daily usage, unlock records, logs and optional AI settings locally in <code>%LOCALAPPDATA%\Anchor</code> (or a portable <code>data\</code> folder). The optional AI negotiation feature (off by default) sends only your messages, negotiation history, target name/key, local time, usage/limit, cap and night-lock context to the OpenAI-compatible endpoint you configure—never to the developer.</p>
+    <p>The companion browser extension uses <code>tabs</code>, <code>windows</code>, <code>idle</code>, <code>storage</code> and <code>alarms</code> to count active, focused, non-idle http(s) tabs and enforce the site rules you configure. It sends only the active tab's hostname and a fixed heartbeat interval to the local Anchor desktop app at <code>http://127.0.0.1:18731</code>, caches recently fetched site rules locally for offline reminders, and does not read page content, forms, passwords, cookies, bookmarks or full browsing history. It includes no analytics, ads, remote code, or third-party network requests. Its data use is limited to that single purpose and is not shared with third parties except with your own local desktop app. Contact: <a href="https://github.com/gzb1008/anchor/issues">GitHub Issues</a>.</p>
+  </section>
+
+  <footer>
+    <span>锚点 Anchor · MIT License · 本页面由 GitHub Pages 托管</span>
+    <span>最后更新：2026-12-27</span>
+  </footer>
+</main>
+</body>
+</html>

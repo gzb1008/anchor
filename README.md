@@ -7,6 +7,8 @@
     <a href="#快速开始">快速开始</a> ·
     <a href="#浏览器扩展安装">扩展安装</a> ·
     <a href="#工作原理">工作原理</a> ·
+    <a href="https://github.com/gzb1008/anchor">GitHub</a> ·
+    <a href="https://gzb1008.github.io/anchor/privacy.html">隐私政策</a> ·
     <a href="#english">English</a>
   </p>
 </div>
@@ -145,6 +147,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ## 浏览器扩展安装
 
 网站规则由 `extension` 文件夹里的 Manifest V3 扩展执行。v0.1 未上架扩展商店，需要以“解压的扩展”方式加载：
+
+- 公开隐私政策与每项权限用途：https://gzb1008.github.io/anchor/privacy.html（源文件 `docs/privacy.html`）
+- 上架用文案、权限审核理由与 1280×800 截图见 `store/`；提交用 ZIP 由 `scripts\build-extension.ps1` 生成（manifest 在 ZIP 根目录）。
 
 **Edge**
 1. 确认锚点正在运行。

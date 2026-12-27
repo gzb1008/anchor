@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Anchor store screenshot template</title>
+<style>
+  :root { --bg:#071217; --panel:#0e1d24; --panel2:#10262b; --line:#203843; --text:#eaf2f8; --soft:#c4d4df; --muted:#8da3b5; --accent:#34d3bd; --accent2:#b8f5ec; --amber:#fbbf24; --danger:#fb7185; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; width:1280px; height:800px; overflow:hidden; background:var(--bg); color:var(--text); font-family:"Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; }
+  .slide { width:1280px; height:800px; padding:64px 72px 50px; display:flex; align-items:center; justify-content:space-between; gap:48px; position:relative; overflow:hidden;
+    background: radial-gradient(700px 480px at 86% 4%, rgba(34,120,112,.34) 0%, transparent 65%), radial-gradient(650px 460px at 6% 96%, rgba(21,63,73,.42) 0%, transparent 65%), linear-gradient(145deg,#0b1a20 0%,#081318 58%,#071116 100%); }
+  .slide::after { content:""; position:absolute; right:-160px; bottom:-210px; width:620px; height:620px; border:1px solid rgba(52,211,189,.12); border-radius:50%; box-shadow:0 0 0 70px rgba(52,211,189,.025), 0 0 0 140px rgba(52,211,189,.018); pointer-events:none; }
+  .left { position:relative; z-index:2; max-width:620px; }
+  .brand { display:flex; align-items:center; gap:12px; font-weight:700; font-size:19px; letter-spacing:.3px; }
+  .brand svg { width:38px; height:38px; flex:0 0 auto; }
+  .brand small { color:var(--muted); font-size:10px; letter-spacing:2.4px; font-weight:600; margin-left:8px; }
+  .eyebrow { margin-top:44px; color:var(--accent); font-size:12px; letter-spacing:2.2px; font-weight:700; }
+  h1 { margin:14px 0 18px; font-size:54px; line-height:1.18; letter-spacing:-.6px; font-weight:800; }
+  .lead { color:var(--soft); font-size:17px; line-height:1.75; margin:0; max-width:560px; }
+  .points { margin-top:28px; display:flex; flex-direction:column; gap:12px; }
+  .point { display:flex; align-items:flex-start; gap:11px; color:var(--soft); font-size:14.5px; line-height:1.6; }
+  .check { width:20px; height:20px; border-radius:50%; background:rgba(52,211,189,.15); border:1px solid #2a655f; color:var(--accent); display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; flex:0 0 auto; margin-top:2px; }
+  .foot { margin-top:44px; color:var(--muted); font-size:11.5px; letter-spacing:.2px; }
+  .right { position:relative; z-index:2; flex:0 0 auto; display:flex; align-items:center; justify-content:center; }
+  .glow { position:absolute; width:480px; height:480px; border-radius:50%; background:radial-gradient(circle, rgba(52,211,189,.16) 0%, transparent 66%); }
+  .popup { position:relative; width:360px; border-radius:22px; padding:22px 22px 17px; background:linear-gradient(155deg,#152a31 0%,#0f1a21 62%); border:1px solid #29454f; box-shadow:0 30px 70px rgba(0,0,0,.45), 0 0 0 1px rgba(255,255,255,.025) inset; }
+  .pop-brand { display:flex; align-items:center; gap:9px; font-weight:700; font-size:16px; }
+  .pop-brand svg { width:28px; height:28px; }
+  .pop-brand em { font-style:normal; color:var(--muted); font-size:9px; letter-spacing:2.2px; margin-left:3px; }
+  .status { display:flex; align-items:center; gap:8px; margin-top:16px; padding:11px 12px; background:#102b2b; border:1px solid #1b4440; border-radius:11px; color:#b8f5ec; font-size:12.5px; font-weight:600; }
+  .dot { width:7px; height:7px; border-radius:50%; background:#4ade80; flex:0 0 auto; }
+  .row { display:flex; justify-content:space-between; align-items:baseline; margin-top:13px; padding-top:13px; border-top:1px solid #1f2f39; }
+  .row span { color:#b8c7d5; font-size:12px; }
+  .row strong { color:var(--accent); font-size:21px; font-weight:700; }
+  .row strong small { color:var(--muted); font-size:11px; font-weight:500; margin-left:3px; }
+  .row .plain { color:#eaf2f8; font-size:15px; }
+  .row .night { color:#fbbf24; font-size:14px; }
+  .pop-foot { margin-top:14px; color:#7f93a6; font-size:10.5px; line-height:1.6; }
+  .unlock { position:relative; width:470px; border-radius:22px; padding:22px 26px 24px; background:#0d1a21; border:1px solid #29454f; box-shadow:0 30px 70px rgba(0,0,0,.45); }
+  .u-top { display:flex; justify-content:space-between; align-items:center; }
+  .u-brand { display:flex; align-items:center; gap:8px; font-weight:700; font-size:15px; }
+  .u-brand svg { width:25px; height:25px; }
+  .tag { color:#8fb9b0; font-size:10px; border:1px solid #2a5a58; background:#11312f; border-radius:999px; padding:4px 10px; }
+  .u-eyebrow { color:var(--accent); font-size:9.5px; letter-spacing:1.8px; font-weight:700; margin-top:17px; }
+  .u-title { font-size:26px; line-height:1.35; font-weight:800; margin:6px 0 0; }
+  .u-sub { color:var(--muted); font-size:11.5px; line-height:1.7; margin-top:8px; }
+  .u-meta { display:flex; align-items:center; justify-content:space-between; margin-top:14px; padding:11px 13px; background:#0a161c; border:1px solid #20343e; border-radius:11px; }
+  .u-meta small { display:block; color:var(--muted); font-size:10px; }
+  .u-meta strong { display:block; color:var(--accent); font-size:21px; margin-top:2px; }
+  .u-meta p { margin:0; color:var(--muted); font-size:10px; text-align:right; line-height:1.6; }
+  .u-ai { margin-top:12px; padding:10px 12px; border:1px solid #1d4440; border-radius:10px; background:#0e1a20; color:#99f6e4; font-size:11px; line-height:1.65; }
+  .u-input { margin-top:11px; height:58px; border:1px solid #223b47; border-radius:10px; background:#09151b; color:#6f899a; font-size:11px; padding:11px 12px; line-height:1.65; }
+  .u-actions { display:flex; gap:9px; margin-top:12px; }
+  .u-btn { flex:1; text-align:center; border-radius:9px; padding:10px 8px; font-weight:700; font-size:12px; }
+  .u-btn.main { background:var(--accent); color:#06151a; }
+  .u-btn.alt { border:1px solid #254151; color:var(--soft); background:#0d1a21; }
+  .privacy-card { position:relative; width:440px; border-radius:22px; padding:28px 28px 24px; background:linear-gradient(160deg,#122a2d,#0c1b22); border:1px solid #29454f; box-shadow:0 30px 70px rgba(0,0,0,.45); }
+  .shield { width:58px; height:58px; border-radius:16px; border:1px solid #24504c; background:#0d2a2a; display:flex; align-items:center; justify-content:center; }
+  .shield svg { width:31px; height:31px; stroke:var(--accent); fill:none; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }
+  .privacy-card h2 { font-size:21px; margin:18px 0 7px; }
+  .privacy-card p { color:var(--muted); font-size:12px; line-height:1.75; margin:0; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; }
+  .chip { border:1px solid #24424b; border-radius:8px; padding:7px 10px; background:#0a1c21; color:#b6e6df; font-size:11px; }
+  .url { margin-top:18px; padding-top:13px; border-top:1px solid #1e343e; color:var(--muted); font-size:10.5px; word-break:break-all; }
+  .big-number { color:var(--accent); font-size:46px; line-height:1; font-weight:800; letter-spacing:-1px; }
+</style>
+</head>
+<body>
+
+<section class="slide" id="slide1">
+  <div class="left">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+      <span>锚点 Anchor <small>ANCHOR</small></span>
+    </div>
+    <div class="eyebrow">浏览器扩展 · EDGE / CHROME</div>
+    <h1>网站到点了，<br>先停一下。</h1>
+    <p class="lead">配合锚点桌面版，只统计真正活跃的网站时间。<br>额度用完或进入禁用时段时，把页面换成一张暂停页。</p>
+    <div class="points">
+      <div class="point"><span class="check">✓</span><span>只统计活跃、聚焦、未空闲的 http(s) 标签页</span></div>
+      <div class="point"><span class="check">✓</span><span>命中你为本机 Anchor 设置好的网站规则</span></div>
+      <div class="point"><span class="check">✓</span><span>暂停页支持等待、写理由与可选的 AI 多轮协商</span></div>
+    </div>
+    <div class="foot">开源 · 本地优先 · 无账号与遥测 · github.com/gzb1008/anchor</div>
+  </div>
+  <div class="right">
+    <div class="glow"></div>
+    <div class="popup">
+      <div class="pop-brand">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+        <span>锚点<em>ANCHOR</em></span>
+      </div>
+      <div class="status"><span class="dot"></span><span>锚点正在守护 · v0.1.0</span></div>
+      <div class="row"><span>今日剩余解锁券</span><strong>6<small>张</small></strong></div>
+      <div class="row"><span>已启用的网站规则</span><strong class="plain">3 条</strong></div>
+      <div class="row"><span>统一夜间禁用</span><strong class="night">已开启 00:00–07:00</strong></div>
+      <div class="pop-foot">浏览器只在窗口活跃、聚焦且未空闲时上报当前活动网站；数据仅发送给本机桌面程序。</div>
+    </div>
+  </div>
+</section>
+
+<section class="slide" id="slide2" style="display:none">
+  <div class="left">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+      <span>锚点 Anchor <small>ANCHOR</small></span>
+    </div>
+    <div class="eyebrow">额度用完 / 禁用时段命中</div>
+    <h1>把页面换成一张<br>暂停页。</h1>
+    <p class="lead">停下来，写清现在要做什么、需要多久。<br>可以等完倒计时用一张券，也可以和 AI 多轮协商。</p>
+    <div class="points">
+      <div class="point"><span class="check">✓</span><span>AI 可以报价、还价或拒绝；只有接受报价才扣券</span></div>
+      <div class="point"><span class="check">✓</span><span>到点重新拦截；夜间禁用时也更严格</span></div>
+      <div class="point"><span class="check">✓</span><span>暂停页由本机 Anchor 提供，规则和理由只留在这台电脑</span></div>
+    </div>
+    <div class="foot">界面示意图 · 实际文案以本机 Anchor 版本为准</div>
+  </div>
+  <div class="right">
+    <div class="glow"></div>
+    <div class="unlock">
+      <div class="u-top">
+        <div class="u-brand">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+          <span>锚点<small style="color:#7f93a6;font-size:8px;letter-spacing:2px;margin-left:4px">ANCHOR</small></span>
+        </div>
+        <span class="tag">网站守护</span>
+      </div>
+      <div class="u-eyebrow">PAUSE · 先停一下</div>
+      <div class="u-title">「哔哩哔哩」到了<br>你为它设的边界。</div>
+      <div class="u-sub">这不是惩罚，是你之前为自己做的决定。先等一会儿，再决定要不要继续。</div>
+      <div class="u-meta">
+        <div><small>今日剩余解锁券</small><strong>2 张</strong></div>
+        <p>解锁期间，浏览时长照常累计。<br>时间到了会重新回到这里。</p>
+      </div>
+      <div class="u-ai">AI 协商已开启：写理由和期望时长，AI 可以报价、还价或拒绝；只有你点「接受报价并解锁」后才扣券，到点会重新拦截。</div>
+      <div class="u-input">向 AI 说明理由和期望时长…<br>例如：要查一条课程资料，大概 5 分钟，够用吗？</div>
+      <div class="u-actions"><div class="u-btn alt">再想想</div><div class="u-btn main">发给 AI 协商</div></div>
+    </div>
+  </div>
+</section>
+
+<section class="slide" id="slide3" style="display:none">
+  <div class="left">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#34d3bd" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.2a2.4 2.4 0 1 0 0 4.8 2.4 2.4 0 1 0 0-4.8ZM12 7v14.3M8.2 11.2h7.6M4.2 14.6c.4 4 3.8 6.6 7.8 6.6s7.4-2.6 7.8-6.6M2.6 15.2l4.2-1M21.4 15.2l-4.2-1"/></svg>
+      <span>锚点 Anchor <small>ANCHOR</small></span>
+    </div>
+    <div class="eyebrow">本地优先 · LOCAL FIRST</div>
+    <h1>只留在你的<br>电脑里。</h1>
+    <p class="lead">没有账号，没有遥测和广告。扩展只读取当前活动标签页的主机名，用于匹配你设置的网站规则。</p>
+    <div class="points">
+      <div class="point"><span class="check">✓</span><span>不读取网页正文、表单、密码、Cookie 或完整浏览历史</span></div>
+      <div class="point"><span class="check">✓</span><span>只访问本机 127.0.0.1:18731 的锚点桌面程序</span></div>
+      <div class="point"><span class="check">✓</span><span>不包含分析 SDK、广告 SDK、远程代码或账号登录</span></div>
+    </div>
+    <div class="foot">隐私政策与每项权限说明：gzb1008.github.io/anchor/privacy.html</div>
+  </div>
+  <div class="right">
+    <div class="glow"></div>
+    <div class="privacy-card">
+      <div class="shield">
+        <svg viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.2c0 4.6 3 7.8 7.5 9.8 4.5-2 7.5-5.2 7.5-9.8V6L12 3Z"/><path d="m9 12 2 2 4-4.3"/></svg>
+      </div>
+      <h2>最小权限，只为守住约定</h2>
+      <p>扩展只请求完成网站计时与暂停页所需的权限；数据仅在本机处理，并只与本机桌面程序通信。</p>
+      <div class="chips">
+        <span class="chip">tabs · 当前标签页地址</span>
+        <span class="chip">windows · 窗口聚焦</span>
+        <span class="chip">idle · 60 秒空闲判断</span>
+        <span class="chip">storage · 本地规则缓存</span>
+        <span class="chip">alarms · 30 秒后台检查</span>
+        <span class="chip">127.0.0.1:18731 · 仅本机</span>
+      </div>
+      <div class="url">隐私政策：https://gzb1008.github.io/anchor/privacy.html<br>源代码与问题反馈：https://github.com/gzb1008/anchor</div>
+    </div>
+  </div>
+</section>
+
+<script>
+  const n = new URLSearchParams(location.search).get('slide') || '1';
+  document.querySelectorAll('.slide').forEach((el, i) => { el.style.display = (String(i + 1) === n) ? 'flex' : 'none'; });
+</script>
+</body>
+</html>
