@@ -101,6 +101,20 @@ public sealed class AnchorService
         get { lock (_sync) { var now = _clock(); Rollover(now); return TicketsRemainingAt(now); } }
     }
 
+    /// <summary>Snapshot of unlock grants that are still in force (target key + local expiry), for reminders/diagnostics.</summary>
+    public List<(string Target, DateTime Until)> ActiveUnlockGrants()
+    {
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            return _usage.UnlockGrants
+                .Where(kv => kv.Value > now)
+                .Select(kv => (Target: kv.Key, Until: kv.Value))
+                .ToList();
+        }
+    }
+
     public void UpdateConfig(Action<AnchorConfig> mutate)
     {
         lock (_sync)

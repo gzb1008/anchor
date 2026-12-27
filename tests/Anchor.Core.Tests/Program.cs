@@ -1288,6 +1288,38 @@ Test("night lock supports custom overnight windows, skips disabled rules, and sa
     True(svc.Config.NightLock.Enabled);
 });
 
+Test("active unlock grants snapshot only lists grants whose expiry is still in the future", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "active-grants");
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockDurationMinutes = 15; });
+    EnableApp(svc, "study.exe", 1);
+    EnableSite(svc, "youtube.com", "YouTube", 0);
+    for (var i = 0; i < 12; i++) svc.RecordAppTick("study.exe", 5); // tick seconds are clamped to 5; 12 ticks exhaust the 1-minute quota
+    False(svc.GetAppDecision("study.exe").Allowed);
+
+    True(svc.StartUnlock("app:study.exe").Success);
+    var appUnlock = svc.CompleteUnlockWithoutAi("app:study.exe", "要查一条课程资料，十五分钟够用。");
+    True(appUnlock.Success);
+    True(svc.StartUnlock("site:youtube.com").Success);
+    var siteUnlock = svc.CompleteUnlockWithoutAi("site:youtube.com", "看一段教学视频的结尾，十五分钟够用。");
+    True(siteUnlock.Success);
+    Eq(0, svc.TicketsRemaining);
+
+    var active = svc.ActiveUnlockGrants();
+    Eq(2, active.Count);
+    True(active.Any(g => g.Target == "app:study.exe" && g.Until == new DateTime(2026, 12, 27, 10, 15, 0)));
+    True(active.Any(g => g.Target == "site:youtube.com" && g.Until == new DateTime(2026, 12, 27, 10, 15, 0)));
+
+    clock.Now = new DateTime(2026, 12, 27, 10, 14, 59);
+    Eq(2, svc.ActiveUnlockGrants().Count);
+    clock.Now = new DateTime(2026, 12, 27, 10, 15, 0);
+    Eq(0, svc.ActiveUnlockGrants().Count); // at the exact expiry the grant is already gone and the rule blocks again
+    var blockedAgain = svc.GetAppDecision("study.exe");
+    False(blockedAgain.Allowed);
+    Eq(DecisionCode.LimitReached, blockedAgain.Code);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

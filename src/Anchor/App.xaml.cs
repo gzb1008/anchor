@@ -183,6 +183,18 @@ public partial class App : Application
         _main.ShowSection(section);
     }
 
+    public void NotifyTray(string title, string message)
+    {
+        try
+        {
+            if (_tray is { Visible: true }) _tray.ShowBalloonTip(6000, title, message, WF.ToolTipIcon.Info);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("tray notification failed: " + ex.Message);
+        }
+    }
+
     internal void FinishTour()
     {
         if (IsExiting) return;
