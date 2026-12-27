@@ -189,6 +189,7 @@ public partial class App : Application
         try
         {
             if (_tray is { Visible: true }) _tray.ShowBalloonTip(6000, title, message, WF.ToolTipIcon.Info);
+            AppLog.Write($"tray reminder: {title} | {message}");
             if (Service?.Config.ReminderSound == true)
             {
                 try { MessageBeep(0x00000040); } catch { /* a missing beep is harmless */ }
