@@ -5,7 +5,7 @@
 ## 开发环境
 
 - Windows 10/11。
-- .NET SDK 6.0.x（含 Windows Desktop 目标包）。仓库根目录的 `NuGet.Config` 清空了包源，v0.1 不依赖任何 NuGet 包；新增第三方依赖前请先开 issue 讨论。
+- .NET SDK 10.0.x（含 Windows Desktop 目标包）。仓库根目录的 `NuGet.Config` 清空了包源，应用本身不依赖任何第三方 NuGet 包；新增第三方依赖前请先开 issue 讨论。`scripts/publish.ps1` 为自包含 win-x64 发布，首次需要联网从 NuGet 恢复 .NET 运行时包（缓存在 `.nuget`）；如果 SDK 装在 `%LOCALAPPDATA%\Microsoft\dotnet10`，构建/测试/发布脚本会自动优先使用它。
 - Node.js 18+（仅用于运行 `tests/extension.test.mjs` 与 `node --check` 语法检查）。
 - Python 3 + Pillow（仅在重新生成图标 `scripts/make_icon.py` 时需要）。
 

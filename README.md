@@ -42,7 +42,7 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 | 托盘与常驻 | 关闭窗口隐藏到托盘；再次双击程序/快捷方式会唤回已隐藏的主窗口并显示总览（不是只提示“已经在运行”）；**解锁到期前（默认 60 秒）和每日额度用到设定比例（默认 80%）时各弹一次托盘气泡提醒，阈值/提前量/提示音可在设置里改**；托盘菜单可退出；开机自启开关（写入 HKCU Run，不需要管理员） |
 | 本地存储 | 纯 JSON 文件、原子写入并带瞬时失败重试；配置文件损坏自动备份并恢复默认；按天分文件 |
 | 隐私 | 没有账号、云同步或遥测；默认零出站请求。只有你主动开启 AI 审核并提交解锁时，才向所配置的 AI 地址发送判定所需内容；浏览器扩展只和 `127.0.0.1:18731` 通信 |
-| 平台 | Windows 10 / 11；.NET 6（见下方依赖说明） |
+| 平台 | Windows 10 / 11 x64；发布包自包含 .NET 10 LTS 运行时，无需单独安装 .NET |
 
 ### 界面
 
@@ -68,8 +68,7 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 ### 方式 A：用发布包
 
 1. 解压 `Anchor-v0.1.0-win-x64.zip`，进入 `Anchor` 文件夹。
-2. **运行依赖**：Windows 10/11 和 [.NET 6 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/6.0)。在终端里运行 `dotnet --list-runtimes`，能看到 `Microsoft.WindowsDesktop.App 6.x` 就可以。若缺少运行库，Windows 会提示安装 .NET。
-   - 说明：.NET 6 已结束官方支持。v0.1 在离线开发环境里只能用本机已有的 .NET 6 SDK 构建；升级到 .NET 8 LTS 已列入路线图，不影响这一版在本机使用。
+2. **运行环境**：Windows 10/11 x64。发布包为自包含（self-contained）win-x64 版本，已内置 .NET 10 LTS 运行时，**不需要**再单独安装 .NET Desktop Runtime；因此压缩包约 67 MB（解压后更大）。.NET 6 已于 2024 年结束支持，本项目已升级到 .NET 10 LTS（支持到 2028-11）。
 3. 双击 `Anchor.exe` 启动。它会出现在系统托盘（右下角船锚图标）；关闭主窗口只是隐藏，守护继续。
 4. 打开左侧 **应用规则**：把想限制的规则右边的开关打开，或点 **添加应用规则**（从正在运行的应用里选，或手动输入进程名）。默认预设全部是关闭的。
 5. 打开左侧 **网站规则**：启用/添加规则，然后按下文安装浏览器扩展。
@@ -109,7 +108,7 @@ v0.1 是 Windows 10/11 桌面版，先让自己用起来，也按开源项目的
 
 ### 方式 B：从源码运行
 
-环境：Windows 10/11、.NET SDK 6.0.x（自带 Windows Desktop 目标包）。v0.1 **没有任何第三方 NuGet 依赖**，离线即可构建；`NuGet.Config` 清空了包源。
+环境：Windows 10/11 x64、.NET SDK 10.0.x（自带 Windows Desktop 目标包）。应用本身**没有任何第三方 NuGet 依赖**；`NuGet.Config` 清空了包源，`build.ps1` / `test.ps1` 离线即可运行。`publish.ps1` 使用 `-r win-x64 --self-contained true`，首次需要联网从 NuGet 下载 .NET 10 运行时包（之后缓存在 `.nuget`）；如果 SDK 装在 `%LOCALAPPDATA%\Microsoft\dotnet10`，脚本会自动优先使用它，不需要改全局 PATH。
 
 ```powershell
 dotnet run --project src/Anchor/Anchor.csproj -c Release
@@ -215,8 +214,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - **多轮 AI 协商是可选项且不保证准确。** 它依赖外部或本地模型服务的可用性、密钥与模型判断；模型可能误判或被说服，轮数上限（默认 5）与你手动接受报价是两道护栏，不是安全保证。离线或服务异常时默认保守拒绝解锁（不扣券），可在设置里改为产生按单次上限的备用报价（仍需你接受并扣券）。2026-12-27 已用真实 DeepSeek `deepseek-chat` 做过一次隔离数据目录的联网报价验证（见“实际验证到哪一步”）；其余拒绝/还价/超时/异常分支、模型判断质量和 Ollama/其他兼容服务仍由确定性假裁判和假 HTTP 响应覆盖或未测。
 - **统一夜间禁用默认开启（00:00–07:00）。** 升级后即使不改任何设置，所有已启用的规则在此时段都会先被夜间规则拦住；不想用就在设置里关闭或改时段。只有已启用的规则受影响；受管应用/网站是否被拦截仍按进程名/域名匹配，不覆盖未添加规则的软件。
 - **网站拦截依赖随附的 Chromium 扩展**（Edge / Chrome）。其他浏览器、应用内嵌网页、独立客户端（如桌面版抖音）不在网站规则范围内；后者请用应用规则。v0.1 未上架 Edge / Chrome 商店，未做商店审核相关隐私声明与打包。
-- **全屏遮罩面向主显示器。** 当前没有为多显示器做独立遮罩；独占全屏（exclusive fullscreen）游戏能否被遮罩正确覆盖未经实机验证。应用是否被判定拦截只取决于前台窗口的进程名。
-- **.NET 6 已 EOL**，且当前没有代码签名、安装器或自包含发布包，首次运行可能需要安装 .NET 6 Desktop Runtime。发布是框架依赖的 zip + 解压扩展。已验证 `--minimized` 启动时静默进入托盘且 API 正常；但开机自启的注册表写入与“下次登录自动启动”未在真实重启会话中验证。
+- **全屏遮罩面向主显示器。** 当前没有为多显示器做独立遮罩；已在《全面战争：三国》的真实全屏窗口上验证最小化/遮罩与切回修复，但不同游戏/独占全屏模式仍可能有各自的焦点行为。应用是否被判定拦截只取决于前台窗口的进程名。
+- **发布与运行时**：已升级到 .NET 10 LTS 并改为自包含 win-x64 发布，不再需要用户安装 .NET 运行时（代价是 zip 从约 2 MB 增加到约 67 MB）；真实重启自启与 `--minimized` 静默进托盘已验证。目前还没有安装器与代码签名，SmartScreen 仍可能提示“未知发布者”。
 - **网站时长的精度**是约 5 秒一次心跳；切换标签页或浏览器短暂失焦时可能有几秒误差；系统时钟被手动大幅修改会影响倒计时与零点重置。
 - **API 信任边界**：本机回环接口拒绝网页来源（校验 `Origin`），但允许任意 `chrome-extension://` 来源的本机扩展，也允许无 `Origin` 的本机进程。也就是说，同一台电脑上的本机程序/其他扩展可以调用解锁接口；它不是跨用户安全边界。
 
@@ -251,8 +250,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 └────────────────────────────┘
 ```
 
-- 应用项目：`src/Anchor`（WPF .NET 6，界面、托盘、`ForegroundGuard`、回环 HTTP 服务、内嵌解锁页）。
-- 核心库：`src/Anchor.Core`（纯 .NET 6，规则求值、解锁状态机、JSON 存储；时钟可注入，便于测试）。
+- 应用项目：`src/Anchor`（WPF .NET 10，界面、托盘、`ForegroundGuard`、回环 HTTP 服务、内嵌解锁页）。
+- 核心库：`src/Anchor.Core`（纯 .NET 10，规则求值、解锁状态机、JSON 存储；时钟可注入，便于测试）。
 - 浏览器扩展：`extension/`（零构建步骤的原生 JS，Manifest V3）。
 - 回环服务基于 `TcpListener` 手写最小 HTTP/1.1，因此**不需要管理员权限、URL ACL 或 http.sys 保留**。仅绑定 `127.0.0.1`，拒绝非允许来源的 `Origin`，解锁页响应带 CSP 与 `X-Frame-Options: DENY`，所有 HTML/JS 插值都经过转义。
 - 无第三方 NuGet 依赖；图标由 `scripts/make_icon.py`（Pillow）生成，商标图形是项目自绘的锚。
@@ -285,7 +284,7 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 
 ## 路线图
 
-- 升级到 .NET 8 LTS，补上自包含发布、代码签名与安装器。
+- 补上代码签名与安装器（.NET 10 LTS 与自包含 win-x64 发布已完成）。
 - 好友 / 家人解锁：解锁需要对方手中的验证码或确认，让社会约束接管“钥匙”。
 - 历史用量与周报视图、导出/导入规则、社区规则预设。
 - 应用内“当前运行窗口”选择器的体验打磨；多显示器遮罩；独占全屏兼容性验证。
@@ -308,8 +307,8 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - **Global night lock** (on by default, 00:00–07:00 daily, editable/disableable): every enabled app/site rule is blocked during the window regardless of remaining daily quota. With AI on, continuing at night requires a negotiated offer that you explicitly accept and a ticket; with AI off the normal ticket flow applies. When the granted minutes expire during the night, the rule is blocked again immediately; at the window's end normal per-rule limits apply.
 - **Optional multi-round AI negotiation** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait you send a reason/desired minutes; each round sends the full negotiation history plus target, local time, usage/limit, per-unlock cap and night-lock context. The model answers `{"approved": true|false, "minutes": int, "comment": "…"}`: `approved=true` is only an offer. You can accept the latest offer (consumes exactly one ticket, grants the AI's minutes clamped to 1..cap, re-blocks at expiry) or keep negotiating, up to the configured max rounds (default 5, range 1–10); if no agreement, no ticket is consumed. Refusals or an unavailable/invalid judge consume no round/ticket. Opt-in "allow when unavailable" produces a fallback offer at the fixed cap that still needs acceptance and a ticket. Actual durations, AI comments/models are stored locally. The judge can be wrong or manipulated; it is not a security boundary.
 - **Privacy**: no account, no telemetry; no outbound requests unless the optional AI judge is enabled and an unlock is submitted, in which case only the data above goes to the endpoint you configure. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. API keys stored in `config.json` are plain text; prefer a local model or `ANCHOR_AI_API_KEY` if that matters. The UI and local API talk to the extension only on `127.0.0.1:18731`.
-- **Build**: Windows + .NET SDK 6.0.x (Windows Desktop); zero third-party NuGet dependencies; `dotnet run --project src/Anchor/Anchor.csproj -c Release`, or use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. Release runtime requires .NET 6 Desktop Runtime.
+- **Build**: Windows + .NET SDK 10.0.x (Windows Desktop); the app itself has zero third-party NuGet dependencies. Use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`. The published win-x64 release is self-contained (.NET 10 LTS runtime included, ~67 MB zip); no separate .NET runtime installation is needed. The first self-contained publish downloads the runtime packs from NuGet.
 - **Tests**: `tests/Anchor.Core.Tests` (36), `tests/Anchor.IntegrationTests` (8, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). Multi-round negotiation, fallback, night lock, custom overnight windows, grant-expiry snapshot, configurable reminder settings, the quota threshold and midnight grant carry-over are covered with scripted fake judges and stub HTTP responses; the automated suite makes no network/model calls. A separate manual probe against the real DeepSeek endpoint is recorded in the verification section above. The tray balloon display and AI connection button themselves are UI-driven and are not covered by an automated click test; their backends use the tested snapshot/threshold and connection-test helpers.
-- **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. .NET 6 is EOL; upgrading to .NET 8 LTS, installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
+- **Known v0.1 limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. The project is on .NET 10 LTS with a self-contained win-x64 release; installers, code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine.
 
 License: MIT.

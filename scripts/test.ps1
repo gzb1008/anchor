@@ -4,6 +4,12 @@ $env:DOTNET_CLI_HOME = Join-Path $root '.dotnet-home'
 $env:NUGET_PACKAGES = Join-Path $root '.nuget'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
+# Optional per-user SDK installed by dotnet-install.ps1 (no admin required).
+$localDotnet = Join-Path $env:LOCALAPPDATA 'Microsoft\dotnet10'
+if (Test-Path (Join-Path $localDotnet 'dotnet.exe')) {
+    $env:DOTNET_ROOT = $localDotnet
+    $env:PATH = "$localDotnet;$env:PATH"
+}
 
 Write-Host '== Core rules, storage, night lock & AI negotiation (36 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
