@@ -57,12 +57,15 @@ public partial class OverlayWindow : Window
         if (targetChanged) ResetFlow();
 
         var schedule = decision.Code == DecisionCode.ScheduleBlocked || decision.Code == DecisionCode.NightBlocked;
+        var category = decision.Code == DecisionCode.CategoryLimitReached;
         var name = string.IsNullOrWhiteSpace(decision.RuleName) ? decision.Target : decision.RuleName;
-        HeadlineText.Text = schedule ? "这个时段，留给更重要的事。" : "该歇一会儿了。";
+        HeadlineText.Text = schedule ? "这个时段，留给更重要的事。" : category ? "这个分类，该歇一会儿了。" : "该歇一会儿了。";
         RuleText.Text = $"「{name}」{decision.Message}。";
         MessageText.Text = schedule
             ? "现在先放下它。切换到其他应用，就可以继续手头的工作。"
-            : "今天为它留出的时间已经用完。把屏幕放下，起来走走，或者做点别的。";
+            : category
+                ? "这个分类今天的时间已经用完。分类里的应用和网站都会被拦；可以切换到其他分类，或使用解锁券只放行当前服务。"
+                : "今天为它留出的时间已经用完。把屏幕放下，起来走走，或者做点别的。";
         UpdateSummary();
     }
 
@@ -110,9 +113,10 @@ public partial class OverlayWindow : Window
     {
         var d = _decision;
         if (d is null) return;
-        UsedCaption.Text = "今日已用";
+        var isCategory = d.Code == DecisionCode.CategoryLimitReached;
+        UsedCaption.Text = isCategory ? "分类今日已用" : "今日已用";
         UsedValue.Text = RuleVm.FormatMinutes(d.UsedSeconds);
-        LimitCaption.Text = d.LimitSeconds > 0 ? "每日额度" : "时长限制";
+        LimitCaption.Text = isCategory ? "分类总额度" : d.LimitSeconds > 0 ? "每日额度" : "时长限制";
         LimitValue.Text = d.LimitSeconds > 0 ? $"{d.LimitSeconds / 60} 分钟" : "不限";
         var tickets = _service.TicketsRemaining;
         TicketValue.Text = $"{tickets} 张";
@@ -121,8 +125,18 @@ public partial class OverlayWindow : Window
         UnlockFlowPanel.Visibility = Visibility.Collapsed;
         UnlockButton.IsEnabled = tickets > 0;
         UnlockButton.Content = tickets > 0 ? "使用解锁券继续" : "今天的解锁券用完了";
-        HintText.Text = tickets > 0
-            ? "切换到其他应用，就可以继续手头的事。"
+        HintText.Text = IdleHint();
+    }
+
+    private string IdleHint()
+    {
+        var isCategory = _decision?.Code == DecisionCode.CategoryLimitReached;
+        if (_service.TicketsRemaining > 0)
+            return isCategory
+                ? "这个分类里的应用和网站现在都会被拦；可以切换去其他分类，或点「使用解锁券继续」只放行当前这个服务。"
+                : "切换到其他应用，就可以继续手头的事。";
+        return isCategory
+            ? "明天解锁券会重新发放；现在可以先做点别的，或到设置里调整分类总限额。"
             : "明天的解锁券会重新发放；现在，先去做点别的吧。";
     }
 
@@ -227,7 +241,7 @@ public partial class OverlayWindow : Window
     {
         ResetFlow();
         UpdateSummary();
-        HintText.Text = "切换到其他应用，就可以继续手头的事。";
+        HintText.Text = IdleHint();
     }
 
     private void ReasonBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)

@@ -11,11 +11,11 @@ if (Test-Path (Join-Path $localDotnet 'dotnet.exe')) {
     $env:PATH = "$localDotnet;$env:PATH"
 }
 
-Write-Host '== Core rules, storage, night lock & AI negotiation (42 tests) =='
+Write-Host '== Core rules, storage, night lock & AI negotiation (45 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Core tests FAILED'; exit $LASTEXITCODE }
 
-Write-Host '== Loopback HTTP integration (9 tests) =='
+Write-Host '== Loopback HTTP integration (10 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.IntegrationTests\Anchor.IntegrationTests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Integration tests FAILED'; exit $LASTEXITCODE }
 

@@ -108,6 +108,14 @@ public sealed class RuleVm : INotifyPropertyChanged
             _statusBackground = DangerBg;
             _progressBrush = DangerBrush;
         }
+        else if (decision.Code == DecisionCode.CategoryLimitReached)
+        {
+            _statusText = string.IsNullOrWhiteSpace(decision.RuleName) ? "分类总限额已用完" : $"「{decision.RuleName}」分类总限额已用完";
+            _statusShort = "分类限额";
+            _statusForeground = DangerBrush;
+            _statusBackground = DangerBg;
+            _progressBrush = DangerBrush;
+        }
         else if (decision.Code == DecisionCode.NightBlocked)
         {
             _statusText = "当前处于统一夜间禁用时段";

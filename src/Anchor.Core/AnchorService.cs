@@ -603,6 +603,25 @@ public sealed class AnchorService
             gate.UsedSeconds = RuleEvaluator.GetCombinedUsedSeconds(_config, _usage, target);
             gate.LimitMinutes = RuleEvaluator.GetEffectiveLimitMinutes(_config, target);
         }
+        var categoryName = RuleEvaluator.GetCategoryForService(_config, target);
+        var categoryLimit = RuleEvaluator.GetCategoryLimitMinutes(_config, categoryName);
+        if (categoryLimit > 0)
+        {
+            var categoryUsed = RuleEvaluator.GetCategoryUsedSeconds(_config, _usage, categoryName);
+            var categoryBlocking = categoryUsed >= categoryLimit * 60;
+            if (categoryBlocking)
+            {
+                // When the shared category quota is what blocked the request, give the AI that quota's numbers.
+                gate.UsedSeconds = categoryUsed;
+                gate.LimitMinutes = categoryLimit;
+            }
+            var categoryNote = $"该服务属于「{categoryName}」分类：分类每日总限额 {categoryLimit} 分钟，今日分类累计已用约 {Math.Ceiling(categoryUsed / 60.0):0} 分钟" +
+                               (categoryBlocking
+                                   ? "；当前拦截来自分类总限额。接受解锁只放行本次请求的这个服务/分组，不会清零分类已用时间，分类里的其他服务仍然会被拦。"
+                                   : "。") +
+                               "请结合服务自身规则和分类总额度一起判断，只给刚好够用的分钟数。";
+            gate.ContextNote = string.IsNullOrWhiteSpace(gate.ContextNote) ? categoryNote : gate.ContextNote + "\n" + categoryNote;
+        }
         return gate;
     }
 
@@ -684,15 +703,25 @@ public sealed class AnchorService
         if (raw.StartsWith("app:", StringComparison.OrdinalIgnoreCase))
         {
             var p = RuleEvaluator.NormalizeProcessName(raw[4..]);
+            var key = "app:" + p;
             var rule = RuleEvaluator.FindAppRule(_config, p);
-            return rule is null || !rule.Enabled
-                ? (null, "")
-                : ("app:" + p, string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName);
+            if (rule is { Enabled: true })
+                return (key, string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName);
+            var category = RuleEvaluator.GetCategoryForService(_config, key);
+            if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0) return (null, "");
+            return (key, !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName : category);
         }
         if (raw.StartsWith("site:", StringComparison.OrdinalIgnoreCase))
         {
-            var rule = RuleEvaluator.FindSiteRule(_config, RuleEvaluator.NormalizeDomain(raw[5..]));
-            if (rule is null || !rule.Enabled) return (null, "");
+            var host = RuleEvaluator.NormalizeDomain(raw[5..]);
+            var key = "site:" + host;
+            var rule = RuleEvaluator.FindSiteRule(_config, host);
+            if (rule is null || !rule.Enabled)
+            {
+                var category = RuleEvaluator.GetCategoryForService(_config, key);
+                if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0) return (null, "");
+                return (key, !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName : category);
+            }
             var domain = RuleEvaluator.NormalizeDomain(rule.Domain);
             return ("site:" + domain, string.IsNullOrWhiteSpace(rule.DisplayName) ? domain : rule.DisplayName);
         }

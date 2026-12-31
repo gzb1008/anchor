@@ -80,6 +80,8 @@ public sealed class AnchorConfig
     public List<string> UsageCategories { get; set; } = new() { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
     /// <summary>Service id (app:foo.exe / site:example.com / group:foo) → category name. Categories are optional.</summary>
     public Dictionary<string, string> ServiceCategories { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Category name → shared daily total limit in minutes. The limit covers every app, site and service group assigned to that category; absent/0 = no limit.</summary>
+    public Dictionary<string, int> CategoryLimits { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public AiJudgeConfig Ai { get; set; } = new();
     public NightLockConfig NightLock { get; set; } = new();
 
@@ -158,6 +160,8 @@ public enum DecisionCode
 {
     Allowed,
     LimitReached,
+    /// <summary>A category's shared daily total limit is exhausted; every service assigned to it is blocked.</summary>
+    CategoryLimitReached,
     ScheduleBlocked,
     NightBlocked,
 }
@@ -195,6 +199,14 @@ public sealed class ServiceUsageInfo
     /// <summary>Effective daily limit; 0 = unlimited / not configured.</summary>
     public int LimitMinutes { get; init; }
     public string Category { get; init; } = "";
+}
+
+/// <summary>Today's combined usage for one category plus that category's shared daily total limit (0 = no limit).</summary>
+public sealed class CategoryUsageInfo
+{
+    public string Name { get; init; } = "";
+    public int UsedSeconds { get; init; }
+    public int LimitMinutes { get; init; }
 }
 
 public sealed class UnlockStartResult

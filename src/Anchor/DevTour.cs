@@ -47,14 +47,16 @@ internal static class UiTour
                     // The usage-category card sits below the first viewport of the settings page; bring it into view.
                     main.UsageCategoriesBox.BringIntoView();
                     await Task.Delay(250);
-                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + 160);
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + 250);
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05b-settings-usage-categories.png"));
                 }
             }
 
             overlay.PrepareOffscreenForTour();
-            var decision = app.Service.GetAppDecision("leagueclientux.exe");
+            // Evaluate at a fixed daytime moment so the screenshot is deterministic: Steam is below its own
+            // 30-minute limit (23 min) but the 游戏 category total (53/50 min) is exhausted.
+            var decision = RuleEvaluator.EvaluateApp(app.Service.Config, app.Service.Usage, "steam.exe", new DateTime(2026, 12, 27, 10, 0, 0));
             overlay.PopulateForTour(decision);
             await Task.Delay(450);
             Capture((FrameworkElement)overlay.Content, Path.Combine(outDir, "06-overlay-limit.png"));
@@ -157,6 +159,13 @@ internal static class UiTour
                 ["app:msedge.exe"] = "学习",
                 ["app:notepad.exe"] = "工作",
                 ["app:wechat.exe"] = "社交",
+            };
+            // Shared category quotas: 娱乐 55/60 (still allowed), 游戏 53/50 (blocked), 学习 42/45 (still allowed).
+            cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["娱乐"] = 60,
+                ["游戏"] = 50,
+                ["学习"] = 45,
             };
         });
 

@@ -13,8 +13,8 @@
     <AssemblyName>Anchor</AssemblyName>
     <ApplicationIcon>Assets\anchor.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.2.0</Version>
-    <FileVersion>0.2.0.0</FileVersion>
+    <Version>0.2.1</Version>
+    <FileVersion>0.2.1.0</FileVersion>
     <Product>锚点 Anchor</Product>
     <AssemblyTitle>锚点 Anchor</AssemblyTitle>
     <Description>开源、本地优先的 Windows 桌面自律工具</Description>

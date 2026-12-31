@@ -29,6 +29,16 @@ public static class RuleEvaluator
             if (key.Length > 0 && value.Length > 0) cleaned[key] = value;
         }
         config.ServiceCategories = cleaned;
+        config.CategoryLimits ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var limits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in config.CategoryLimits)
+        {
+            var key = (pair.Key ?? "").Trim();
+            if (key.Length > 30) key = key[..30];
+            if (key.Length == 0 || key == "未分类" || pair.Value <= 0) continue;
+            limits[key] = Math.Clamp(pair.Value, 1, 1440);
+        }
+        config.CategoryLimits = limits;
     }
 
     public static string NormalizeProcessName(string? raw)
@@ -153,6 +163,53 @@ public static class RuleEvaluator
         return 0;
     }
 
+    /// <summary>Category assigned to the service behind a target (via its service id / group), or "" when unassigned.</summary>
+    public static string GetCategoryForService(AnchorConfig config, string? target)
+    {
+        var serviceId = ServiceId(config, target);
+        if (serviceId.Length == 0 || config.ServiceCategories is null) return "";
+        if (!config.ServiceCategories.TryGetValue(serviceId, out var category)) return "";
+        var name = (category ?? "").Trim();
+        return name == "未分类" ? "" : name;
+    }
+
+    /// <summary>Shared daily total limit (minutes) for a category; 0 = no category limit. "未分类" never has a limit.</summary>
+    public static int GetCategoryLimitMinutes(AnchorConfig config, string? category)
+    {
+        var name = (category ?? "").Trim();
+        if (name.Length == 0 || name == "未分类") return 0;
+        return config.CategoryLimits is not null && config.CategoryLimits.TryGetValue(name, out var minutes)
+            ? Math.Clamp(minutes, 0, 1440)
+            : 0;
+    }
+
+    /// <summary>Seconds counted toward a category's shared total: every app, site and merged service row assigned to it.</summary>
+    public static int GetCategoryUsedSeconds(AnchorConfig config, DailyUsage usage, string? category)
+    {
+        var name = (category ?? "").Trim();
+        if (name.Length == 0 || name == "未分类") return 0;
+        return BuildServiceUsage(config, usage)
+            .Where(r => string.Equals((r.Category ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
+            .Sum(r => r.UsedSeconds);
+    }
+
+    /// <summary>Today's usage per category (including 未分类) with shared limits, largest usage first — for totals and quota reminders.</summary>
+    public static List<CategoryUsageInfo> BuildCategoryUsage(AnchorConfig config, DailyUsage usage)
+    {
+        return BuildServiceUsage(config, usage)
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => new CategoryUsageInfo
+            {
+                Name = g.Key,
+                UsedSeconds = g.Sum(x => x.UsedSeconds),
+                LimitMinutes = GetCategoryLimitMinutes(config, g.Key),
+            })
+            .Where(c => c.UsedSeconds > 0)
+            .OrderByDescending(c => c.UsedSeconds)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
     public static bool TryParseClock(string? hhmm, out TimeSpan value)
     {
         value = default;
@@ -201,24 +258,80 @@ public static class RuleEvaluator
         var rule = FindAppRule(config, processName);
         var normalized = NormalizeProcessName(processName);
         var target = "app:" + normalized;
+        RuleDecision own;
         if (rule is null || !rule.Enabled)
-            return Allowed(target, rule?.DisplayName ?? "", 0, 0);
-        var used = GetCombinedUsedSeconds(config, usage, target);
-        var limitMinutes = GetEffectiveLimitMinutes(config, target);
-        return Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+        {
+            own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
+        }
+        else
+        {
+            var used = GetCombinedUsedSeconds(config, usage, target);
+            var limitMinutes = GetEffectiveLimitMinutes(config, target);
+            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+        }
+        return ApplyCategoryLimit(config, usage, target, own, now);
     }
 
     public static RuleDecision EvaluateSite(AnchorConfig config, DailyUsage usage, string? hostOrDomain, DateTime now)
     {
         var rule = FindSiteRule(config, hostOrDomain);
         var host = NormalizeDomain(hostOrDomain);
+        RuleDecision own;
         if (rule is null || !rule.Enabled)
-            return Allowed("site:" + host, rule?.DisplayName ?? "", 0, 0);
-        var domain = NormalizeDomain(rule.Domain);
-        var target = "site:" + domain;
-        var used = GetCombinedUsedSeconds(config, usage, target);
-        var limitMinutes = GetEffectiveLimitMinutes(config, target);
-        return Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+        {
+            own = Allowed("site:" + host, rule?.DisplayName ?? "", 0, 0);
+        }
+        else
+        {
+            var domain = NormalizeDomain(rule.Domain);
+            var target = "site:" + domain;
+            var used = GetCombinedUsedSeconds(config, usage, target);
+            var limitMinutes = GetEffectiveLimitMinutes(config, target);
+            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+        }
+        return ApplyCategoryLimit(config, usage, own.Target, own, now);
+    }
+
+    private static DateTime? ActiveGrantUntil(DailyUsage usage, string grantKey, string target, DateTime now)
+    {
+        if (usage.UnlockGrants.TryGetValue(grantKey, out var until) && until > now) return until;
+        if (grantKey != target && usage.UnlockGrants.TryGetValue(target, out until) && until > now) return until;
+        return null;
+    }
+
+    /// <summary>
+    /// A category's shared daily limit is an extra quota on top of each service's own rule and applies even when the
+    /// service has no rule or its rule is disabled. A per-service (or merged-group) unlock grant bypasses it for that
+    /// service only; the category total keeps accumulating, so the other members remain blocked.
+    /// </summary>
+    private static RuleDecision ApplyCategoryLimit(AnchorConfig config, DailyUsage usage, string target, RuleDecision own, DateTime now)
+    {
+        if (!own.Allowed) return own;
+        var category = GetCategoryForService(config, target);
+        var limitMinutes = GetCategoryLimitMinutes(config, category);
+        if (limitMinutes <= 0) return own;
+        var grantUntil = ActiveGrantUntil(usage, GrantKey(config, target), target, now);
+        if (grantUntil.HasValue)
+        {
+            if (own.ActiveUnlock) return own;
+            // The service has no enabled rule of its own (or none at all): surface the active grant explicitly.
+            return new RuleDecision
+            {
+                Allowed = true, Code = DecisionCode.Allowed, Target = target,
+                RuleName = string.IsNullOrWhiteSpace(own.RuleName) ? category : own.RuleName,
+                UsedSeconds = own.UsedSeconds, LimitSeconds = own.LimitSeconds, RemainingSeconds = own.RemainingSeconds,
+                ActiveUnlock = true, UnlockUntil = grantUntil,
+            };
+        }
+        var used = GetCategoryUsedSeconds(config, usage, category);
+        var limitSeconds = limitMinutes * 60;
+        if (used < limitSeconds) return own;
+        return new RuleDecision
+        {
+            Allowed = false, Code = DecisionCode.CategoryLimitReached, Target = target, RuleName = category,
+            Message = "这个分类今天的使用总限额已经用完",
+            UsedSeconds = used, LimitSeconds = limitSeconds, RemainingSeconds = 0,
+        };
     }
 
     private static RuleDecision Evaluate(

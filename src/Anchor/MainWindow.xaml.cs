@@ -351,7 +351,7 @@ public partial class MainWindow : Window
         };
     }
 
-    private static string UsageKindText(ServiceUsageInfo row)
+    private static string UsageKindText(ServiceUsageInfo row, int categoryLimitMinutes)
     {
         var kind = row.KindLabel;
         if (row.GroupKey.Length > 0) kind += " · 同组已合并";
@@ -359,6 +359,7 @@ public partial class MainWindow : Window
         else if (!row.Enabled) kind += " · 规则未启用";
         else if (row.LimitMinutes > 0) kind += $" · 今日限额 {row.LimitMinutes} 分钟";
         else kind += " · 不限时长";
+        if (categoryLimitMinutes > 0) kind += $" · 分类总限额 {categoryLimitMinutes} 分钟";
         return kind;
     }
 
@@ -374,6 +375,8 @@ public partial class MainWindow : Window
         foreach (var c in cfg.UsageCategories ?? new List<string>()) Add(c);
         if (cfg.ServiceCategories is not null)
             foreach (var c in cfg.ServiceCategories.Values) Add(c);
+        if (cfg.CategoryLimits is not null)
+            foreach (var c in cfg.CategoryLimits.Keys) Add(c);
         if (desired.SequenceEqual(_categoryOptions, StringComparer.Ordinal)) return;
         _categoryOptions.Clear();
         foreach (var c in desired) _categoryOptions.Add(c);
@@ -416,28 +419,29 @@ public partial class MainWindow : Window
             else if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)) name = FriendlyUsageName(row.ServiceId[4..]);
             else if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) name = row.ServiceId[5..];
             else name = row.Name;
-            vm.Update(name, UsageKindText(row), row.UsedSeconds, row.Category);
+            vm.Update(name, UsageKindText(row, RuleEvaluator.GetCategoryLimitMinutes(cfg, row.Category)), row.UsedSeconds, row.Category);
         }
 
         UsageDetailSummary.Text = rows.Count > 0 ? $"{rows.Count} 项 · 含未设限软件" : "";
         UsageDetailEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        var totals = rows
-            .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Select(g => (Name: g.Key, Seconds: g.Sum(x => x.UsedSeconds)))
-            .Where(t => t.Seconds > 0)
-            .OrderByDescending(t => t.Seconds)
-            .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var signature = string.Join("|", totals.Select(t => $"{t.Name}={t.Seconds}"));
+        // Same aggregation the guard uses for category limits, including that category's shared limit.
+        var totals = RuleEvaluator.BuildCategoryUsage(cfg, usage);
+        var signature = string.Join("|", totals.Select(t => $"{t.Name}={t.UsedSeconds}/{t.LimitMinutes}"));
         if (signature != _categoryTotalsSignature)
         {
             _categoryTotalsSignature = signature;
             _categoryTotals.Clear();
             foreach (var t in totals)
-                _categoryTotals.Add(new CategoryTotalVm { Name = t.Name, TimeText = RuleVm.FormatMinutes(t.Seconds) });
+                _categoryTotals.Add(new CategoryTotalVm
+                {
+                    Name = t.Name,
+                    TimeText = t.LimitMinutes > 0
+                        ? $"{RuleVm.FormatMinutes(t.UsedSeconds)} / {t.LimitMinutes} 分钟"
+                        : RuleVm.FormatMinutes(t.UsedSeconds),
+                });
         }
-        var totalSeconds = rows.Sum(r => r.UsedSeconds);
+        var totalSeconds = totals.Sum(t => t.UsedSeconds);
         CategoryTotalsSummary.Text = totals.Count > 0 ? $"共 {totals.Count} 类 · 合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
         CategoryTotalsEmpty.Visibility = totals.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -689,6 +693,10 @@ public partial class MainWindow : Window
             ReminderSoundCheck.IsChecked = latest.ReminderSound;
             ReminderSavedText.Text = "";
             UsageCategoriesBox.Text = string.Join(", ", latest.UsageCategories ?? new List<string>());
+            CategoryLimitsBox.Text = string.Join(Environment.NewLine,
+                (latest.CategoryLimits ?? new Dictionary<string, int>())
+                    .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                    .Select(p => $"{p.Key}={p.Value}"));
             UsageCategoriesSavedText.Text = "";
         }));
     }
@@ -751,15 +759,54 @@ public partial class MainWindow : Window
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(30)
                 .ToList();
+
+            var limits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var badLines = new List<string>();
+            foreach (var rawLine in (CategoryLimitsBox.Text ?? "").Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0) continue;
+                var separator = line.IndexOfAny(new[] { '=', '＝', ':', '：' });
+                if (separator <= 0)
+                {
+                    badLines.Add(line);
+                    continue;
+                }
+                var name = line[..separator].Trim();
+                var valueText = line[(separator + 1)..].Trim();
+                if (name.Length == 0 || name == "未分类" || !int.TryParse(valueText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) || minutes < 0)
+                {
+                    badLines.Add(line);
+                    continue;
+                }
+                if (minutes == 0) continue; // 0 or a removed line = no category limit
+                if (name.Length > 30) name = name[..30];
+                limits[name] = Math.Min(minutes, 1440);
+            }
+            if (badLines.Count > 0)
+            {
+                UsageCategoriesSavedText.Foreground = (Brush)FindResource("DangerBrush");
+                UsageCategoriesSavedText.Text = $"总限额格式不对：{badLines[0]}（应为“分类名=分钟”，例如 娱乐=60）";
+                return;
+            }
+
             _service.UpdateConfig(cfg =>
             {
                 cfg.UsageCategories = parts.Count > 0
                     ? parts
                     : new List<string> { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
+                cfg.CategoryLimits = limits;
+                // Make sure a category that has a limit is also offered in the per-row category menu.
+                foreach (var name in limits.Keys)
+                    if (!cfg.UsageCategories.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase)))
+                        cfg.UsageCategories.Add(name);
             });
             UsageCategoriesBox.Text = string.Join(", ", _service.Config.UsageCategories);
+            CategoryLimitsBox.Text = string.Join(Environment.NewLine,
+                _service.Config.CategoryLimits.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => $"{p.Key}={p.Value}"));
             UsageCategoriesSavedText.Foreground = (Brush)FindResource("SuccessBrush");
-            UsageCategoriesSavedText.Text = parts.Count > 0 ? $"已保存 {parts.Count} 个分类" : "已恢复默认分类";
+            UsageCategoriesSavedText.Text = (parts.Count > 0 ? $"已保存 {_service.Config.UsageCategories.Count} 个分类" : "已恢复默认分类")
+                                            + (_service.Config.CategoryLimits.Count > 0 ? $"，{_service.Config.CategoryLimits.Count} 个分类设有总限额" : "，未设置分类总限额");
             RefreshDashboard();
         }
         catch (Exception ex)

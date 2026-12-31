@@ -1680,6 +1680,182 @@ Test("final three-minute quota reminder boundary", () =>
     False(RuleEvaluator.IsQuotaFinalStretch(-5, 30));
 });
 
+Test("category total limit blocks every assigned app and site, including apps with no rule", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "category-quota");
+    EnableApp(svc, "game1.exe", 0);
+    EnableApp(svc, "game2.exe", 0);
+    EnableApp(svc, "study.exe", 0);
+    EnableSite(svc, "game3.com", "游戏站", 0);
+    svc.UpdateConfig(c =>
+    {
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["app:game1.exe"] = "游戏",
+            ["app:game2.exe"] = "游戏",
+            ["site:game3.com"] = "游戏",
+            ["app:gamefree.exe"] = "游戏", // no rule at all, only a category
+            ["app:study.exe"] = "学习",
+        };
+        c.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["游戏"] = 5 };
+    });
+    for (var i = 0; i < 20; i++) svc.RecordAppTick("game1.exe", 5); // 100 s
+    for (var i = 0; i < 4; i++) svc.RecordAppTick("game2.exe", 5); // 20 s
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("game3.com", 5); // 60 s
+    for (var i = 0; i < 10; i++) svc.RecordAppTick("study.exe", 5); // 50 s in another category
+    svc.Usage.AppSeconds["gamefree.exe"] = 120; // 300 s total in 游戏 = the 5-minute category limit
+    svc.Usage.AppSeconds["notepad.exe"] = 7; // uncategorized usage
+
+    var g1 = svc.GetAppDecision("game1.exe");
+    False(g1.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, g1.Code);
+    Eq("游戏", g1.RuleName);
+    Eq(300, g1.UsedSeconds);
+    Eq(300, g1.LimitSeconds);
+    True(g1.Message.Contains("分类"));
+
+    var free = svc.GetAppDecision("gamefree.exe");
+    False(free.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, free.Code);
+    Eq("app:gamefree.exe", free.Target);
+    Eq("游戏", free.RuleName);
+
+    var g2 = svc.GetAppDecision("game2.exe");
+    False(g2.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, g2.Code);
+
+    var g3 = svc.GetSiteDecision("game3.com");
+    False(g3.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, g3.Code);
+    Eq("site:game3.com", g3.Target);
+
+    True(svc.GetAppDecision("study.exe").Allowed); // its own category has no total limit
+    True(svc.GetAppDecision("notepad.exe").Allowed); // uncategorized stays unrestricted
+    Eq("", RuleEvaluator.GetCategoryForService(svc.Config, "app:notepad.exe"));
+    Eq("游戏", RuleEvaluator.GetCategoryForService(svc.Config, "site:game3.com"));
+
+    var categories = RuleEvaluator.BuildCategoryUsage(svc.Config, svc.Usage);
+    var game = categories.Single(c => c.Name == "游戏");
+    Eq(300, game.UsedSeconds);
+    Eq(5, game.LimitMinutes);
+    var study = categories.Single(c => c.Name == "学习");
+    Eq(50, study.UsedSeconds);
+    Eq(0, study.LimitMinutes);
+    var uncategorized = categories.Single(c => c.Name == "未分类");
+    True(uncategorized.UsedSeconds > 0);
+    Eq(0, uncategorized.LimitMinutes);
+
+    // Disabling the service's own rule does not exempt it from its category's shared total limit.
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.AppRules.Where(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "game1.exe")) r.Enabled = false;
+    });
+    var disabledOwn = svc.GetAppDecision("game1.exe");
+    False(disabledOwn.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, disabledOwn.Code);
+
+    // Raising the category limit above the total lets every member through again.
+    svc.UpdateConfig(c => c.CategoryLimits["游戏"] = 6);
+    True(svc.GetAppDecision("game1.exe").Allowed);
+    True(svc.GetAppDecision("game2.exe").Allowed);
+    True(svc.GetAppDecision("gamefree.exe").Allowed);
+    True(svc.GetSiteDecision("game3.com").Allowed);
+
+    // Category limit sanitizing: trim names, clamp 1..1440, drop zero/negative/未分类 entries.
+    svc.UpdateConfig(c =>
+    {
+        c.CategoryLimits = new Dictionary<string, int>
+        {
+            [" 娱乐 "] = 2000, ["零"] = 0, ["负"] = -5, ["未分类"] = 10,
+        };
+    });
+    Eq(1440, svc.Config.CategoryLimits["娱乐"]);
+    Eq(1, svc.Config.CategoryLimits.Count);
+    Eq(0, RuleEvaluator.GetCategoryLimitMinutes(svc.Config, "未分类"));
+});
+
+Test("category limit: unlocking one service only releases that service and works for apps without rules", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "category-unlock");
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 2; c.UnlockDurationMinutes = 10; });
+    EnableApp(svc, "game1.exe", 0);
+    svc.UpdateConfig(c =>
+    {
+        c.ServiceCategories["app:game1.exe"] = "游戏";
+        c.ServiceCategories["app:gamefree.exe"] = "游戏";
+        c.CategoryLimits["游戏"] = 1;
+    });
+    for (var i = 0; i < 6; i++) svc.RecordAppTick("game1.exe", 5); // 30 s
+    svc.Usage.AppSeconds["gamefree.exe"] = 30; // 60 s total = the 1-minute category limit
+    False(svc.GetAppDecision("game1.exe").Allowed);
+    Eq(DecisionCode.CategoryLimitReached, svc.GetAppDecision("gamefree.exe").Code);
+
+    var start = svc.StartUnlock("app:gamefree.exe");
+    True(start.Success);
+    var done = svc.CompleteUnlockWithoutAi("app:gamefree.exe", "要查一段教程里的答案，五分钟够用。");
+    True(done.Success);
+    Eq("app:gamefree.exe", done.Target);
+
+    var freeDuring = svc.GetAppDecision("gamefree.exe");
+    True(freeDuring.Allowed);
+    True(freeDuring.ActiveUnlock);
+    Eq(clock.Now.AddMinutes(10), freeDuring.UnlockUntil!.Value);
+    // The grant is per requested service: the rest of the category remains blocked.
+    var otherDuring = svc.GetAppDecision("game1.exe");
+    False(otherDuring.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, otherDuring.Code);
+    Eq(1, svc.TicketsRemaining);
+    var active = svc.ActiveUnlockGrants();
+    Eq(1, active.Count);
+    Eq("app:gamefree.exe", active[0].Target);
+
+    clock.Now = clock.Now.AddMinutes(10);
+    Eq(DecisionCode.CategoryLimitReached, svc.GetAppDecision("gamefree.exe").Code);
+    Eq(0, svc.ActiveUnlockGrants().Count);
+});
+
+Test("AI negotiation for a category-blocked service receives the shared category quota context", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("只给 5 分钟。", minutes: 5));
+    var svc = NewService(clock, "category-ai", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    svc.UpdateConfig(c =>
+    {
+        c.ServiceCategories["app:gamefree.exe"] = "游戏";
+        c.CategoryLimits["游戏"] = 1;
+    });
+    for (var i = 0; i < 12; i++) svc.RecordAppTick("gamefree.exe", 5); // 60 s = limit
+    Eq(DecisionCode.CategoryLimitReached, svc.GetAppDecision("gamefree.exe").Code);
+    True(svc.StartUnlock("app:gamefree.exe").Success);
+
+    var reply = svc.NegotiateAsync("app:gamefree.exe", "要查课程作业里的一个公式，大概 5 分钟。").GetAwaiter().GetResult();
+    True(reply.Success);
+    True(reply.HasOffer);
+    Eq(1, judge.Calls.Count);
+    var call = judge.Calls[0];
+    True(call.ContextNote.Contains("「游戏」分类"));
+    True(call.ContextNote.Contains("分类每日总限额"));
+    True(call.ContextNote.Contains("当前拦截来自分类总限额"));
+    Eq("应用", call.TargetKind);
+    Eq("游戏", call.TargetName);
+    Eq(1, call.LimitMinutes); // the category quota, not the app's own (unlimited) rule, is the binding limit
+    Eq(60, call.UsedSeconds);
+
+    var accepted = svc.AcceptNegotiationOffer("app:gamefree.exe");
+    True(accepted.Success);
+    Eq(5, accepted.DurationMinutes);
+    var during = svc.GetAppDecision("gamefree.exe");
+    True(during.Allowed);
+    True(during.ActiveUnlock);
+    clock.Now = clock.Now.AddMinutes(5);
+    Eq(DecisionCode.CategoryLimitReached, svc.GetAppDecision("gamefree.exe").Code);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

@@ -208,5 +208,41 @@ public sealed class ForegroundGuard : IDisposable
                     $"「{row.Name}」今天的额度已用 {percent}%，还剩 {leftText}。到 100% 后会进入拦截，趁现在保存并收尾吧。");
             }
         }
+
+        // Category total limits are shared quotas on their own; warn once for the category total as well.
+        foreach (var cat in RuleEvaluator.BuildCategoryUsage(cfg, usage))
+        {
+            if (cat.LimitMinutes <= 0 || cat.UsedSeconds <= 0) continue;
+            var limitSeconds = cat.LimitMinutes * 60;
+            if (cat.UsedSeconds >= limitSeconds) continue;
+            var remaining = limitSeconds - cat.UsedSeconds;
+            var key = datePrefix + "category:" + cat.Name;
+            var percentDue = threshold > 0
+                             && !_remindedFinalQuota.Contains(key)
+                             && cat.UsedSeconds * 100L >= (long)limitSeconds * threshold
+                             && !_remindedQuota.Contains(key);
+            var finalDue = RuleEvaluator.IsQuotaFinalStretch(cat.UsedSeconds, cat.LimitMinutes) && !_remindedFinalQuota.Contains(key);
+            if (!percentDue && !finalDue) continue;
+            if (percentDue) _remindedQuota.Add(key);
+            if (finalDue) _remindedFinalQuota.Add(key);
+            var percent = Math.Min(99, (int)Math.Floor(cat.UsedSeconds * 100.0 / limitSeconds));
+            var leftText = FormatRemaining(TimeSpan.FromSeconds(remaining)).Replace("约 ", "");
+            const string suffix = "到 100% 后这个分类里的应用和网站都会被拦截";
+            if (percentDue && finalDue)
+            {
+                _app.NotifyTray($"锚点 · 「{cat.Name}」分类额度快用完了",
+                    $"「{cat.Name}」分类今天已用 {percent}%，只剩 {leftText}。{suffix}，趁现在保存并收尾吧。");
+            }
+            else if (finalDue)
+            {
+                _app.NotifyTray($"锚点 · 「{cat.Name}」分类只剩 3 分钟",
+                    $"「{cat.Name}」分类今天只剩 {leftText}。{suffix}，记得保存并收尾。");
+            }
+            else
+            {
+                _app.NotifyTray($"锚点 · 「{cat.Name}」分类额度快用完了",
+                    $"「{cat.Name}」分类今天已用 {percent}%，还剩 {leftText}。{suffix}，趁现在保存并收尾吧。");
+            }
+        }
     }
 }

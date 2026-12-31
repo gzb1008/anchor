@@ -21,8 +21,8 @@
 • 扩展工具栏弹窗显示连接状态、今日剩余解锁券、已启用网站规则数量以及统一夜间禁用状态。
 
 【使用要求】
-• 需要 Windows 10/11 x64，以及同时安装并运行「锚点 Anchor」桌面版（v0.2.0 或更高）。
-• 桌面版下载与源码：https://github.com/gzb1008/anchor/releases/tag/v0.2.0
+• 需要 Windows 10/11 x64，以及同时安装并运行「锚点 Anchor」桌面版（v0.2.1 或更高）。
+• 桌面版下载与源码：https://github.com/gzb1008/anchor/releases/tag/v0.2.1
 • 在浏览器中打开该网站时，请保持扩展启用；桌面版安装后在「设置」里可按需开启开机自启。
 
 【隐私与权限】
@@ -45,7 +45,7 @@
 - 主页：https://github.com/gzb1008/anchor
 - 隐私政策：https://gzb1008.github.io/anchor/privacy.html
 - 支持：https://github.com/gzb1008/anchor/issues
-- 桌面版下载：https://github.com/gzb1008/anchor/releases/tag/v0.2.0
+- 桌面版下载：https://github.com/gzb1008/anchor/releases/tag/v0.2.1
 
 ## 关键词 / 标签（按平台实际字段选用）
 

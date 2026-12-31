@@ -49,7 +49,7 @@
   </div>
 
   <h1>隐私政策与扩展权限说明</h1>
-  <p class="meta">适用产品：锚点 Anchor 桌面应用（Windows）与「锚点 Anchor · 网站守护」浏览器扩展（Edge / Chrome，Manifest V3） · 生效日期 / 最后更新：2026-12-31</p>
+  <p class="meta">适用产品：锚点 Anchor 桌面应用（Windows）与「锚点 Anchor · 网站守护」浏览器扩展（Edge / Chrome，Manifest V3） · 生效日期 / 最后更新：2027-01-01</p>
 
   <div class="toc">
     <a href="#summary">摘要</a>
@@ -70,7 +70,7 @@
     <h2>1. 桌面端在本机保存哪些数据</h2>
     <p>锚点桌面程序的数据保存在 <code>%LOCALAPPDATA%\Anchor</code>，不可写时回退到程序同级的 <code>data\</code>（也可用 <code>--data-dir</code> 指定）。这些数据不会上传到开发者或任何云服务：</p>
     <ul>
-      <li><code>config.json</code>：应用/网站规则（含可选的服务合并分组）、解锁券与夜间禁用设置、开机自启开关、置顶提醒设置、使用统计分类列表以及每个软件/网站/服务组选择的分类；如果启用 AI，还包括你填写并选择保存在本机的 API 地址、模型名、最多协商轮数与 API Key（<strong>明文保存在本机文件</strong>，也可留空改用环境变量 <code>ANCHOR_AI_API_KEY</code>）。</li>
+      <li><code>config.json</code>：应用/网站规则（含可选的服务合并分组）、解锁券与夜间禁用设置、开机自启开关、置顶提醒设置、使用统计分类列表、每个软件/网站/服务组选择的分类以及各分类的每日总限额；如果启用 AI，还包括你填写并选择保存在本机的 API 地址、模型名、最多协商轮数与 API Key（<strong>明文保存在本机文件</strong>，也可留空改用环境变量 <code>ANCHOR_AI_API_KEY</code>）。</li>
       <li><code>usage\usage-YYYY-MM-DD.json</code>：当天各应用进程/网站的累计活跃秒数、生效中的解锁与拦截次数，以及解锁记录（时间、对象、你写的理由、实际分钟数、可选的 AI 评语与模型名）。</li>
       <li><code>anchor.log</code>：本机运行与错误日志（规则命中的目标名、状态码、提醒记录等），不写入 API Key。</li>
     </ul>
@@ -139,7 +139,7 @@
 
   <footer>
     <span>锚点 Anchor · MIT License · 本页面由 GitHub Pages 托管</span>
-    <span>最后更新：2026-12-31</span>
+    <span>最后更新：2027-01-01</span>
   </footer>
 </main>
 </body>

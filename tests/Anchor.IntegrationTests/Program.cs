@@ -40,7 +40,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.2.0", h.GetProperty("version").GetString());
+    Eq("0.2.1", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -529,6 +529,59 @@ Test("HTTP heartbeat reports night lock, an active grant bypasses it past midnig
     Eq("allowed", afterDisable.GetProperty("code").GetString());
     var rulesAfter = await ReadJson(await f.Client.GetAsync("/api/rules"));
     False(rulesAfter.GetProperty("nightLock").GetProperty("enabled").GetBoolean());
+});
+
+Test("HTTP category total limit blocks all assigned sites and a per-service unlock releases only one", async () =>
+{
+    using var f = new ApiFixture("category-http");
+    EnableSite(f.Service, "youtube.com", 0);
+    EnableSite(f.Service, "bilibili.com", 0);
+    f.Service.UpdateConfig(c =>
+    {
+        c.ServiceCategories["site:youtube.com"] = "娱乐";
+        c.ServiceCategories["site:bilibili.com"] = "娱乐";
+        c.CategoryLimits["娱乐"] = 1; // 60 seconds shared by both sites
+    });
+
+    var first = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 30 })));
+    True(first.GetProperty("allowed").GetBoolean());
+    var second = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 30 })));
+    False(second.GetProperty("allowed").GetBoolean());
+    Eq("category", second.GetProperty("code").GetString());
+    Eq("site:youtube.com", second.GetProperty("target").GetString());
+    Eq("娱乐", second.GetProperty("ruleName").GetString());
+    Eq(60, second.GetProperty("usedSeconds").GetInt32());
+    Eq(60, second.GetProperty("limitSeconds").GetInt32());
+    True(second.GetProperty("message").GetString()!.Contains("分类"));
+
+    // Another site in the same category is blocked by the shared total, even with zero own limit.
+    var otherBlocked = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "bilibili.com", seconds = 0 })));
+    False(otherBlocked.GetProperty("allowed").GetBoolean());
+    Eq("category", otherBlocked.GetProperty("code").GetString());
+    Eq("site:bilibili.com", otherBlocked.GetProperty("target").GetString());
+
+    // Unlocking bilibili only lifts bilibili; youtube stays blocked by the same category total.
+    var start = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:bilibili.com" })));
+    True(start.GetProperty("success").GetBoolean());
+    var unlocked = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new { target = "site:bilibili.com", reason = "看完教程结尾" })));
+    True(unlocked.GetProperty("success").GetBoolean());
+    var biliDuring = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "bilibili.com", seconds = 0 })));
+    True(biliDuring.GetProperty("allowed").GetBoolean());
+    True(biliDuring.GetProperty("activeUnlock").GetBoolean());
+    var youtubeDuring = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 0 })));
+    False(youtubeDuring.GetProperty("allowed").GetBoolean());
+    Eq("category", youtubeDuring.GetProperty("code").GetString());
+    var health = await ReadJson(await f.Client.GetAsync("/api/health"));
+    Eq(1, health.GetProperty("ticketsRemaining").GetInt32());
+
+    // Usage keeps accumulating while unlocked; once the grant expires the category blocks again.
+    var biliWhileGranted = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "bilibili.com", seconds = 10 })));
+    True(biliWhileGranted.GetProperty("allowed").GetBoolean());
+    f.Clock.Now = f.Clock.Now.AddMinutes(1);
+    var biliExpired = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "bilibili.com", seconds = 0 })));
+    False(biliExpired.GetProperty("allowed").GetBoolean());
+    Eq("category", biliExpired.GetProperty("code").GetString());
+    Eq(70, biliExpired.GetProperty("usedSeconds").GetInt32());
 });
 
 // ---------- runner ----------

@@ -35,7 +35,7 @@ Copy-Item (Join-Path $root 'LICENSE') $appDir -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $appDir 'screenshots') | Out-Null
 Copy-Item (Join-Path $root 'docs\screenshots\*.png') (Join-Path $appDir 'screenshots') -Force
 
-$zip = Join-Path $dist 'Anchor-v0.2.0-win-x64.zip'
+$zip = Join-Path $dist 'Anchor-v0.2.1-win-x64.zip'
 if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path $appDir -DestinationPath $zip -CompressionLevel Optimal -Force
 
@@ -51,7 +51,7 @@ $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
 $exeHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $appDir 'Anchor.exe')).Hash.ToLower()
 $checksumFile = Join-Path $dist 'SHA256SUMS.txt'
 @(
-    "$zipHash  Anchor-v0.2.0-win-x64.zip",
+    "$zipHash  Anchor-v0.2.1-win-x64.zip",
     "$exeHash  Anchor/Anchor.exe"
 ) | Set-Content -Encoding ASCII -LiteralPath $checksumFile
 Write-Host "Checksums:      $checksumFile"
