@@ -8,6 +8,22 @@
         Closing="Window_Closing" Loaded="Window_Loaded" UseLayoutRounding="True"
         SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Display">
 
+    <Window.Resources>
+        <DataTemplate x:Key="CategoryLimitChipTemplate" DataType="{x:Type vm:CategoryLimitVm}">
+            <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="10" Padding="10,6" Margin="0,0,8,8"
+                    BorderBrush="#24313E" BorderThickness="1">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <TextBox Text="{Binding LimitText, UpdateSourceTrigger=PropertyChanged}" Width="54" Height="30" Margin="10,0,0,0"
+                             Style="{StaticResource InputBox}" FontSize="12.5" TextAlignment="Right" Padding="4,0" VerticalContentAlignment="Center"
+                             ToolTip="这个分类每天的共享总限额（分钟）；0 或留空表示不限"/>
+                    <TextBlock Text="分钟" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="5,0,0,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding UsageText}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+    </Window.Resources>
+
     <Border Margin="16" CornerRadius="20" Background="{StaticResource BgBrush}" BorderBrush="#22303D" BorderThickness="1">
         <Border.Effect>
             <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.5" Color="#000000"/>
@@ -68,7 +84,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.2.1 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.2.2 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -312,6 +328,24 @@
                                 <Button Style="{StaticResource PrimaryButton}" Content="+ 添加应用规则" HorizontalAlignment="Left" Click="AddApp_Click"/>
                                 <TextBlock x:Name="AppRulesSummary" Foreground="{StaticResource MutedBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+                            <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="分类总限额（共享）" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                    <TextBlock Text="给分类设每日总时长：归入这个分类的所有应用和网站（包括没有单独规则的）今天的用时相加，到限额后它们全部被拦截；0 或留空表示不限。规则卡片上的分类标签可以点开改分类。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap" LineHeight="18"/>
+                                    <ItemsControl x:Name="AppCategoryLimitsList" Margin="0,10,0,0" ItemTemplate="{StaticResource CategoryLimitChipTemplate}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                        <Button Style="{StaticResource SmallGhostButton}" Content="保存分类总限额" Click="SaveCategoryLimits_Click"/>
+                                        <TextBlock x:Name="AppCategoryLimitsSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                             <ItemsControl x:Name="AppRulesList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:RuleVm}">
@@ -323,6 +357,8 @@
                                                         <Border Background="#0E161D" CornerRadius="6" Padding="8,3" Margin="11,0,0,0" VerticalAlignment="Center">
                                                             <TextBlock Text="{Binding TargetHint}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
                                                         </Border>
+                                                        <Button Style="{StaticResource SmallGhostButton}" Content="{Binding CategoryText}" Margin="8,0,0,0" Height="24" Padding="9,0" FontSize="11"
+                                                                Foreground="{StaticResource AccentSoftBrush}" Click="RuleCategory_Click" ToolTip="点击修改这条规则所属的分类；这个分类的每日总限额在页面顶部设置"/>
                                                     </StackPanel>
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                                         <Border Background="{Binding StatusBackground}" CornerRadius="6" Padding="9,4" Margin="0,0,13,0" VerticalAlignment="Center">
@@ -375,6 +411,24 @@
                                 <Button Style="{StaticResource PrimaryButton}" Content="+ 添加网站规则" HorizontalAlignment="Left" Click="AddSite_Click"/>
                                 <TextBlock x:Name="SiteRulesSummary" Foreground="{StaticResource MutedBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+                            <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="分类总限额（共享）" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                    <TextBlock Text="给分类设每日总时长：归入这个分类的所有应用和网站（包括没有单独规则的）今天的用时相加，到限额后它们全部被拦截；0 或留空表示不限。规则卡片上的分类标签可以点开改分类。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap" LineHeight="18"/>
+                                    <ItemsControl x:Name="SiteCategoryLimitsList" Margin="0,10,0,0" ItemTemplate="{StaticResource CategoryLimitChipTemplate}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+                                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                        <Button Style="{StaticResource SmallGhostButton}" Content="保存分类总限额" Click="SaveCategoryLimits_Click"/>
+                                        <TextBlock x:Name="SiteCategoryLimitsSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="11.5" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                             <ItemsControl x:Name="SiteRulesList">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:RuleVm}">
@@ -386,6 +440,8 @@
                                                         <Border Background="#0E161D" CornerRadius="6" Padding="8,3" Margin="11,0,0,0" VerticalAlignment="Center">
                                                             <TextBlock Text="{Binding TargetHint}" FontFamily="Cascadia Mono, Consolas" FontSize="11.5" Foreground="{StaticResource MutedBrush}"/>
                                                         </Border>
+                                                        <Button Style="{StaticResource SmallGhostButton}" Content="{Binding CategoryText}" Margin="8,0,0,0" Height="24" Padding="9,0" FontSize="11"
+                                                                Foreground="{StaticResource AccentSoftBrush}" Click="RuleCategory_Click" ToolTip="点击修改这条规则所属的分类；这个分类的每日总限额在页面顶部设置"/>
                                                     </StackPanel>
                                                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                                                         <Border Background="{Binding StatusBackground}" CornerRadius="6" Padding="9,4" Margin="0,0,13,0" VerticalAlignment="Center">
@@ -741,7 +797,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.2.1 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.2.2 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

@@ -32,6 +32,7 @@ public sealed class RuleVm : INotifyPropertyChanged
     private double _progressPercent;
     private bool _enabled;
     private Visibility _progressVisibility = Visibility.Visible;
+    private string _category = "";
 
     public RuleVm(string id, bool isSite, Action<RuleVm, bool>? toggleRequested = null)
     {
@@ -44,6 +45,7 @@ public sealed class RuleVm : INotifyPropertyChanged
     public bool IsSite { get; }
     public Action<RuleVm, bool>? ToggleRequested { get; }
     public string KindLabel => IsSite ? "网站" : "应用";
+    public string CategoryText => "分类 · " + (string.IsNullOrWhiteSpace(_category) ? "未分类" : _category);
     public string TargetHint => _target;
     public string Name => _name;
     public string UsageLine => _usageLine;
@@ -154,6 +156,14 @@ public sealed class RuleVm : INotifyPropertyChanged
         OnPropertyChanged(nameof(ProgressVisibility));
     }
 
+    public void UpdateCategory(string? category)
+    {
+        var next = string.IsNullOrWhiteSpace(category) ? "" : category.Trim();
+        if (_category == next) return;
+        _category = next;
+        OnPropertyChanged(nameof(CategoryText));
+    }
+
     public static string FormatMinutes(int seconds)
     {
         if (seconds <= 0) return "0 分钟";
@@ -254,4 +264,56 @@ public sealed class CategoryTotalVm
 {
     public string Name { get; init; } = "";
     public string TimeText { get; init; } = "";
+}
+
+/// <summary>One editable category-total-limit chip shown on the app/site rules pages (both pages share the same VMs).</summary>
+public sealed class CategoryLimitVm : INotifyPropertyChanged
+{
+    private readonly Action _edited;
+    private string _limitText = "0";
+    private string _usageText = "";
+
+    public CategoryLimitVm(string name, Action edited)
+    {
+        Name = name;
+        _edited = edited;
+    }
+
+    public string Name { get; }
+    public string UsageText => _usageText;
+
+    public string LimitText
+    {
+        get => _limitText;
+        set
+        {
+            var next = value ?? "";
+            if (_limitText == next) return;
+            _limitText = next;
+            OnPropertyChanged();
+            _edited();
+        }
+    }
+
+    /// <summary>Programmatic refresh from saved config: does not mark the editor dirty.</summary>
+    public void SetFromConfig(int limitMinutes)
+    {
+        var next = limitMinutes > 0 ? limitMinutes.ToString() : "0";
+        if (_limitText == next) return;
+        _limitText = next;
+        OnPropertyChanged(nameof(LimitText));
+    }
+
+    public void UpdateUsage(int usedSeconds, int limitMinutes)
+    {
+        var used = RuleVm.FormatMinutes(usedSeconds);
+        var next = limitMinutes > 0 ? $"今日 {used} / {limitMinutes} 分钟" : $"今日 {used} · 不限";
+        if (_usageText == next) return;
+        _usageText = next;
+        OnPropertyChanged(nameof(UsageText));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }

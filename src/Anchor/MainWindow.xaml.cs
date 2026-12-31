@@ -24,8 +24,10 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<UnlockVm> _unlockVms = new();
     private readonly ObservableCollection<UsageVm> _usageVms = new();
     private readonly ObservableCollection<CategoryTotalVm> _categoryTotals = new();
+    private readonly ObservableCollection<CategoryLimitVm> _categoryLimitVms = new();
     private readonly ObservableCollection<string> _categoryOptions = new();
     private string _categoryTotalsSignature = "";
+    private bool _categoryLimitDirty;
     private bool _loaded;
     private bool _suppressAutoStart;
     private string _currentSection = "overview";
@@ -44,6 +46,8 @@ public partial class MainWindow : Window
         UnlockRecordsList.ItemsSource = _unlockVms;
         UsageDetailList.ItemsSource = _usageVms;
         CategoryTotalsList.ItemsSource = _categoryTotals;
+        AppCategoryLimitsList.ItemsSource = _categoryLimitVms;
+        SiteCategoryLimitsList.ItemsSource = _categoryLimitVms;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _timer.Tick += (_, _) => RefreshDashboard();
     }
@@ -186,6 +190,8 @@ public partial class MainWindow : Window
             var now = _service.Now;
             DateText.Text = now.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
 
+            SyncCategoryOptions(cfg);
+            SyncCategoryLimitEditor(cfg, usage);
             SyncAppRules(cfg, usage, now);
             SyncSiteRules(cfg, usage, now);
             SyncActiveRules();
@@ -275,6 +281,7 @@ public partial class MainWindow : Window
             var limitForDisplay = rule.Enabled ? (decision.LimitSeconds > 0 ? decision.LimitSeconds / 60 : 0) : rule.DailyLimitMinutes;
             vm.UpdateFrom(display, hint, rule.Enabled, limitForDisplay,
                 (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
+            vm.UpdateCategory(RuleEvaluator.GetCategoryForService(cfg, "app:" + hint));
         }
     }
 
@@ -303,6 +310,7 @@ public partial class MainWindow : Window
             var limitForDisplay = rule.Enabled ? (decision.LimitSeconds > 0 ? decision.LimitSeconds / 60 : 0) : rule.DailyLimitMinutes;
             vm.UpdateFrom(display, hint, rule.Enabled, limitForDisplay,
                 (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
+            vm.UpdateCategory(RuleEvaluator.GetCategoryForService(cfg, "site:" + hint));
         }
     }
 
@@ -374,12 +382,96 @@ public partial class MainWindow : Window
         }
         foreach (var c in cfg.UsageCategories ?? new List<string>()) Add(c);
         if (cfg.ServiceCategories is not null)
-            foreach (var c in cfg.ServiceCategories.Values) Add(c);
+            foreach (var c in cfg.ServiceCategories.Values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase)) Add(c);
         if (cfg.CategoryLimits is not null)
-            foreach (var c in cfg.CategoryLimits.Keys) Add(c);
+            foreach (var c in cfg.CategoryLimits.Keys.OrderBy(v => v, StringComparer.OrdinalIgnoreCase)) Add(c);
         if (desired.SequenceEqual(_categoryOptions, StringComparer.Ordinal)) return;
         _categoryOptions.Clear();
         foreach (var c in desired) _categoryOptions.Add(c);
+    }
+
+    /// <summary>
+    /// Keeps the category-total-limit chips on the app/site rule pages in sync with category usage. The editable
+    /// limit text is refreshed from config only while the editor has no unsaved user edits, so the 500 ms
+    /// dashboard tick never overwrites what is being typed.
+    /// </summary>
+    private void SyncCategoryLimitEditor(AnchorConfig cfg, DailyUsage usage)
+    {
+        var names = _categoryOptions.Where(c => c != "未分类").ToList();
+        var usedByName = RuleEvaluator.BuildCategoryUsage(cfg, usage)
+            .ToDictionary(c => c.Name, c => c.UsedSeconds, StringComparer.OrdinalIgnoreCase);
+        var valid = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        for (var i = _categoryLimitVms.Count - 1; i >= 0; i--)
+            if (!valid.Contains(_categoryLimitVms[i].Name)) _categoryLimitVms.RemoveAt(i);
+
+        for (var idx = 0; idx < names.Count; idx++)
+        {
+            var name = names[idx];
+            var vm = _categoryLimitVms.FirstOrDefault(v => string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (vm is null)
+            {
+                vm = new CategoryLimitVm(name, OnCategoryLimitEdited);
+                _categoryLimitVms.Insert(Math.Min(idx, _categoryLimitVms.Count), vm);
+            }
+            else
+            {
+                var current = _categoryLimitVms.IndexOf(vm);
+                if (current != idx) _categoryLimitVms.Move(current, idx);
+            }
+            usedByName.TryGetValue(name, out var usedSeconds);
+            var limit = RuleEvaluator.GetCategoryLimitMinutes(cfg, name);
+            vm.UpdateUsage(usedSeconds, limit);
+            if (!_categoryLimitDirty) vm.SetFromConfig(limit);
+        }
+    }
+
+    private void OnCategoryLimitEdited() 
+    {
+        _categoryLimitDirty = true;
+        SetCategoryLimitStatus("有未保存的修改", "AmberBrush");
+    }
+
+    private void SetCategoryLimitStatus(string text, string brushKey)
+    {
+        var brush = (Brush)FindResource(brushKey);
+        if (AppCategoryLimitsSavedText is not null)
+        {
+            AppCategoryLimitsSavedText.Text = text;
+            AppCategoryLimitsSavedText.Foreground = brush;
+        }
+        if (SiteCategoryLimitsSavedText is not null)
+        {
+            SiteCategoryLimitsSavedText.Text = text;
+            SiteCategoryLimitsSavedText.Foreground = brush;
+        }
+    }
+
+    private void SaveCategoryLimits_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var limits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var vm in _categoryLimitVms)
+            {
+                var text = (vm.LimitText ?? "").Trim();
+                if (text.Length == 0) continue;
+                if (!int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) || minutes < 0 || minutes > 1440)
+                {
+                    SetCategoryLimitStatus($"「{vm.Name}」的限额需要是 0–1440 的整数（0 或留空表示不限）。", "DangerBrush");
+                    return;
+                }
+                if (minutes > 0) limits[vm.Name] = minutes;
+            }
+            _service.UpdateConfig(cfg => cfg.CategoryLimits = limits);
+            _categoryLimitDirty = false;
+            RefreshDashboard();
+            SetCategoryLimitStatus("已保存分类总限额", "SuccessBrush");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save category limits failed: " + ex);
+            SetCategoryLimitStatus("保存失败：" + ex.Message, "DangerBrush");
+        }
     }
 
     /// <summary>
@@ -449,6 +541,19 @@ public partial class MainWindow : Window
     private void UsageCategory_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement element || element.DataContext is not UsageVm vm) return;
+        ShowCategoryMenu(element, vm.CategoryDisplay, category => ApplyUsageCategory(vm, category));
+    }
+
+    private void RuleCategory_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not RuleVm vm) return;
+        var target = (vm.IsSite ? "site:" : "app:") + vm.TargetHint;
+        var current = RuleEvaluator.GetCategoryForService(_service.Config, target);
+        ShowCategoryMenu(element, string.IsNullOrWhiteSpace(current) ? "未分类" : current, category => ApplyRuleCategory(vm, category));
+    }
+
+    private void ShowCategoryMenu(FrameworkElement element, string currentDisplay, Action<string> onPick)
+    {
         try
         {
             var menu = new ContextMenu
@@ -460,23 +565,43 @@ public partial class MainWindow : Window
                 BorderBrush = new SolidColorBrush(Color.FromRgb(190, 201, 212)),
                 BorderThickness = new Thickness(1),
             };
-            var current = vm.CategoryDisplay;
-            foreach (var cat in vm.Categories.ToList())
+            foreach (var cat in _categoryOptions.ToList())
             {
                 var category = cat;
                 var item = new MenuItem
                 {
-                    Header = string.Equals(category, current, StringComparison.OrdinalIgnoreCase) ? "✓ " + category : category,
+                    Header = string.Equals(category, currentDisplay, StringComparison.OrdinalIgnoreCase) ? "✓ " + category : category,
                     Foreground = new SolidColorBrush(Color.FromRgb(23, 32, 42)),
                 };
-                item.Click += (_, _) => ApplyUsageCategory(vm, category);
+                item.Click += (_, _) => onPick(category);
                 menu.Items.Add(item);
             }
             menu.IsOpen = true;
         }
         catch (Exception ex)
         {
-            AppLog.Write("usage category menu failed: " + ex);
+            AppLog.Write("category menu failed: " + ex);
+        }
+    }
+
+    private void ApplyRuleCategory(RuleVm vm, string category)
+    {
+        try
+        {
+            var target = (vm.IsSite ? "site:" : "app:") + vm.TargetHint;
+            var cat = (category ?? "").Trim();
+            _service.UpdateConfig(cfg =>
+            {
+                var serviceId = RuleEvaluator.ServiceId(cfg, target);
+                cfg.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (cat.Length == 0 || cat == "未分类") cfg.ServiceCategories.Remove(serviceId);
+                else cfg.ServiceCategories[serviceId] = cat;
+            });
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save rule category failed: " + ex);
         }
     }
 
@@ -807,6 +932,7 @@ public partial class MainWindow : Window
             UsageCategoriesSavedText.Foreground = (Brush)FindResource("SuccessBrush");
             UsageCategoriesSavedText.Text = (parts.Count > 0 ? $"已保存 {_service.Config.UsageCategories.Count} 个分类" : "已恢复默认分类")
                                             + (_service.Config.CategoryLimits.Count > 0 ? $"，{_service.Config.CategoryLimits.Count} 个分类设有总限额" : "，未设置分类总限额");
+            _categoryLimitDirty = false; // the settings save replaces the category-limit editor's values too
             RefreshDashboard();
         }
         catch (Exception ex)
