@@ -58,6 +58,32 @@ internal static class UiTour
                     main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + managerY - 190);
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
+                    // The update card, shown in its conservative "downloaded but unsigned" state (synthetic; no network).
+                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.9.0.exe");
+                    var fakeUpdate = new UpdateInfo
+                    {
+                        LatestVersion = "0.9.0",
+                        HasUpdate = true,
+                        ReleaseName = "锚点 Anchor v0.9.0（演示）",
+                        ReleaseUrl = UpdateChecker.ReleasesPageUrl,
+                        PublishedAt = "2027-01-01T03:00:00Z",
+                        Notes = "• 演示用更新说明：版本检查与安全下载。\n• 下载后自动校验 SHA-256，安装前备份本机配置与用量。\n• 安装包未签名或签名无效时不会自动运行。",
+                        Installer = new UpdateAsset
+                        {
+                            Name = "Anchor-Setup-0.9.0.exe",
+                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.9.0/Anchor-Setup-0.9.0.exe",
+                            Size = 56_000_000,
+                            Digest = "sha256:" + new string('a', 64),
+                        },
+                    };
+                    main.ShowUpdateForTour(fakeUpdate, fakeInstaller, new string('a', 64));
+                    await Task.Delay(300);
+                    main.UpdateCurrentText.BringIntoView();
+                    await Task.Delay(250);
+                    var updateY = main.UpdateCurrentText.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + updateY - 120);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05d-settings-update.png"));
                 }
                 else if (section == "unlocks")
                 {

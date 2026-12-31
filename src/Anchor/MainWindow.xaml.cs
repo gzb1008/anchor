@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using Anchor.Core;
 using Anchor.ViewModels;
 using Microsoft.Win32;
+using Path = System.IO.Path;
 
 namespace Anchor;
 
@@ -50,6 +51,12 @@ public partial class MainWindow : Window
     private string _unlockRecordsSignature = "";
     private string _unlockRenderSignature = "";
     private bool _warningShown;
+    private UpdateInfo? _availableUpdate;
+    private string? _downloadedInstallerPath;
+    private string? _downloadedInstallerHash;
+    private UpdateSignatureState _installerSignature = UpdateSignatureState.Unsigned;
+    private bool _updateBusy;
+    private bool _updateDownloading;
 
     public MainWindow(AnchorService service, App app)
     {
@@ -1365,6 +1372,309 @@ public partial class MainWindow : Window
         RefreshDashboard();
     }
 
+    // ------------------------------------------------------------------ version check & safe update
+
+    private static string CurrentAppVersion()
+    {
+        var version = typeof(MainWindow).Assembly.GetName().Version;
+        return version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{Math.Max(version.Build, 0)}";
+    }
+
+    private void RefreshUpdateUi()
+    {
+        var current = CurrentAppVersion();
+        UpdateCurrentText.Text = $"当前版本 v{current}。点击「检查更新」会访问 GitHub 上的最新发布（只查询版本信息，不上传本机数据）；锚点不会在后台自动联网检查。";
+        var hasUpdate = _availableUpdate is { HasUpdate: true };
+        UpdateAvailablePanel.Visibility = hasUpdate ? Visibility.Visible : Visibility.Collapsed;
+        UpdateReleaseButton.Visibility = Visibility.Visible;
+        UpdateCheckButton.IsEnabled = !_updateBusy;
+        UpdateReleaseButton.IsEnabled = !_updateBusy;
+        UpdateProgress.Visibility = _updateDownloading ? Visibility.Visible : Visibility.Collapsed;
+        if (!_updateDownloading) UpdateProgressText.Text = "";
+        if (!hasUpdate) return;
+
+        var info = _availableUpdate!;
+        UpdateHeadlineText.Text = $"发现新版本 v{info.LatestVersion}";
+        var meta = new List<string>();
+        if (DateTimeOffset.TryParse(info.PublishedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var publishedAt))
+            meta.Add($"发布于 {publishedAt.ToLocalTime():yyyy-MM-dd HH:mm}");
+        if (info.Installer is not null)
+        {
+            meta.Add(info.Installer.Name);
+            if (info.Installer.Size > 0) meta.Add($"{info.Installer.Size / 1048576.0:0.0} MB");
+        }
+        if (meta.Count == 0) meta.Add($"当前版本 v{current}");
+        UpdateMetaText.Text = string.Join(" · ", meta);
+        UpdateNotesText.Text = BuildReleaseNotesExcerpt(info.Notes);
+
+        var downloaded = _downloadedInstallerPath is not null;
+        UpdateDownloadButton.Content = downloaded ? "重新下载" : "下载更新";
+        UpdateDownloadButton.IsEnabled = !_updateBusy && info.Installer is not null;
+        UpdateOpenFolderButton.Visibility = downloaded ? Visibility.Visible : Visibility.Collapsed;
+        UpdateOpenFolderButton.IsEnabled = !_updateBusy;
+        UpdateInstallButton.Visibility = downloaded && _installerSignature == UpdateSignatureState.Trusted ? Visibility.Visible : Visibility.Collapsed;
+        UpdateInstallButton.IsEnabled = !_updateBusy;
+        if (!downloaded)
+        {
+            UpdateVerifiedText.Text = "";
+            UpdateSignatureText.Text = "";
+            return;
+        }
+
+        UpdateVerifiedText.Text = $"已下载并校验：{Path.GetFileName(_downloadedInstallerPath)}（SHA-256 与发布一致：{_downloadedInstallerHash}）";
+        switch (_installerSignature)
+        {
+            case UpdateSignatureState.Trusted:
+                UpdateSignatureText.Foreground = (Brush)FindResource("SuccessBrush");
+                UpdateSignatureText.Text = "数字签名有效且受信任。点击「安装更新」会先备份本机配置和用量，再静默安装并重新启动锚点。";
+                break;
+            case UpdateSignatureState.Invalid:
+                UpdateSignatureText.Foreground = (Brush)FindResource("DangerBrush");
+                UpdateSignatureText.Text = "数字签名无效或不受信任，无法验证发布者。为安全起见，锚点不会自动运行它；如你信任该文件，请点「打开安装包所在文件夹」手动运行。";
+                break;
+            default:
+                UpdateSignatureText.Foreground = (Brush)FindResource("AmberBrush");
+                UpdateSignatureText.Text = "此安装包未经过数字签名，无法验证发布者。为安全起见，锚点不会自动运行它；请确认你信任下载来源后，点「打开安装包所在文件夹」手动运行安装程序。";
+                break;
+        }
+    }
+
+    private static string BuildReleaseNotesExcerpt(string? notes)
+    {
+        var text = (notes ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        if (text.Length == 0) return "（这次发布没有附带更新说明，详情请点「打开发布页面」。）";
+        text = string.Join("\n", text.Split('\n').Select(l => l.TrimEnd()));
+        const int max = 520;
+        return text.Length <= max ? text : text[..max] + "…\n（完整说明请点「打开发布页面」。）";
+    }
+
+    private async void UpdateCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateBusy) return;
+        _updateBusy = true;
+        RefreshUpdateUi();
+        UpdateStatusText.Foreground = (Brush)FindResource("TextSoftBrush");
+        UpdateStatusText.Text = "正在检查 GitHub 上的最新版本…";
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var info = await UpdateChecker.CheckLatestAsync(CurrentAppVersion(), cancellationToken: cts.Token);
+            _availableUpdate = info;
+            _downloadedInstallerPath = null;
+            _downloadedInstallerHash = null;
+            _installerSignature = UpdateSignatureState.Unsigned;
+            if (info.HasUpdate)
+            {
+                UpdateStatusText.Foreground = (Brush)FindResource("AmberBrush");
+                UpdateStatusText.Text = $"发现新版本 v{info.LatestVersion}（当前 v{CurrentAppVersion()}）。";
+                AppLog.Write($"update check: current={CurrentAppVersion()} latest={info.LatestVersion} installer={info.Installer?.Name ?? "(none)"}");
+            }
+            else
+            {
+                UpdateStatusText.Foreground = (Brush)FindResource("SuccessBrush");
+                UpdateStatusText.Text = $"已是最新版本 v{CurrentAppVersion()}。";
+                AppLog.Write($"update check: current={CurrentAppVersion()} latest={info.LatestVersion} up-to-date");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "检查更新超时，请稍后重试，或打开发布页面手动下载。";
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "检查更新失败：" + ex.Message;
+            AppLog.Write("update check failed: " + ex);
+        }
+        finally
+        {
+            _updateBusy = false;
+            RefreshUpdateUi();
+        }
+    }
+
+    private void UpdateOpenRelease_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _availableUpdate?.ReleaseUrl ?? UpdateChecker.ReleasesPageUrl;
+        if (!url.StartsWith(UpdateChecker.OfficialRepoPrefix, StringComparison.OrdinalIgnoreCase)) url = UpdateChecker.ReleasesPageUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("open release page failed: " + ex);
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "无法打开浏览器：" + ex.Message;
+        }
+    }
+
+    private async void UpdateDownload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateBusy || _availableUpdate is not { HasUpdate: true } info) return;
+        if (info.Installer is null)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "这次发布里没有找到安装包，请打开发布页面手动下载。";
+            return;
+        }
+        _updateBusy = true;
+        _updateDownloading = true;
+        UpdateProgress.Value = 0;
+        RefreshUpdateUi();
+        UpdateProgressText.Text = "正在获取 SHA-256 校验值…";
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+            var expected = await UpdateChecker.ResolveExpectedHashAsync(info, cancellationToken: cts.Token);
+            if (string.IsNullOrEmpty(expected))
+            {
+                UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+                UpdateStatusText.Text = "这次发布没有提供可用的 SHA-256 校验值，出于安全考虑不下载。请打开发布页面手动下载。";
+                return;
+            }
+            var version = UpdateChecker.NormalizeVersion(info.LatestVersion);
+            if (!Version.TryParse(version, out _))
+            {
+                UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+                UpdateStatusText.Text = "发布版本号格式不正确，已停止下载。";
+                return;
+            }
+            var directory = Path.Combine(_service.RootDir, "updates");
+            var destination = Path.Combine(directory, $"Anchor-Setup-{version}.exe");
+            UpdateProgressText.Text = "正在下载安装包…";
+            var progress = new Progress<double>(p =>
+            {
+                if (!_updateDownloading) return;
+                UpdateProgress.Value = p * 100;
+                UpdateProgressText.Text = $"正在下载安装包… {p:P0}";
+            });
+            var actual = await UpdateChecker.DownloadVerifiedAsync(info, destination, expected, progress, cancellationToken: cts.Token);
+            _downloadedInstallerPath = destination;
+            _downloadedInstallerHash = actual;
+            _installerSignature = AuthenticodeVerifier.Verify(destination);
+            UpdateStatusText.Foreground = (Brush)FindResource(_installerSignature == UpdateSignatureState.Trusted ? "SuccessBrush" : "AmberBrush");
+            UpdateStatusText.Text = _installerSignature == UpdateSignatureState.Trusted
+                ? $"已下载并校验 v{info.LatestVersion}，可以安装。"
+                : $"已下载并校验 v{info.LatestVersion}；安装包未通过受信任的数字签名验证，不会自动运行。";
+            AppLog.Write($"update download: version={info.LatestVersion} sha256={actual} signature={_installerSignature} file={destination}");
+        }
+        catch (OperationCanceledException)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "下载超时，请稍后重试。";
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "下载更新失败：" + ex.Message;
+            AppLog.Write("update download failed: " + ex);
+        }
+        finally
+        {
+            _updateDownloading = false;
+            _updateBusy = false;
+            RefreshUpdateUi();
+        }
+    }
+
+    private void UpdateOpenFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var path = _downloadedInstallerPath;
+        if (string.IsNullOrEmpty(path)) return;
+        try
+        {
+            if (File.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
+            }
+            else
+            {
+                var directory = Path.GetDirectoryName(path) ?? _service.RootDir;
+                Directory.CreateDirectory(directory);
+                Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("open update folder failed: " + ex);
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "无法打开文件夹：" + ex.Message;
+        }
+    }
+
+    private void UpdateInstall_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updateBusy || _availableUpdate is not { HasUpdate: true } info || _downloadedInstallerPath is null || _installerSignature != UpdateSignatureState.Trusted) return;
+        if (!File.Exists(_downloadedInstallerPath))
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "安装包文件不存在，请点「重新下载」。";
+            return;
+        }
+        var answer = MessageBox.Show(this,
+            $"即将安装 v{info.LatestVersion}。\n\n安装前会把本机配置和用量备份到数据目录的 updates\\backup-v{CurrentAppVersion()}-<时间> 子文件夹。\n\n随后安装程序会关闭当前锚点、静默安装并重新启动。\n\n确定继续吗？",
+            "锚点 · 安装更新", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+        try
+        {
+            var backupDirectory = BackupBeforeUpdate();
+            var startInfo = new ProcessStartInfo(_downloadedInstallerPath) { UseShellExecute = false };
+            startInfo.ArgumentList.Add("/VERYSILENT");
+            startInfo.ArgumentList.Add("/SUPPRESSMSGBOXES");
+            startInfo.ArgumentList.Add("/NORESTART");
+            startInfo.ArgumentList.Add("/ANCHORRESTART=1");
+            Process.Start(startInfo);
+            _updateBusy = true;
+            UpdateStatusText.Foreground = (Brush)FindResource("SuccessBrush");
+            UpdateStatusText.Text = $"已备份到 {backupDirectory}，安装程序已启动；锚点会短暂退出并在安装完成后自动重新启动。";
+            AppLog.Write($"update install started: installer={_downloadedInstallerPath} backup={backupDirectory}");
+            RefreshUpdateUi();
+        }
+        catch (Exception ex)
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = "无法开始安装：" + ex.Message;
+            AppLog.Write("update install failed: " + ex);
+        }
+    }
+
+    private string BackupBeforeUpdate()
+    {
+        var root = _service.RootDir;
+        var updatesDirectory = Path.Combine(root, "updates");
+        Directory.CreateDirectory(updatesDirectory);
+        var backupDirectory = Path.Combine(updatesDirectory, $"backup-v{CurrentAppVersion()}-{_service.Now:yyyyMMdd-HHmmss}");
+        if (Directory.Exists(backupDirectory)) backupDirectory += "-" + Guid.NewGuid().ToString("N")[..4];
+        Directory.CreateDirectory(backupDirectory);
+        var config = Path.Combine(root, "config.json");
+        if (File.Exists(config)) File.Copy(config, Path.Combine(backupDirectory, "config.json"), overwrite: true);
+        var usage = Path.Combine(root, "usage");
+        if (Directory.Exists(usage))
+        {
+            var destination = Path.Combine(backupDirectory, "usage");
+            Directory.CreateDirectory(destination);
+            foreach (var file in Directory.EnumerateFiles(usage, "*.json"))
+                File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: true);
+        }
+        if (File.Exists(config) && !File.Exists(Path.Combine(backupDirectory, "config.json")))
+            throw new IOException("备份 config.json 失败，已取消安装。");
+        return backupDirectory;
+    }
+
+    /// <summary>Development tour helper: shows a synthetic "update downloaded but unsigned" state without network or files.</summary>
+    internal void ShowUpdateForTour(UpdateInfo info, string installerPath, string sha256)
+    {
+        _availableUpdate = info;
+        _downloadedInstallerPath = installerPath;
+        _downloadedInstallerHash = sha256;
+        _installerSignature = UpdateSignatureState.Unsigned;
+        UpdateStatusText.Foreground = (Brush)FindResource("AmberBrush");
+        UpdateStatusText.Text = $"发现新版本 v{info.LatestVersion}（当前 v{CurrentAppVersion()}）。";
+        RefreshUpdateUi();
+    }
+
     // ------------------------------------------------------------------ settings actions
 
     private void LoadSettingsFields()
@@ -1376,6 +1686,7 @@ public partial class MainWindow : Window
         AutoStartHint.Text = "";
         UnlockSavedText.Text = "";
         CopyHint.Text = "";
+        RefreshUpdateUi();
         // The settings card has just become visible; assign the field values after WPF has
         // completed a layout pass, otherwise a never-rendered TextBox can show up blank.
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>

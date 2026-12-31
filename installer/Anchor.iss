@@ -1,7 +1,7 @@
 ; 锚点 Anchor — Inno Setup 安装脚本（Windows x64，当前用户安装，无需管理员）
 #define MyAppName "锚点 Anchor"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.7.0"
+  #define MyAppVersion "0.8.0"
 #endif
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"
@@ -55,6 +55,29 @@ Name: "{autoprograms}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"; Comment:
 Filename: "{app}\{#MyAppExeName}"; Parameters: "--minimized"; Description: "启动 {#MyAppName}（最小化到托盘）"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  RestartAfterSilent: Boolean;
+
+function InitializeSetup(): Boolean;
+var
+  I: Integer;
+begin
+  RestartAfterSilent := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/ANCHORRESTART=1') = 0 then
+      RestartAfterSilent := True;
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+begin
+  // In-app updates start the installer silently; bring Anchor back once files are in place.
+  if (CurStep = ssPostInstall) and WizardSilent and RestartAfterSilent then
+    Exec(ExpandConstant('{app}\Anchor.exe'), '--minimized', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ResultCode: Integer;

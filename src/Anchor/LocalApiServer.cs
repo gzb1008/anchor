@@ -168,7 +168,7 @@ public sealed class LocalApiServer : IDisposable
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.7.0",
+                        ok = true, name = "anchor", version = "0.8.0",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
                     return;
@@ -179,7 +179,7 @@ public sealed class LocalApiServer : IDisposable
                     var cfg = _service.Config;
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.7.0", now = _service.Now,
+                        name = "anchor", version = "0.8.0", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,

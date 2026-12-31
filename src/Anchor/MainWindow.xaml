@@ -86,7 +86,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.7.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.8.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -1037,6 +1037,37 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
+                                    <TextBlock Text="版本与更新" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock x:Name="UpdateCurrentText" Text="当前版本。点击「检查更新」会访问 GitHub 上的最新发布；锚点不会在后台自动联网检查，也不会上传本机数据。"
+                                               Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap" LineHeight="19"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                        <Button x:Name="UpdateCheckButton" Style="{StaticResource SmallGhostButton}" Content="检查更新" Click="UpdateCheck_Click"/>
+                                        <Button x:Name="UpdateReleaseButton" Style="{StaticResource SmallGhostButton}" Content="打开发布页面" Margin="8,0,0,0" Click="UpdateOpenRelease_Click"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="UpdateStatusText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,9,0,0" TextWrapping="Wrap"/>
+                                    <Border x:Name="UpdateAvailablePanel" Visibility="Collapsed" Background="#111C24" CornerRadius="12" Padding="15,13" Margin="0,13,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <StackPanel>
+                                            <TextBlock x:Name="UpdateHeadlineText" Text="" FontSize="14" FontWeight="SemiBold" Foreground="{StaticResource AccentSoftBrush}"/>
+                                            <TextBlock x:Name="UpdateMetaText" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="UpdateNotesText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,9,0,0" TextWrapping="Wrap" LineHeight="19" MaxHeight="128"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                                <Button x:Name="UpdateDownloadButton" Style="{StaticResource SmallGhostButton}" Content="下载更新" Click="UpdateDownload_Click"/>
+                                                <Button x:Name="UpdateOpenFolderButton" Style="{StaticResource SmallGhostButton}" Content="打开安装包所在文件夹" Margin="8,0,0,0" Visibility="Collapsed" Click="UpdateOpenFolder_Click"/>
+                                                <Button x:Name="UpdateInstallButton" Style="{StaticResource SmallGhostButton}" Background="#113A37" Foreground="{StaticResource AccentSoftBrush}" Content="安装更新" Margin="8,0,0,0" Visibility="Collapsed" Click="UpdateInstall_Click"/>
+                                            </StackPanel>
+                                            <ProgressBar x:Name="UpdateProgress" Height="4" Minimum="0" Maximum="100" Margin="0,12,0,0" Visibility="Collapsed" Foreground="{StaticResource AccentBrush}" Background="{StaticResource BorderSoftBrush}" BorderThickness="0"/>
+                                            <TextBlock x:Name="UpdateProgressText" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="UpdateVerifiedText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                            <TextBlock x:Name="UpdateSignatureText" Text="" Foreground="{StaticResource AmberBrush}" FontSize="11.5" Margin="0,7,0,0" TextWrapping="Wrap" LineHeight="18"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="18"
+                                               Text="安全说明：下载的安装包只有与 GitHub 发布提供的 SHA-256 一致才会保留；安装前会先备份本机配置和用量。只有数字签名有效且受信任的安装包才会出现一键「安装更新」；未签名或签名无效时，锚点不会自动运行它，只会打开所在文件夹供你手动检查后运行。"/>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
                                     <TextBlock Text="数据与隐私" Style="{StaticResource SectionTitle}"/>
                                     <TextBlock Text="所有统计、规则和解锁理由只保存在本机这个目录里；没有账号、没有云同步、没有遥测。"
                                                Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" TextWrapping="Wrap"/>
@@ -1054,7 +1085,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.7.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.8.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

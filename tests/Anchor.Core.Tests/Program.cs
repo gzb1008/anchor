@@ -1,6 +1,7 @@
 using Anchor.Core;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -2126,6 +2127,254 @@ Test("unlock CSV escapes fields, neutralises formulas and reports the AI verdict
     Eq("时间,对象,服务标识,类型,时长(分钟),解锁理由,AI审核,AI评语,AI模型\r\n", UnlockLog.BuildCsv(Array.Empty<UnlockRecord>()));
 });
 
+Test("update version comparison and release parsing select the installer and digest", () =>
+{
+    True(UpdateChecker.IsNewerVersion("0.7.0", "v0.8.0"));
+    True(UpdateChecker.IsNewerVersion("0.9.0", "0.10.0"));
+    True(UpdateChecker.IsNewerVersion("0.7.0", "v0.8.0-beta.1"));
+    False(UpdateChecker.IsNewerVersion("0.8.0", "v0.8.0"));
+    False(UpdateChecker.IsNewerVersion("0.8.0", "v0.7.9"));
+    False(UpdateChecker.IsNewerVersion("not-a-version", "v0.8.0"));
+    Eq("0.8.0", UpdateChecker.NormalizeVersion(" v0.8.0+abc "));
+
+    var digest = new string('a', 64);
+    var json = JsonSerializer.Serialize(new
+    {
+        tag_name = "v0.8.0",
+        name = "锚点 Anchor v0.8.0",
+        html_url = "https://github.com/gzb1008/anchor/releases/tag/v0.8.0",
+        published_at = "2027-01-01T00:00:00Z",
+        body = "更新说明",
+        assets = new object[]
+        {
+            new { name = "Anchor-Extension-0.8.0.zip", browser_download_url = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Extension-0.8.0.zip", size = 30000L, digest = "sha256:bbbb" },
+            new { name = "Anchor-Setup-0.8.0.exe", browser_download_url = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe", size = 55000000L, digest = "sha256:" + digest },
+            new { name = "SHA256SUMS.txt", browser_download_url = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/SHA256SUMS.txt", size = 400L, digest = "" },
+        },
+    });
+    var info = UpdateChecker.ParseLatestRelease(json, "0.7.0");
+    Eq("0.7.0", info.CurrentVersion);
+    Eq("0.8.0", info.LatestVersion);
+    True(info.HasUpdate);
+    Eq("锚点 Anchor v0.8.0", info.ReleaseName);
+    Eq("https://github.com/gzb1008/anchor/releases/tag/v0.8.0", info.ReleaseUrl);
+    Eq("更新说明", info.Notes);
+    Eq("Anchor-Setup-0.8.0.exe", info.Installer?.Name);
+    Eq(digest, UpdateChecker.DigestHex(info.Installer?.Digest));
+    Eq("sha256:" + digest, info.Installer?.Digest);
+    Eq("SHA256SUMS.txt", info.ChecksumsAsset?.Name);
+    False(UpdateChecker.ParseLatestRelease(json, "0.8.0").HasUpdate);
+    False(UpdateChecker.ParseLatestRelease(json, "0.9.0").HasUpdate);
+
+    var noInstaller = JsonSerializer.Serialize(new
+    {
+        tag_name = "v0.9.0",
+        assets = new[] { new { name = "Anchor-Extension-0.9.0.zip", browser_download_url = "https://github.com/gzb1008/anchor/releases/download/v0.9.0/Anchor-Extension-0.9.0.zip" } },
+    });
+    var noExe = UpdateChecker.ParseLatestRelease(noInstaller, "0.8.0");
+    True(noExe.HasUpdate);
+    True(noExe.Installer is null);
+    var badUrl = JsonSerializer.Serialize(new { tag_name = "v0.9.0", html_url = "https://evil.example/release" });
+    Eq(UpdateChecker.ReleasesPageUrl, UpdateChecker.ParseLatestRelease(badUrl, "0.8.0").ReleaseUrl);
+});
+
+Test("update check sends one GitHub API request and surfaces HTTP errors", () =>
+{
+    var json = JsonSerializer.Serialize(new
+    {
+        tag_name = "v0.8.0",
+        name = "v0.8.0",
+        html_url = "https://github.com/gzb1008/anchor/releases/tag/v0.8.0",
+        assets = new[]
+        {
+            new { name = "Anchor-Setup-0.8.0.exe", browser_download_url = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe", size = 1L, digest = "sha256:" + new string('c', 64) },
+        },
+    });
+    string? seenAgent = null, seenAccept = null, seenUrl = null, seenMethod = null;
+    var stub = new StubHttpHandler((request, _, _) =>
+    {
+        seenAgent = request.Headers.UserAgent.ToString();
+        seenAccept = request.Headers.Accept.ToString();
+        seenUrl = request.RequestUri?.ToString();
+        seenMethod = request.Method.Method;
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json"),
+        });
+    });
+    using var http = new HttpClient(stub);
+    var info = UpdateChecker.CheckLatestAsync("0.7.0", http).GetAwaiter().GetResult();
+    True(info.HasUpdate);
+    Eq("0.8.0", info.LatestVersion);
+    Eq("GET", seenMethod);
+    Eq(UpdateChecker.ReleaseApiUrl, seenUrl);
+    True(seenAgent!.Contains("Anchor-UpdateChecker/1.0"));
+    True(seenAccept!.Contains("application/vnd.github+json"));
+
+    var forbidden = new StubHttpHandler((_, _, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
+    {
+        Content = new StringContent("{}", Encoding.UTF8, "application/json"),
+    }));
+    using var forbiddenClient = new HttpClient(forbidden);
+    var error = "";
+    try { UpdateChecker.CheckLatestAsync("0.7.0", forbiddenClient).GetAwaiter().GetResult(); }
+    catch (HttpRequestException ex) { error = ex.Message; }
+    True(error.Contains("HTTP 403"));
+});
+
+Test("update download verifies SHA-256 and rejects tampered or unsafe sources", () =>
+{
+    var payload = Encoding.UTF8.GetBytes("fake installer payload for the update test");
+    var expected = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+    var info = new UpdateInfo
+    {
+        LatestVersion = "0.8.0",
+        Installer = new UpdateAsset
+        {
+            Name = "Anchor-Setup-0.8.0.exe",
+            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe",
+            Size = payload.Length,
+        },
+    };
+    var calls = 0;
+    var stub = new StubHttpHandler((_, _, _) =>
+    {
+        calls++;
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(payload) });
+    });
+    using var http = new HttpClient(stub);
+    var dir = NewRoot("update-download");
+    var dest = Path.Combine(dir, "Anchor-Setup-0.8.0.exe");
+    var progress = new SyncProgress();
+    var actual = UpdateChecker.DownloadVerifiedAsync(info, dest, expected.ToUpperInvariant(), progress, http).GetAwaiter().GetResult();
+    Eq(expected, actual);
+    True(File.Exists(dest));
+    Eq(payload.Length, (int)new FileInfo(dest).Length);
+    True(progress.Values.Count > 0 && progress.Values[^1] == 1.0);
+    False(File.Exists(dest + ".part"));
+
+    // A wrong expected hash must delete the partial download and leave no destination file.
+    var dest2 = Path.Combine(dir, "tampered.exe");
+    var threw = false;
+    try { UpdateChecker.DownloadVerifiedAsync(info, dest2, new string('0', 64), null, http).GetAwaiter().GetResult(); }
+    catch (InvalidDataException) { threw = true; }
+    True(threw);
+    False(File.Exists(dest2));
+    False(File.Exists(dest2 + ".part"));
+
+    // Missing hash, insecure schemes and foreign hosts are refused before any HTTP request is made.
+    var before = calls;
+    var missingHash = false;
+    try { UpdateChecker.DownloadVerifiedAsync(info, Path.Combine(dir, "a.exe"), "", null, http).GetAwaiter().GetResult(); }
+    catch (ArgumentException) { missingHash = true; }
+    True(missingHash);
+
+    var httpUrl = new UpdateInfo
+    {
+        Installer = new UpdateAsset
+        {
+            Name = "Anchor-Setup-0.8.0.exe",
+            DownloadUrl = "http://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe",
+        },
+    };
+    var insecure = false;
+    try { UpdateChecker.DownloadVerifiedAsync(httpUrl, Path.Combine(dir, "b.exe"), expected, null, http).GetAwaiter().GetResult(); }
+    catch (InvalidOperationException) { insecure = true; }
+    True(insecure);
+
+    var evilHost = new UpdateInfo
+    {
+        Installer = new UpdateAsset
+        {
+            Name = "Anchor-Setup-0.8.0.exe",
+            DownloadUrl = "https://evil.example/Anchor-Setup-0.8.0.exe",
+        },
+    };
+    var foreign = false;
+    try { UpdateChecker.DownloadVerifiedAsync(evilHost, Path.Combine(dir, "c.exe"), expected, null, http).GetAwaiter().GetResult(); }
+    catch (InvalidOperationException) { foreign = true; }
+    True(foreign);
+    Eq(before, calls);
+    True(UpdateChecker.IsAllowedDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/x"));
+});
+
+Test("update expected hash uses the asset digest or falls back to SHA256SUMS", () =>
+{
+    var digest = new string('d', 64);
+    var withDigest = new UpdateInfo
+    {
+        Installer = new UpdateAsset
+        {
+            Name = "Anchor-Setup-0.8.0.exe",
+            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe",
+            Digest = "sha256:" + digest,
+        },
+    };
+    Eq(digest, UpdateChecker.ResolveExpectedHashAsync(withDigest).GetAwaiter().GetResult());
+
+    var installerHash = new string('e', 64);
+    var sums = $"{installerHash}  Anchor-Setup-0.8.0.exe\r\n{new string('f', 64)}  Anchor-Extension-0.8.0.zip\r\n{new string('1', 64)}  Anchor-v0.8.0-win-x64.zip\r\n";
+    var fallback = new UpdateInfo
+    {
+        Installer = new UpdateAsset
+        {
+            Name = "Anchor-Setup-0.8.0.exe",
+            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/Anchor-Setup-0.8.0.exe",
+        },
+        ChecksumsAsset = new UpdateAsset
+        {
+            Name = "SHA256SUMS.txt",
+            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.8.0/SHA256SUMS.txt",
+        },
+    };
+    var seenUrl = "";
+    var stub = new StubHttpHandler((request, _, _) =>
+    {
+        seenUrl = request.RequestUri?.ToString() ?? "";
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(sums, Encoding.UTF8, "text/plain"),
+        });
+    });
+    using var http = new HttpClient(stub);
+    Eq(installerHash, UpdateChecker.ResolveExpectedHashAsync(fallback, http).GetAwaiter().GetResult());
+    Eq(fallback.ChecksumsAsset.DownloadUrl, seenUrl);
+    Eq(installerHash, UpdateChecker.ParseHashFromSums(sums.Replace("  Anchor-Setup-0.8.0.exe", " *Anchor-Setup-0.8.0.exe"), "Anchor-Setup-0.8.0.exe"));
+    True(UpdateChecker.ParseHashFromSums(sums, "Anchor-Setup-0.9.0.exe") is null);
+
+    var unsafeInfo = new UpdateInfo
+    {
+        Installer = fallback.Installer,
+        ChecksumsAsset = new UpdateAsset
+        {
+            Name = "SHA256SUMS.txt",
+            DownloadUrl = "http://evil.example/SHA256SUMS.txt",
+        },
+    };
+    True(UpdateChecker.ResolveExpectedHashAsync(unsafeInfo).GetAwaiter().GetResult() is null);
+});
+
+Test("authenticode verifier reports unsigned files and verifies a signed system binary", () =>
+{
+    // The Core assembly is a real PE file without an Authenticode signature.
+    Eq(UpdateSignatureState.Unsigned, AuthenticodeVerifier.Verify(typeof(UpdateChecker).Assembly.Location));
+
+    var root = NewRoot("authenticode");
+    Eq(UpdateSignatureState.Invalid, AuthenticodeVerifier.Verify(Path.Combine(root, "missing.exe")));
+    var text = Path.Combine(root, "not-an-exe.exe");
+    File.WriteAllText(text, "plain text");
+    False(AuthenticodeVerifier.Verify(text) == UpdateSignatureState.Trusted);
+
+    // System binaries like notepad.exe are catalog-signed, not embedded-signed; the verifier only trusts
+    // embedded Authenticode signatures, so untrusted/missing embedded signatures default to the safe path.
+    var notepad = Path.Combine(Environment.SystemDirectory, "notepad.exe");
+    if (File.Exists(notepad)) False(AuthenticodeVerifier.Verify(notepad) == UpdateSignatureState.Trusted);
+
+    // Microsoft Edge has an embedded Authenticode signature; it must verify as Trusted when present.
+    var edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
+    if (File.Exists(edge)) Eq(UpdateSignatureState.Trusted, AuthenticodeVerifier.Verify(edge));
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {
@@ -2207,4 +2456,10 @@ sealed class StubHttpHandler : HttpMessageHandler
         LastBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
         return await _responder(request, LastBody, cancellationToken);
     }
+}
+
+sealed class SyncProgress : IProgress<double>
+{
+    public List<double> Values { get; } = new();
+    public void Report(double value) => Values.Add(value);
 }

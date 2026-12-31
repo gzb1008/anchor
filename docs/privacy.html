@@ -56,6 +56,7 @@
     <a href="#desktop">桌面端数据</a>
     <a href="#extension">扩展数据与权限</a>
     <a href="#ai">可选 AI 功能</a>
+    <a href="#updates">版本更新</a>
     <a href="#control">你的控制</a>
     <a href="#english">English summary</a>
   </div>
@@ -63,7 +64,7 @@
   <section id="summary" class="callout">
     <h2>摘要</h2>
     <p><strong>锚点不设账号、不做遥测、不加广告，也不出售或共享你的个人数据。</strong>规则、使用时长、解锁记录和配置默认只保存在你自己的电脑上。浏览器扩展的单一用途是与本机运行的锚点桌面程序配合，执行你自己设置的网站额度/禁用时段并为活跃浏览计时；它不读取网页正文、表单、密码或浏览历史，只把当前活跃标签页的主机名和固定心跳秒数发给本机 <code>127.0.0.1:18731</code>。</p>
-    <p>唯一的出站网络请求来自可选的 AI 解锁协商：只有你在桌面程序中主动开启 AI 并发送解锁/协商消息时，才会把判定所需内容发送到你在设置里填写的 AI 服务地址。你可以始终使用本机 Ollama，或保持 AI 关闭。</p>
+    <p>出站网络请求只有两类，且都由你主动触发：可选的 AI 解锁协商（只有你在桌面程序中主动开启 AI 并发送解锁/协商消息时，才会把判定所需内容发送到你在设置里填写的 AI 服务地址；可以始终使用本机 Ollama 或保持 AI 关闭）；以及设置页的「检查更新 / 下载更新」（访问 GitHub 的公开 API 与发布资产，见第 3 节）。锚点不会在后台自动检查更新或上传任何使用数据。</p>
   </section>
 
   <section id="desktop">
@@ -73,6 +74,7 @@
       <li><code>config.json</code>：应用/网站规则（含可选的服务合并分组）、解锁券与夜间禁用设置、开机自启开关、置顶提醒设置、使用统计分类列表、每个软件/网站/服务组选择的分类以及各分类的每日总限额；如果启用 AI，还包括你填写并选择保存在本机的 API 地址、模型名、最多协商轮数与 API Key（<strong>明文保存在本机文件</strong>，也可留空改用环境变量 <code>ANCHOR_AI_API_KEY</code>）。</li>
       <li><code>usage\usage-YYYY-MM-DD.json</code>：当天各应用进程/网站的累计活跃秒数、生效中的解锁与拦截次数，以及解锁记录（时间、对象、你写的理由、实际分钟数、可选的 AI 评语与模型名）。</li>
       <li><code>anchor.log</code>：本机运行与错误日志（规则命中的目标名、状态码、提醒记录等），不写入 API Key。</li>
+      <li><code>updates\</code>：使用应用内「检查更新 → 下载更新」时保存的安装包（<code>Anchor-Setup-x.y.z.exe</code>），以及一键安装前备份的 <code>config.json</code> 与每日用量 JSON（<code>backup-v…\</code>）。这些文件不会被上传，可手动删除。</li>
     </ul>
     <p>桌面端不读取你的屏幕内容、键盘输入或文件正文；它只通过 Windows API 获取当前前台窗口所属的进程名及系统空闲时间，用于计时与拦截。</p>
   </section>
@@ -105,8 +107,14 @@
     <p class="en"><strong>Limited Use:</strong> Data handled by the extension is used solely to provide its single purpose: local website-time accounting and enforcing the site limits you configured with the local Anchor desktop app. It is not sold, not used for advertising, not shared with third parties (other than the local desktop app on your own machine), and not read by humans. No analytics or telemetry are included.</p>
   </section>
 
+  <section id="updates">
+    <h2>3. 版本检查与更新（仅在你点击时联网）</h2>
+    <p>桌面程序不会在后台自动检查更新或轮询 GitHub。只有你在设置页点击「检查更新」时，才会向 GitHub 公开 API <code>https://api.github.com/repos/gzb1008/anchor/releases/latest</code> 发送一个只读的 HTTPS GET 请求（不包含规则、用量、账号、设备标识或任何本机数据）；返回的最新版本号、发布日期、发布说明和资产列表只用于在界面显示可用更新。</p>
+    <p>只有你在页面点击「下载更新」时，才会从 GitHub 的发布地址下载安装包。下载文件保存在数据目录的 <code>updates\</code> 中，并在保存前用发布提供的 SHA-256 校验（资产 <code>digest</code> 或发布里的 <code>SHA256SUMS.txt</code>；校验不一致会删除临时文件并不保留）。下载后使用 Windows <code>WinVerifyTrust</code> 验证安装包的数字签名（离线缓存模式，不联网检索吊销状态）：只有签名有效且受信任时，设置页才会提供一键「安装更新」（点击后先把配置与用量备份到 <code>updates\backup-…</code>，再启动安装程序）。未签名或签名无效时，锚点不会自动运行安装包，只会提示并打开所在文件夹，由你自行决定是否手动运行。点击「打开发布页面」只会在浏览器中打开 GitHub 上的发布页面；检查更新和下载结果会写入本机 <code>anchor.log</code>（版本号、SHA-256、签名状态与文件路径）。</p>
+  </section>
+
   <section id="ai">
-    <h2>3. 可选的 AI 解锁协商（仅桌面端，默认关闭）</h2>
+    <h2>4. 可选的 AI 解锁协商（仅桌面端，默认关闭）</h2>
     <p>AI 功能默认关闭，只有你在设置里开启后才会工作。每次你点击「发给 AI 协商」或提交解锁理由时，桌面程序会先在本机检查消息是否同时包含期望使用时间，以及当前或此前的消息里是否写过正当理由；缺少其中任一项的请求<strong>不会发送给 AI</strong>。通过这一步预检后，桌面程序会把以下内容发送到<strong>你在设置里填写的 API 地址</strong>（例如 DeepSeek 或本机 Ollama）：</p>
     <ul>
       <li>你填写/发送的协商消息（理由、期望时长、还价说明）以及本次解锁流程已经产生的对话历史；</li>
@@ -117,9 +125,9 @@
   </section>
 
   <section id="control">
-    <h2>4. 你的数据控制与删除</h2>
+    <h2>5. 你的数据控制与删除</h2>
     <ul>
-      <li><strong>本地删除：</strong>退出锚点后删除 <code>%LOCALAPPDATA%\Anchor</code>（或程序同级的 <code>data\</code>）即可移除全部规则、用量、解锁记录与日志；卸载桌面程序不会自动删除该数据文件夹。</li>
+      <li><strong>本地删除：</strong>退出锚点后删除 <code>%LOCALAPPDATA%\Anchor</code>（或程序同级的 <code>data\</code>）即可移除全部规则、用量、解锁记录、日志、已下载的更新安装包与更新备份；卸载桌面程序不会自动删除该数据文件夹。</li>
       <li><strong>浏览器数据：</strong>在浏览器扩展管理页移除「锚点 Anchor · 网站守护」会删除扩展的本地规则缓存和未设限上报开关；扩展不保留云端副本。</li>
       <li><strong>关闭 AI：</strong>在桌面程序「设置 → AI 解锁审核」关闭开关并清空 API Key 即可停止所有 AI 请求。</li>
       <li>开发者没有你的任何服务器端副本，因此也不存在需要向开发者申请导出、更正或删除的云端数据。</li>
@@ -127,7 +135,7 @@
   </section>
 
   <section id="changes">
-    <h2>5. 变更、联系与开源许可</h2>
+    <h2>6. 变更、联系与开源许可</h2>
     <p>本政策随产品功能变化更新，最新版本始终位于本页面，并在顶部标注最后更新日期。锚点以 MIT License 开源，源代码、发布包与问题反馈均在 <a href="https://github.com/gzb1008/anchor">github.com/gzb1008/anchor</a>；如有疑问可通过 <a href="https://github.com/gzb1008/anchor/issues">GitHub Issues</a> 联系维护者。我们不要求你提供账号或任何个人资料即可使用。</p>
   </section>
 
@@ -135,6 +143,7 @@
     <h2>English summary</h2>
     <p><strong>Anchor is local-first and does not collect, sell, or share personal data.</strong> The Windows desktop app stores rules, daily usage, unlock records, logs and optional AI settings locally in <code>%LOCALAPPDATA%\Anchor</code> (or a portable <code>data\</code> folder). The optional AI negotiation feature (off by default) sends only your messages, negotiation history, target name/key, local time, usage/limit, cap and night-lock context to the OpenAI-compatible endpoint you configure—never to the developer.</p>
     <p>The companion browser extension uses <code>tabs</code>, <code>windows</code>, <code>idle</code>, <code>storage</code> and <code>alarms</code> to count active, focused, non-idle http(s) tabs and enforce the site rules you configure. By default it sends only the active tab's hostname and a fixed heartbeat interval to the local Anchor desktop app at <code>http://127.0.0.1:18731</code> for hosts matching an enabled rule; an explicit, off-by-default “track unmanaged sites” switch in the popup also reports other active http(s) hosts to the same local desktop app for local usage accounting only. It caches recently fetched site rules and that switch locally for offline reminders and popup state, and does not read page content, forms, passwords, cookies, bookmarks or full browsing history. It includes no analytics, ads, remote code, or third-party network requests. Its data use is limited to that single purpose and is not shared with third parties except with your own local desktop app. Contact: <a href="https://github.com/gzb1008/anchor/issues">GitHub Issues</a>.</p>
+    <p><strong>Updates:</strong> The desktop app never checks for updates in the background. Clicking “检查更新” sends one read-only HTTPS request to the public GitHub API for this repository; clicking “下载更新” downloads the release installer from GitHub into <code>updates\</code> under the local data folder, verifies its SHA-256 against the release digest or <code>SHA256SUMS.txt</code>, and verifies its Authenticode signature with WinVerifyTrust. Only a trusted signature enables the built-in “安装更新” action (which first backs up local config and usage JSON). Unsigned or untrusted installers are never run automatically; the app only warns and opens their folder. Logs record the version, SHA-256, signature state and path. No local usage data is sent in these requests.</p>
   </section>
 
   <footer>
