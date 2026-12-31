@@ -121,6 +121,59 @@ public sealed class AnchorService
         }
     }
 
+    /// <summary>
+    /// Unlock records for an inclusive local date range, newest first. Today comes from the live data;
+    /// past days are read from their usage files; missing days and future dates are skipped. Read-only.
+    /// </summary>
+    public List<UnlockRecord> GetUnlockRecords(DateTime fromDate, DateTime toDate)
+    {
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var today = now.Date;
+            var start = fromDate.Date;
+            var end = toDate.Date > today ? today : toDate.Date;
+            var result = new List<UnlockRecord>();
+            if (start > end) return result;
+            for (var day = start; day <= end; day = day.AddDays(1))
+            {
+                if (day == today)
+                {
+                    if (_usage.Unlocks is { Count: > 0 }) result.AddRange(_usage.Unlocks);
+                }
+                else
+                {
+                    var usage = _store.LoadUsage(DateKey(day));
+                    if (usage?.Unlocks is { Count: > 0 }) result.AddRange(usage.Unlocks);
+                }
+            }
+            return result.OrderByDescending(r => r.At).ToList();
+        }
+    }
+
+    /// <summary>
+    /// Every unlock record kept on this machine: each saved usage day plus today's live records, newest first.
+    /// Only files named usage-YYYY-MM-DD.json are read; corrupt backups and other files are ignored.
+    /// </summary>
+    public List<UnlockRecord> GetAllUnlockRecords()
+    {
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var result = new List<UnlockRecord>();
+            foreach (var day in _store.ListUsageDates())
+            {
+                if (day >= now.Date) continue;
+                var usage = _store.LoadUsage(DateKey(day));
+                if (usage?.Unlocks is { Count: > 0 }) result.AddRange(usage.Unlocks);
+            }
+            result.AddRange(_usage.Unlocks);
+            return result.OrderByDescending(r => r.At).ToList();
+        }
+    }
+
     public int TicketsRemaining
     {
         get { lock (_sync) { var now = _clock(); Rollover(now); return TicketsRemainingAt(now); } }

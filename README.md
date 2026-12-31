@@ -40,7 +40,7 @@
 | 解锁券 | 每天有限张数（默认 2）、提交前等待（默认 60 秒）、单次解锁上限（默认 15 分钟；AI 关闭时即固定时长）、理由必填（≤200 字）并由你自行设置 |
 | 多轮 AI 协商（可选） | 默认关闭；开启后每轮你写理由/期望时长/还价，AI 可报价（分钟数）、还价或拒绝（默认最多 5 轮，可设 1–10）。**每条消息都必须有期望使用时间；当前和之前都没说明理由时还必须有正当理由**，缺任一项不会发给 AI、不消耗轮数、不扣券。**只有你接受报价才扣一张券**并按最终报价分钟数（1–单次上限）生效，到点重新拦截；未达成一致不扣券；记录保存实际时长、AI 评语与模型；设置页提供「测试 AI 连接」按钮 |
 | 统一夜间禁用（全局） | 默认**开启，每天 00:00–07:00**（可改/可关）：时段内所有已启用的应用/网站规则都被拦截，不管当天额度是否剩余；通过 AI 协商并接受报价（或 AI 关闭时走普通解锁券）扣券后可临时继续，到期后仍在夜间则再次拦截 |
-| 解锁记录 | 记录时间、对象、最终理由、实际时长，开启 AI 时还记录 AI 评语与模型，只保存在本机；当天解锁期间时长照常累计，到期重新拦截 |
+| 解锁记录 | 记录时间、对象、最终理由、实际时长，开启 AI 时还记录 AI 评语与模型，只保存在本机；当天解锁期间时长照常累计，到期重新拦截。解锁记录页支持**关键词搜索**（对象/理由/AI 评语，多个词同时命中）、**类型筛选**（应用/网站/服务组）、**时间范围**（今天/近 7 天/近 30 天/全部历史），并可把当前筛选结果**导出为 CSV**（UTF-8 带 BOM） |
 | 服务合并（网页版 + 桌面版） | 在应用规则和网站规则里给同一个服务填相同的「服务合并 / 分组」名（例如 B 站客户端和 `bilibili.com` 都填 `bilibili`）：用量合并统计成一行、共享每日限额（取同组已启用规则中最严格的正数限额）、共享解锁授权（解锁其中一端，同组两端一起生效，到期一起重新拦截）；留空或清空即恢复各自独立 |
 | 每日使用明细 | 总览「今日使用明细」列出当天记录到前台时间的每个应用（含没有设置限制/规则未启用的），以及浏览器扩展上报的网站；显示类型、今日时长、限额与所属分类的总限额；同一服务分组合并为一行 |
 | 分类统计与分类总限额 | 点明细每行的「分类」可为任意软件/网站/服务组选择分类（默认「未分类」）；总览「今日分类统计」按分类合计今日时间。**「应用规则」「网站规则」两个页面顶部都有「分类总限额（共享）」编辑区**，直接看今日已用 / 改每日总分钟数（如 `娱乐=60`）并保存；规则卡片上还有可点击的「分类 · 娱乐」标签可改这条规则的分类。分类里所有应用和网站的用时相加，到限额后它们**全部被拦截**，包括没有单独规则的应用；解锁只临时放行当前服务；分类也按 80% / 剩余 3 分钟提醒。设置页「分类管理」可单独**改名**（同步迁移服务归属和每日总限额）或**删除**（删除前列出受影响服务与限额、二次确认，服务回到「未分类」，规则不变） |
@@ -60,6 +60,10 @@
 | 解锁记录 | 设置 |
 |---|---|
 | ![解锁记录](docs/screenshots/04-unlock-records.png) | ![设置](docs/screenshots/05-settings.png) |
+
+| 解锁记录：近 7 天历史 | 筛选后（关键词 + 时间范围） |
+|---|---|
+| ![解锁记录：近 7 天历史](docs/screenshots/04b-unlock-history.png) | ![解锁记录：筛选后](docs/screenshots/04c-unlock-filtered.png) |
 
 | 统一夜间禁用 | 编辑规则 |
 |---|---|
@@ -89,7 +93,7 @@
 
 ### 方式 A：运行安装包（推荐）
 
-运行 `dist\Anchor-Setup-0.5.0.exe`：
+运行 `dist\Anchor-Setup-0.6.0.exe`：
 
 - 当前用户安装，**不需要管理员权限**；默认安装到 `%LOCALAPPDATA%\Programs\Anchor`；
 - 自动创建桌面和开始菜单快捷方式，并在“应用和功能”里登记卸载项；
@@ -107,7 +111,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 
 ### 方式 B：用免安装 zip
 
-1. 解压 `Anchor-v0.5.0-win-x64.zip`，进入 `Anchor` 文件夹。
+1. 解压 `Anchor-v0.6.0-win-x64.zip`，进入 `Anchor` 文件夹。
 2. **运行环境**：Windows 10/11 x64。发布包为自包含（self-contained）win-x64 版本，已内置 .NET 10 LTS 运行时，**不需要**再单独安装 .NET Desktop Runtime；因此压缩包约 67 MB（解压后更大）。.NET 6 已于 2024 年结束支持，本项目已升级到 .NET 10 LTS（支持到 2028-11）。
 3. 双击 `Anchor.exe` 启动。它会出现在系统托盘（右下角船锚图标）；关闭主窗口只是隐藏，守护继续。
 4. 打开左侧 **应用规则**：把想限制的规则右边的开关打开，或点 **添加应用规则**（从正在运行的应用里选，或手动输入进程名）。默认预设全部是关闭的。
@@ -122,7 +126,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 
 1. 确认来源：只运行本仓库 `dist\Anchor` 里生成的 `Anchor.exe`。发布目录的 `SHA256SUMS.txt` 给出了发布包与 `Anchor.exe` 的 SHA-256，可用 `Get-FileHash -Algorithm SHA256 <文件>` 核对。
 2. 在蓝色窗口里点 **「更多信息」** 展开详情，核对应用名为 `Anchor.exe`，再点 **「仍要运行」**。这是对自己构建的未签名程序的正常放行方式；不需要关闭 SmartScreen、Defender 或给整个目录加排除项。
-3. 如果压缩包是从聊天工具/浏览器下载来的，可能带有“来自其他电脑”的锁定标记：先右键 zip → **属性** → 勾选 **「解除锁定」** → 确定，再重新解压；或对解压后的 `Anchor.exe` 做同样操作（PowerShell：`Unblock-File -Path .\Anchor-v0.5.0-win-x64.zip`）。
+3. 如果压缩包是从聊天工具/浏览器下载来的，可能带有“来自其他电脑”的锁定标记：先右键 zip → **属性** → 勾选 **「解除锁定」** → 确定，再重新解压；或对解压后的 `Anchor.exe` 做同样操作（PowerShell：`Unblock-File -Path .\Anchor-v0.6.0-win-x64.zip`）。
 4. 如果提示的不是“无法识别的应用”，而是 Defender 明确报出了威胁名称，或“仍要运行”按钮不出现：先不要绕过，把截图或文件提交记录发给维护者核实。
 
 想彻底去掉这个提示，需要给发布包做 Authenticode 代码签名（OV/EV 证书、Azure Trusted Signing 或面向开源项目的 SignPath 等）并积累信誉。签名脚本已准备好：`scripts\sign-release.ps1`（支持证书存储 thumbprint 与 PFX，SHA-256 时间戳）；完整顺序和证书路线见 `docs\SIGNING.md`。目前本机没有证书，所以发布包仍是未签名状态。
@@ -205,7 +209,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
   - 留空 / 改成别的分组即恢复独立计算。改变分组后，之前设置在旧服务 id 上的「分类」需要重新选一次（见下文）。停用时段、统一夜间仍按每条成员规则各自的设置判断（一端被禁用时段拦住时，解锁授权可以放行它）。
 - **解锁券**：每天的张数在本地日历日零点重置。AI 关闭时的流程为：点击“使用解锁券继续” → 等待倒计时 → 写一句非空理由 → 扣一张券并生效。AI 开启时改为多轮协商，只有接受 AI 报价才扣券（详见下文）。程序重启不会丢失当天已生效的解锁、已写下的理由和已用掉的券；张数设为 0 就完全无法解锁。已生效的解锁如果跨过午夜，会继续用到自己的到期时间，不会在 00:00 被提前截断；未完成的协商和旧报价在每日滚动时清空。
 - **统一夜间禁用**：默认开启 00:00–07:00 每天重复，可在设置中修改/关闭；详见下一节。
-- **时间与记录**：解锁记录页只展示当天的记录；更早的每日数据仍保存在数据目录 `usage` 文件夹的 `usage-YYYY-MM-DD.json` 里，暂未提供界面浏览与导出。
+- **时间与记录**：解锁记录页默认为今天，可在页面顶部切换到近 7 天、近 30 天或全部历史；更早的每日数据保存在数据目录 `usage` 文件夹的 `usage-YYYY-MM-DD.json` 里，详见下方「解锁记录的搜索、筛选与导出」。
+
+### 解锁记录的搜索、筛选与导出
+
+- 左侧「解锁记录」页顶部是解锁券说明，下面是**「搜索、筛选与导出」**卡片与记录列表：
+  - **关键词**：在输入框里按对象名、服务标识、解锁理由或 AI 评语搜索，不区分大小写；多个词用空格分隔，需要**同时命中**（例如 `steam 资料`）；留空显示全部；
+  - **时间**：今天（默认）/ 近 7 天 / 近 30 天 / 全部历史。今天用内存里的实时记录；过去日期只读读取 `usage-YYYY-MM-DD.json`（缺失的日期跳过，损坏文件按原有逻辑备份），**不会改动旧文件**；每条记录显示「今天」或 `MM-dd`（跨年显示 `yyyy-MM-dd`）；
+  - **类型**：全部 / 应用 / 网站 / 服务组（按记录服务标识的 `app:` / `site:` / `group:` 前缀区分；其他标识只在「全部」中出现）；
+  - 筛选条件可以组合；列表上方显示「时间范围共 N 条记录（筛选后 M 条）」；没有结果时会区分「今天还没用过解锁券」「这个时间范围内没有解锁记录」和「没有符合筛选条件的记录」。
+- **导出 CSV**：点「导出 CSV」用系统「另存为」选择保存位置（默认文件名 `anchor-unlocks-yyyyMMdd-HHmm.csv`）；导出内容**只包含当前时间范围、类型、关键词筛选后的记录**（按时间从新到旧），并在下方显示导出条数与完整路径。文件为 **UTF-8 带 BOM**（Excel 直接打开中文不乱码）、CRLF 换行，列依次为：`时间,对象,服务标识,类型,时长(分钟),解锁理由,AI审核,AI评语,AI模型`。
+  - 字段里有逗号、双引号或换行时按 CSV 规则加引号 / 双引号转义；**以 `= + - @` 开头的文本前会加一个单引号**，避免电子表格把写下的理由当成公式执行。
+  - 当前筛选结果为空时导出按钮不可用；取消「另存为」不会写文件；写入失败会在页面显示错误并记录到 `anchor.log`。
+  - 导出只读取记录，不修改 `usage` 文件，也不会上传任何数据。
 
 ### 每日使用明细、分类与分类总限额
 
@@ -310,6 +326,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - **网页版 + 桌面版合并需要你手动分组**：锚点不会自动猜测 `bilibili.com` 与某个桌面客户端是同一服务；请在两条规则的「服务合并 / 分组」里填同一个名字。合并后的用量与限额以组为单位；同组各端启用状态/限额不一致时按上文规则取“已启用成员中最小的正数限额”，建议保持一致。停用时段仍按各成员自己的设置判断。
 - **每日明细与提醒的覆盖范围**：应用明细来自锚点自己的前台计时，覆盖所有前台应用；网站明细来自扩展心跳，当前只为**已启用**的网站规则上报，所以未设规则的网站通常不会出现在明细里，也不会计时。分类按服务 id 保存：修改服务分组后，原来给单个应用/网站选过的分类不会自动跟到新的分组行（重新选一次即可）。分类列表最多 30 个，名称最长 30 字。
 - **分类总限额的边界**：分类限额只看“今天这个分类的合计用时是否达到分类总限额”，是叠加在单条规则/服务分组限额之上的共享额度；单条规则、服务分组限额、禁用时段、统一夜间仍独立生效，哪种先到就按哪种拦。只对**已分类**的服务生效，「未分类」永远不受分类限额影响。被分类限额拦下时，解锁只放行当前一个服务/服务分组，分类其他成员仍然被拦，分类总用时继续累加，本次解锁到期后当前服务也再次被拦。没有单独规则的应用可以被分类限额拦下并解锁；网站要计入分类与总用时仍需要扩展上报（已启用的网站规则）。分类限额每日零点重置；保存设置后立即生效。
+- **解锁记录筛选与导出**：只读取数据目录里真实存在的 `usage-YYYY-MM-DD.json`，缺失或损坏的日期不会出现在历史筛选里；导出的是当前筛选结果的一份 CSV 文件，不包含被筛掉的记录、也不会上传；保存位置由你在系统「另存为」里选择，锚点不会自动打开导出的文件。
 - **置顶提醒**不抢焦点、不依赖通知中心，但**无法保证覆盖独占全屏游戏**（见“置顶提醒小窗”）；提醒只是提示，真正的边界仍是到点后的拦截。剩余 3 分钟提醒固定开启，不能单独关闭。
 - **全屏遮罩面向主显示器。** 当前没有为多显示器做独立遮罩；已在《全面战争：三国》的真实全屏窗口上验证最小化/遮罩与切回修复，但不同游戏/独占全屏模式仍可能有各自的焦点行为。应用是否被判定拦截只取决于前台窗口的进程名。
 - **发布、运行时与安装器**：已升级到 .NET 10 LTS 并改为自包含 win-x64 发布，不再需要用户安装 .NET 运行时（代价是 zip 从约 2 MB 增加到约 67 MB，安装包约 51.5 MB）；真实重启自启与 `--minimized` 静默进托盘已验证。安装器已提供（Inno Setup，当前用户安装/升级/卸载保留数据）；代码签名脚本 `scripts\sign-release.ps1` 已准备并用临时自签名证书验证过签名/时间戳流程（自签名证书不会通过信任校验，这是预期），但正式签名需要先取得受信任的代码签名证书/服务；目前 SmartScreen 仍可能提示“未知发布者”。
@@ -356,7 +373,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 ## 测试与验证
 
 ```powershell
-dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 48 项
+dotnet run --project tests/Anchor.Core.Tests/Anchor.Core.Tests.csproj -c Release       # 51 项
 dotnet run --project tests/Anchor.IntegrationTests/Anchor.IntegrationTests.csproj -c Release  # 10 项（真实回环 HTTP 服务）
 node tests/extension.test.mjs                                                         # 5 项（扩展逻辑，假 chrome API + 假时钟）
 ```
@@ -369,11 +386,12 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 
 **实际验证到哪一步：**
 
-- 核心规则与解锁状态机：48 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复与提醒设置范围校正；AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验、AI 报价分钟数生效并按该时刻重新拦截、超长时长被单次上限截断、无有效 minutes 视为不可用；**多轮协商拒绝→还价→接受、完整历史回放、轮数上限后只能接受或放弃、AI 不可用不消耗轮数、备用报价仍需接受、重新 Start 重置协商；统一夜间禁用 00:00–07:00 拦截所有已启用规则、07:00 释放、优先于单条规则限额、已批准解锁跨午夜继续有效并在到期时重新被夜间规则拦截、夜间上下文传给 AI；自定义跨午夜夜间时段、停用规则不受夜间禁用影响、非法/相同起止时间回退默认 00:00–07:00 且不会静默关闭；生效中解锁授权快照仅列出未到期项、到期瞬间清空；每日额度提醒阈值 80%（10 分钟限额在 7:59 不提醒、8:00 起提醒、10:00 到限额不再算“临近”），1 分钟限额 48 秒触发、无限规则不触发；剩余 3 分钟提醒边界（30 分钟限额在用 27:00 时触发、26:59 不触发、用满及无限不触发，1–3 分钟极短限额用过后即触发）；AI 连接测试发送小请求、鉴权/格式/空回复错误归一且不要求解锁 JSON**；以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
+- 核心规则与解锁状态机：51 项确定性测试全绿（限额边界、跨午夜时段、子域名归并、解锁等待/理由/到期/跨重启/清零、配置损坏恢复与提醒设置范围校正；AI 通过/拒绝/不可用回退/重试/审核期间状态变化重校验、AI 报价分钟数生效并按该时刻重新拦截、超长时长被单次上限截断、无有效 minutes 视为不可用；**多轮协商拒绝→还价→接受、完整历史回放、轮数上限后只能接受或放弃、AI 不可用不消耗轮数、备用报价仍需接受、重新 Start 重置协商；统一夜间禁用 00:00–07:00 拦截所有已启用规则、07:00 释放、优先于单条规则限额、已批准解锁跨午夜继续有效并在到期时重新被夜间规则拦截、夜间上下文传给 AI；自定义跨午夜夜间时段、停用规则不受夜间禁用影响、非法/相同起止时间回退默认 00:00–07:00 且不会静默关闭；生效中解锁授权快照仅列出未到期项、到期瞬间清空；每日额度提醒阈值 80%（10 分钟限额在 7:59 不提醒、8:00 起提醒、10:00 到限额不再算“临近”），1 分钟限额 48 秒触发、无限规则不触发；剩余 3 分钟提醒边界（30 分钟限额在用 27:00 时触发、26:59 不触发、用满及无限不触发，1–3 分钟极短限额用过后即触发）；AI 连接测试发送小请求、鉴权/格式/空回复错误归一且不要求解锁 JSON**；以及真实 HTTP 客户端的请求格式、鉴权头、Markdown/嵌入 JSON 解析、401、畸形响应、断网与超时）。
 - 2026-12-31 新增覆盖：请求预检要求“正当理由 + 期望时长”（中文/英文/半小时/中文数字；中文裸“十分感谢”不算时长；前一用户消息给过理由时后续可只报时长；空消息、缺任一项被拒）；无效请求不调用 AI、不消耗轮数、保留已有报价且之后仍可接受；服务分组把应用与网站用量合并、取同组已启用成员的最严正数限额、解锁共享并一起到期、清空分组恢复独立；用量报告包含未设限/未启用的应用和网站、排除锚点自身、服务分类键清理、分类列表清理与默认回退。
 - 2027-01-01 新增覆盖（**分类总限额**）：分类合计达到限额后，归入该分类的启用应用、规则未启用的应用、**没有任何规则的应用**和网站都返回 `CategoryLimitReached`；其他分类和未分类不受影响；分类总额度分别包含应用、网站与 120 秒未设规则应用（300 秒 / 5 分钟边界）；禁用自身规则不豁免分类限额；提高限额后全部恢复；分类名与限额清理（去空格、1–1440、丢弃 0/负数/未分类）；分类限额拦下时，没有规则的应用也能发起解锁，解锁只放行当前服务（同分类其他服务仍被拦）、分类已用时间继续累计、到期后再次被拦；AI 协商请求拿到分类名、分类限额/已用数字与“只放行当前服务”的上下文。界面巡检确认：应用规则、网站规则页顶部显示分类总限额编辑区（可改分钟数），规则卡片显示可点击的分类标签；v0.3.0 巡检同时确认新视觉（背景光晕、渐变卡片、侧栏图标块、分类进度条、使用明细首字图标）与统计卡片色点。
 - 历史用量新增覆盖：当天快照返回独立深拷贝（改返回值不影响实时用量）、过去日期从 usage 文件读取且保留解锁记录/拦截数、缺失日期与未来日期返回 null、跨零点后前一天文件完整可读、新一天用量正确；界面巡检截图确认 7 天堆叠趋势图、点选当天明细、分类进度条与统计卡片。
 - 分类改名/删除新增覆盖（Core 2 项）：改名同步迁移服务归属与每日总限额、保留列表顺序、其他分类不受影响，空名/保留名/超 30 字/同名/重名/旧名不存在等校验失败均不改配置；删除把服务移回未分类并移除限额，拒绝「未分类」、不存在的分类与列表里的最后一个分类，规则本身不受影响。真实 UI 自动化（隔离数据 + Windows UI Automation）：设置页分类管理列表显示 6 个分类及服务数/限额；改名弹窗输入重名时不关闭并提示，输入「休闲」确认后服务归属/限额/列表位置按预期迁移、规则不变；删除「学习」的确认框列出 2 个服务与 45 分钟限额，点「否」不改配置，点「是」后服务归属与限额移除；批量文本框删掉仍有 1 个服务的「工作」并保存时出现确认，取消不改配置、确认后移除归属；管理列表与文本框即时刷新。界面巡检截图新增 `05c-settings-category-manager.png` 与 `10-category-rename.png`（共 15 张）。
+- 解锁记录搜索与导出新增覆盖（Core 3 项）：按日期范围读取今日实时记录 + 历史 usage 文件（含包含式边界、缺失日期、未来日期封顶、范围倒置为空、跨零点后前一天可读、只识别 `usage-YYYY-MM-DD.json` 而忽略损坏备份）；关键词（对象/理由/AI 评语、大小写不敏感、多个词 AND）与类型（应用/网站/服务组/其他）组合筛选；CSV 表头、CRLF、中文、逗号/引号/换行转义、公式前缀中和、AI 结论列、空列表只有表头。真实 UI 自动化（隔离数据 + Windows UI Automation）：默认今天 1 条；切到近 7 天显示 4 条并出现 2026-12-31 / 2026-12-29 / 2026-12-27 日期与 AI 评语；输入关键词「教程」变 2 条、再筛「网站」变 1 条、「应用」变 0 条并显示空状态且导出按钮禁用；多词「教程 今天」为 0 条；大小写不敏感「STEAM」为 1 条；近 30 天 / 全部历史范围正确；点击「导出 CSV」后经真实系统另存为写入指定路径，CSV 为 UTF-8 BOM、仅含筛选后的 2 条（共 4 条），包含 AI 结论列，页面状态显示「已导出筛选后的 2 条记录：…」。界面巡检新增 `04b-unlock-history.png`、`04c-unlock-filtered.png`（共 17 张）。
 - 回环 HTTP 服务：10 项集成测试全绿（真实 `TcpListener` + `HttpClient`；心跳累计与拦截、CORS 预检与恶意外站来源拒绝、解锁全流程、解锁页输入转义与不安全回跳拒绝、异常请求；另有经 `/api/unlock/negotiate` 与 `/api/unlock/accept` 的 AI 拒绝→还价→接受（接受前不扣券）、AI 不可用不扣券与备用报价需显式接受；**`/api/site/heartbeat` 的夜间拦截返回 `allowed=false, code="night"`，批准的解锁在夜间可绕过、到期再次被夜间拦截，以及 `/api/rules` 暴露夜间时段与协商轮数配置；无效协商请求在 HTTP 层也不会调用 AI 或消耗轮数；`/api/site/heartbeat` 在分类总限额用完时返回 `allowed=false, code="category"`，同分类另一个网站同样被拦，解锁其中一个只放行它、到期再次被拦**）。AI 部分注入的是脚本化假裁判，不联网调用真实模型。
 - 扩展后台逻辑：5 项行为测试全绿（假 chrome API 与假时钟驱动真实 `background.js`；活跃/空闲/失焦过滤、限速、规则刷新、拦截跳转、离线已记住规则 fail-closed、无关站点不误伤、生命周期监听器）。
 - 实际启动：本机以隔离数据目录启动过 Release 构建（含发布目录中的 `Anchor.exe`），验证了托盘窗口、本机 API、心跳计入本地用量文件、配置/用量原子落盘（含瞬时文件占用重试）、多轮界面巡检渲染（`docs/screenshots`），以及 `--minimized` 静默进入托盘。
@@ -409,8 +427,8 @@ Anchor.exe --data-dir <空的临时目录> --ui-tour docs\screenshots
 - **Global night lock** (on by default, 00:00–07:00 daily, editable/disableable): every enabled app/site rule is blocked during the window regardless of remaining daily quota. With AI on, continuing at night requires a negotiated offer that you explicitly accept and a ticket; with AI off the normal ticket flow applies. When the granted minutes expire during the night, the rule is blocked again immediately; at the window's end normal per-rule limits apply.
 - **Optional multi-round AI negotiation** (off by default): configure any OpenAI-compatible `/chat/completions` endpoint (DeepSeek, local Ollama, …), model and optional API key (or `ANCHOR_AI_API_KEY`). After the normal wait you send a reason/desired minutes; each round sends the full negotiation history plus target, local time, usage/limit, per-unlock cap and night-lock context. The model answers `{"approved": true|false, "minutes": int, "comment": "…"}`: `approved=true` is only an offer. You can accept the latest offer (consumes exactly one ticket, grants the AI's minutes clamped to 1..cap, re-blocks at expiry) or keep negotiating, up to the configured max rounds (default 5, range 1–10); if no agreement, no ticket is consumed. Refusals or an unavailable/invalid judge consume no round/ticket. Opt-in "allow when unavailable" produces a fallback offer at the fixed cap that still needs acceptance and a ticket. Actual durations, AI comments/models are stored locally. The judge can be wrong or manipulated; it is not a security boundary.
 - **Privacy**: no account, no telemetry; no outbound requests unless the optional AI judge is enabled and an unlock is submitted, in which case only the data above goes to the endpoint you configure. Data lives in `%LOCALAPPDATA%\Anchor`, or automatically in a portable `data\` folder next to `Anchor.exe` when that location is not writable (`config.json`, `usage/usage-YYYY-MM-DD.json`, `anchor.log`); `--data-dir` overrides the location. API keys stored in `config.json` are plain text; prefer a local model or `ANCHOR_AI_API_KEY` if that matters. The UI and local API talk to the extension only on `127.0.0.1:18731`.
-- **Build**: Windows + .NET SDK 10.0.x (Windows Desktop); the app itself has zero third-party NuGet dependencies. Use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`, then `scripts/build-installer.ps1` (requires Inno Setup 6) to produce `dist/Anchor-Setup-0.5.0.exe`. The published win-x64 release is self-contained (.NET 10 LTS runtime included, ~67 MB zip, ~51.5 MB installer); no separate .NET runtime installation is needed. The first self-contained publish downloads the runtime packs from NuGet.
+- **Build**: Windows + .NET SDK 10.0.x (Windows Desktop); the app itself has zero third-party NuGet dependencies. Use `scripts/build.ps1`, `scripts/test.ps1`, `scripts/publish.ps1`, then `scripts/build-installer.ps1` (requires Inno Setup 6) to produce `dist/Anchor-Setup-0.6.0.exe`. The published win-x64 release is self-contained (.NET 10 LTS runtime included, ~67 MB zip, ~51.5 MB installer); no separate .NET runtime installation is needed. The first self-contained publish downloads the runtime packs from NuGet.
 - **Tests**: `tests/Anchor.Core.Tests` (36), `tests/Anchor.IntegrationTests` (8, real loopback HTTP), `tests/extension.test.mjs` (5, Node harness with fake `chrome` APIs). Multi-round negotiation, fallback, night lock, custom overnight windows, grant-expiry snapshot, configurable reminder settings, the quota threshold and midnight grant carry-over are covered with scripted fake judges and stub HTTP responses; the automated suite makes no network/model calls. A separate manual probe against the real DeepSeek endpoint is recorded in the verification section above. The tray balloon display and AI connection button themselves are UI-driven and are not covered by an automated click test; their backends use the tested snapshot/threshold and connection-test helpers.
-- **Known limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. The project is on .NET 10 LTS with a self-contained win-x64 release and an Inno Setup per-user installer; code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine. v0.5.0 also requires both a reason and a requested duration in every AI unlock request (checked locally before any API call), merges explicit service groups into one quota/unlock grant, lets a usage category carry its own shared daily total limit (all assigned apps/sites are blocked when the category total is reached, even without their own rules; unlocking only releases the current service), and shows topmost reminders (80% and a fixed "3 minutes left" warning, also for category totals); topmost reminders may still be covered by exclusive-fullscreen games.
+- **Known limits**: any user with admin rights can end the process, edit config or remove the extension — this is by design, not a security boundary. Website blocking requires the Chromium extension and is not on any store yet. The project is on .NET 10 LTS with a self-contained win-x64 release and an Inno Setup per-user installer; code signing and a friend-approval unlock mode are next. Before relying on strict rules, try one complete flow on a low-stakes app/site on your own machine. v0.6.0 also requires both a reason and a requested duration in every AI unlock request (checked locally before any API call), merges explicit service groups into one quota/unlock grant, lets a usage category carry its own shared daily total limit (all assigned apps/sites are blocked when the category total is reached, even without their own rules; unlocking only releases the current service), and shows topmost reminders (80% and a fixed "3 minutes left" warning, also for category totals); topmost reminders may still be covered by exclusive-fullscreen games.
 
 License: MIT.

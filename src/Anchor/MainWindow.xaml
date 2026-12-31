@@ -86,7 +86,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.5.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.6.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -754,6 +754,39 @@
                                     <Button Style="{StaticResource SmallGhostButton}" Content="调整解锁设置" HorizontalAlignment="Right" VerticalAlignment="Top" Click="GoUnlockSettings_Click"/>
                                 </Grid>
                             </Border>
+                            <Border Style="{StaticResource Card}" Padding="20,17" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="搜索、筛选与导出" Style="{StaticResource SectionTitle}" FontSize="15"/>
+                                            <TextBlock Text="按对象、理由或 AI 评语查找；时间与类型可组合筛选。导出 CSV 只包含当前筛选结果。" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                        <Button x:Name="UnlockExportButton" Grid.Column="1" Style="{StaticResource SmallGhostButton}" Content="导出 CSV" VerticalAlignment="Top" Margin="12,0,0,0" Click="ExportUnlocks_Click"/>
+                                    </Grid>
+                                    <TextBlock Text="关键词（对象、理由或 AI 评语；多个词用空格分隔，需同时命中）" Style="{StaticResource FieldLabel}" FontSize="11.5" Margin="0,13,0,0"/>
+                                    <TextBox x:Name="UnlockSearchBox" Style="{StaticResource InputBox}" Height="36" Margin="0,7,0,0" VerticalContentAlignment="Center" TextChanged="UnlockSearch_TextChanged"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                                        <TextBlock Text="时间" Foreground="{StaticResource MutedBrush}" FontSize="11.5" VerticalAlignment="Center" Width="40"/>
+                                        <RadioButton x:Name="UnlockScopeToday" Style="{StaticResource FilterChip}" GroupName="UnlockScope" Content="今天" IsChecked="True" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockScope7" Style="{StaticResource FilterChip}" GroupName="UnlockScope" Content="近 7 天" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockScope30" Style="{StaticResource FilterChip}" GroupName="UnlockScope" Content="近 30 天" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockScopeAll" Style="{StaticResource FilterChip}" GroupName="UnlockScope" Content="全部历史" Checked="UnlockFilter_Changed"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <TextBlock Text="类型" Foreground="{StaticResource MutedBrush}" FontSize="11.5" VerticalAlignment="Center" Width="40"/>
+                                        <RadioButton x:Name="UnlockTypeAll" Style="{StaticResource FilterChip}" GroupName="UnlockType" Content="全部" IsChecked="True" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockTypeApp" Style="{StaticResource FilterChip}" GroupName="UnlockType" Content="应用" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockTypeSite" Style="{StaticResource FilterChip}" GroupName="UnlockType" Content="网站" Checked="UnlockFilter_Changed"/>
+                                        <RadioButton x:Name="UnlockTypeGroup" Style="{StaticResource FilterChip}" GroupName="UnlockType" Content="服务组" Checked="UnlockFilter_Changed"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="UnlockSummaryText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,12,0,0"/>
+                                    <TextBlock x:Name="UnlockExportStatus" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="11.5" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                             <ItemsControl x:Name="UnlockRecordsList" Margin="0,16,0,0">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:UnlockVm}">
@@ -766,6 +799,7 @@
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0">
                                                     <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="17" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="{Binding DateText}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,3,0,0"/>
                                                 </StackPanel>
                                                 <StackPanel Grid.Column="1">
                                                     <StackPanel Orientation="Horizontal">
@@ -787,8 +821,8 @@
                             </ItemsControl>
                             <Border x:Name="UnlockRecordsEmpty" Style="{StaticResource Card}" Padding="28,30" Margin="0,16,0,0">
                                 <StackPanel HorizontalAlignment="Center">
-                                    <TextBlock Text="今天还没有用过解锁券" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextSoftBrush}" HorizontalAlignment="Center"/>
-                                    <TextBlock Text="每一次解锁都会连同写下的理由记录在这里，只保存在本机。" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="UnlockEmptyTitle" Text="今天还没有用过解锁券" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextSoftBrush}" HorizontalAlignment="Center"/>
+                                    <TextBlock x:Name="UnlockEmptyHint" Text="每一次解锁都会连同写下的理由记录在这里，只保存在本机。" FontSize="12" Foreground="{StaticResource MutedBrush}" Margin="0,8,0,0" HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1020,7 +1054,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.5.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.6.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

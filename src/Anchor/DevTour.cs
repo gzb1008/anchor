@@ -59,6 +59,40 @@ internal static class UiTour
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
                 }
+                else if (section == "unlocks")
+                {
+                    // The unlock-record page with the last-7-days scope so the seeded history rows are visible.
+                    main.UnlockScope7.IsChecked = true;
+                    await Task.Delay(450);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "04b-unlock-history.png"));
+                    // Smoke-test the real export writer on the filtered week (temp file, deleted right after).
+                    try
+                    {
+                        var from = app.Service.Now.Date.AddDays(-6);
+                        var filtered = UnlockLog.Filter(app.Service.GetUnlockRecords(from, app.Service.Now.Date), "", "all");
+                        var exportPath = Path.Combine(app.Service.RootDir, "unlock-export-tour.csv");
+                        MainWindow.ExportUnlocksToFile(exportPath, filtered);
+                        var bytes = File.ReadAllBytes(exportPath);
+                        var hasBom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
+                        AppLog.Write($"tour unlock export rows={filtered.Count} bytes={bytes.Length} bom={hasBom}");
+                        File.Delete(exportPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Write("tour unlock export failed: " + ex.Message);
+                    }
+                    // Keyword search on the same week, with the two matching records scrolled into view.
+                    main.UnlockSearchBox.Text = "教程";
+                    await Task.Delay(450);
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + 420);
+                    await Task.Delay(350);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "04c-unlock-filtered.png"));
+                    main.UnlockSearchBox.Text = "";
+                    main.ContentScroll.ScrollToVerticalOffset(0);
+                    await Task.Delay(250);
+                    main.UnlockScopeToday.IsChecked = true;
+                    await Task.Delay(200);
+                }
             }
 
             overlay.PrepareOffscreenForTour();
@@ -228,9 +262,36 @@ internal static class UiTour
         for (var i = 0; i < past.Length; i++)
         {
             var p = past[i];
+            var day = today.AddDays(-(past.Length - i));
+            var unlocks = new List<UnlockRecord>();
+            if (i == 1)
+            {
+                unlocks.Add(new UnlockRecord
+                {
+                    At = day.AddHours(21).AddMinutes(10), Target = "site:youtube.com", TargetName = "YouTube",
+                    Reason = "看一个课程视频，补一下没听懂的地方。", DurationMinutes = 10,
+                });
+            }
+            else if (i == 3)
+            {
+                unlocks.Add(new UnlockRecord
+                {
+                    At = day.AddHours(14).AddMinutes(5), Target = "app:steam.exe", TargetName = "Steam",
+                    Reason = "午休时和朋友打一局，半小时后回来。", DurationMinutes = 15,
+                });
+            }
+            else if (i == 5)
+            {
+                unlocks.Add(new UnlockRecord
+                {
+                    At = day.AddHours(9).AddMinutes(40), Target = "group:bilibili", TargetName = "哔哩哔哩",
+                    Reason = "查一下教程里讲的那段写法。", DurationMinutes = 10,
+                    AiChecked = true, AiApproved = true, AiComment = "理由具体，先给 10 分钟。", AiModel = "deepseek-chat",
+                });
+            }
             store.SaveUsage(new DailyUsage
             {
-                Date = today.AddDays(-(past.Length - i)).ToString("yyyy-MM-dd"),
+                Date = day.ToString("yyyy-MM-dd"),
                 AppSeconds = new Dictionary<string, int>
                 {
                     ["steam.exe"] = p.Steam * 60, ["leagueclientux.exe"] = p.League * 60,
@@ -242,6 +303,7 @@ internal static class UiTour
                 {
                     ["bilibili.com"] = p.BiliSite * 60, ["douyin.com"] = p.Douyin * 60, ["youtube.com"] = p.Youtube * 60,
                 },
+                Unlocks = unlocks,
                 BlocksToday = i % 3,
             });
         }

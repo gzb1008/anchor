@@ -1994,6 +1994,138 @@ Test("category delete moves assigned services to unclassified and protects the l
     Eq("学习", cfg.ServiceCategories["app:b.exe"]);
 });
 
+Test("unlock history reader merges today's live records with saved usage days", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var root = NewRoot("unlock-history");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    static UnlockRecord Rec(DateTime at, string target, string name, string reason, int minutes = 5) => new()
+    {
+        At = at, Target = target, TargetName = name, Reason = reason, DurationMinutes = minutes,
+    };
+
+    store.SaveUsage(new DailyUsage
+    {
+        Date = "2026-12-20",
+        Unlocks = { Rec(new DateTime(2026, 12, 20, 9, 0, 0), "app:notepad.exe", "notepad.exe", "older") },
+    });
+    store.SaveUsage(new DailyUsage
+    {
+        Date = "2026-12-25",
+        Unlocks = { Rec(new DateTime(2026, 12, 25, 21, 10, 0), "site:youtube.com", "YouTube", "看课程", 10) },
+    });
+    store.SaveUsage(new DailyUsage
+    {
+        Date = "2026-12-26",
+        Unlocks =
+        {
+            Rec(new DateTime(2026, 12, 26, 8, 30, 0), "app:steam.exe", "Steam", "午休", 5),
+            Rec(new DateTime(2026, 12, 26, 19, 45, 0), "group:bilibili", "哔哩哔哩", "查资料", 15),
+        },
+    });
+    svc.Usage.Unlocks.Add(Rec(new DateTime(2026, 12, 27, 9, 20, 0), "site:youtube.com", "YouTube", "看教程", 10));
+
+    var week = svc.GetUnlockRecords(new DateTime(2026, 12, 21), new DateTime(2026, 12, 27));
+    Eq(4, week.Count);
+    Eq(new DateTime(2026, 12, 27, 9, 20, 0), week[0].At); // newest first
+    Eq(new DateTime(2026, 12, 25, 21, 10, 0), week[^1].At);
+    Eq("查资料", week[1].Reason);
+    Eq(10, week[0].DurationMinutes);
+
+    // Inclusive boundaries, missing days, future dates and ranges that end in the future.
+    Eq(2, svc.GetUnlockRecords(new DateTime(2026, 12, 26), new DateTime(2026, 12, 26)).Count);
+    Eq(0, svc.GetUnlockRecords(new DateTime(2026, 12, 22), new DateTime(2026, 12, 24)).Count);
+    Eq(0, svc.GetUnlockRecords(new DateTime(2026, 12, 28), new DateTime(2026, 12, 30)).Count);
+    Eq(4, svc.GetUnlockRecords(new DateTime(2026, 12, 21), new DateTime(2026, 12, 30)).Count);
+    Eq(0, svc.GetUnlockRecords(new DateTime(2026, 12, 27), new DateTime(2026, 12, 26)).Count);
+
+    // All history also picks up older files, and only real usage-YYYY-MM-DD.json files count.
+    File.WriteAllText(Path.Combine(store.Paths.UsageDir, "usage-2026-12-23.corrupt-101010.json"), "{}");
+    Eq(5, svc.GetAllUnlockRecords().Count);
+    Eq(5, svc.GetUnlockRecords(new DateTime(2026, 12, 1), new DateTime(2026, 12, 27)).Count);
+    Eq("older", svc.GetAllUnlockRecords()[^1].Reason);
+
+    // Persist like the real app does, then cross midnight: yesterday stays readable and today starts empty.
+    store.SaveUsage(svc.Usage);
+    True(store.ListUsageDates().SequenceEqual(new[]
+    {
+        new DateTime(2026, 12, 20), new DateTime(2026, 12, 25), new DateTime(2026, 12, 26), new DateTime(2026, 12, 27),
+    }));
+    clock.Now = new DateTime(2026, 12, 28, 0, 5, 0);
+    var yesterday = svc.GetUnlockRecords(new DateTime(2026, 12, 27), new DateTime(2026, 12, 27));
+    Eq(1, yesterday.Count);
+    Eq("看教程", yesterday[0].Reason);
+    Eq(0, svc.GetUnlockRecords(new DateTime(2026, 12, 28), new DateTime(2026, 12, 28)).Count);
+    Eq(5, svc.GetAllUnlockRecords().Count);
+});
+
+Test("unlock log filter searches object, reason and AI comment with kind filters", () =>
+{
+    var records = new List<UnlockRecord>
+    {
+        new() { Target = "app:steam.exe", TargetName = "Steam", Reason = "查一下攻略资料", AiComment = "理由具体", DurationMinutes = 5 },
+        new() { Target = "site:youtube.com", TargetName = "YouTube", Reason = "看课程视频", AiComment = "学习资料", DurationMinutes = 10 },
+        new() { Target = "group:bilibili", TargetName = "哔哩哔哩", Reason = "写作业需要 BGM", AiComment = "", DurationMinutes = 15 },
+        new() { Target = "custom:other", TargetName = "其他对象", Reason = "Steam 相关的说明", DurationMinutes = 1 },
+    };
+
+    Eq("app", UnlockLog.KindOf(records[0]));
+    Eq("site", UnlockLog.KindOf(records[1]));
+    Eq("group", UnlockLog.KindOf(records[2]));
+    Eq("other", UnlockLog.KindOf(records[3]));
+    Eq("应用", UnlockLog.KindLabel(records[0]));
+    Eq("网站", UnlockLog.KindLabel(records[1]));
+    Eq("服务组", UnlockLog.KindLabel(records[2]));
+    Eq("其他", UnlockLog.KindLabel(records[3]));
+
+    Eq(4, UnlockLog.Filter(records, "", "all").Count);
+    Eq(4, UnlockLog.Filter(records, null, null).Count);
+    Eq(2, UnlockLog.Filter(records, "资料", "all").Count); // reason (Steam) + AI comment (YouTube)
+    Eq(1, UnlockLog.Filter(records, "资料 youtube", "all").Count); // every term must match
+    Eq(2, UnlockLog.Filter(records, "STEAM", "all").Count); // case-insensitive: name/id + reason
+    Eq(1, UnlockLog.Filter(records, "steam 攻略", "all").Count);
+    Eq(1, UnlockLog.Filter(records, "资料", "site").Count);
+    Eq(0, UnlockLog.Filter(records, "课程", "app").Count);
+    Eq(1, UnlockLog.Filter(records, "", "app").Count);
+    Eq(1, UnlockLog.Filter(records, "", "group").Count);
+    Eq(1, UnlockLog.Filter(records, "", "other").Count);
+    Eq(0, UnlockLog.Filter(records, "不存在的词", "all").Count);
+    Eq("site:youtube.com", UnlockLog.Filter(records, "资料", "site")[0].Target);
+});
+
+Test("unlock CSV escapes fields, neutralises formulas and reports the AI verdict", () =>
+{
+    var records = new List<UnlockRecord>
+    {
+        new()
+        {
+            At = new DateTime(2026, 12, 27, 9, 5, 6), Target = "app:steam.exe", TargetName = "Steam",
+            Reason = "查资料, \"十分钟\"", AiChecked = true, AiApproved = true, AiComment = "理由具体\n同意",
+            AiModel = "deepseek-chat", DurationMinutes = 10,
+        },
+        new()
+        {
+            At = new DateTime(2026, 12, 26, 23, 59, 59), Target = "site:youtube.com", TargetName = "YouTube",
+            Reason = "=1+1 看看", AiChecked = true, AiApproved = false, AiComment = "", AiModel = "", DurationMinutes = 5,
+        },
+        new()
+        {
+            At = new DateTime(2026, 12, 25, 8, 0, 0), Target = "group:bilibili", TargetName = "哔哩哔哩",
+            Reason = "+请-允许@我", AiChecked = false, AiApproved = false, DurationMinutes = 0,
+        },
+    };
+
+    var csv = UnlockLog.BuildCsv(records);
+    True(csv.StartsWith("时间,对象,服务标识,类型,时长(分钟),解锁理由,AI审核,AI评语,AI模型\r\n"));
+    True(csv.EndsWith("\r\n"));
+    Eq(4, csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Length); // header + 3 records
+    True(csv.Contains("2026-12-27 09:05:06,Steam,app:steam.exe,应用,10,\"查资料, \"\"十分钟\"\"\",通过,\"理由具体\n同意\",deepseek-chat\r\n"));
+    True(csv.Contains("2026-12-26 23:59:59,YouTube,site:youtube.com,网站,5,'=1+1 看看,未通过,,\r\n"));
+    True(csv.Contains("2026-12-25 08:00:00,哔哩哔哩,group:bilibili,服务组,0,'+请-允许@我,,,\r\n"));
+    Eq("时间,对象,服务标识,类型,时长(分钟),解锁理由,AI审核,AI评语,AI模型\r\n", UnlockLog.BuildCsv(Array.Empty<UnlockRecord>()));
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

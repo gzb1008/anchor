@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 
@@ -125,6 +126,29 @@ public sealed class AnchorStore
     }
 
     public void SaveUsage(DailyUsage usage) => WriteAtomic(Paths.UsageFile(usage.Date), JsonSerializer.Serialize(usage, JsonOptions));
+
+    /// <summary>Dates that have a real usage-YYYY-MM-DD.json file (corrupt backups and other files are ignored).</summary>
+    public List<DateTime> ListUsageDates()
+    {
+        var dates = new List<DateTime>();
+        try
+        {
+            if (!Directory.Exists(Paths.UsageDir)) return dates;
+            foreach (var file in Directory.EnumerateFiles(Paths.UsageDir, "usage-*.json"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                if (!name.StartsWith("usage-", StringComparison.Ordinal)) continue;
+                if (DateTime.TryParseExact(name[6..], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
+                    dates.Add(date.Date);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An unreadable usage folder simply means no history is available right now.
+        }
+        dates.Sort();
+        return dates;
+    }
 
     private static void WriteAtomic(string path, string content)
     {

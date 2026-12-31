@@ -188,6 +188,7 @@ public sealed class RuleVm : INotifyPropertyChanged
 public sealed class UnlockVm
 {
     public string TimeText { get; init; } = "";
+    public string DateText { get; init; } = "";
     public string TargetName { get; init; } = "";
     public string TargetKey { get; init; } = "";
     public string Reason { get; init; } = "";

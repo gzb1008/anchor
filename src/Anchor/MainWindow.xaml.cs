@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -11,6 +12,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using Anchor.Core;
 using Anchor.ViewModels;
+using Microsoft.Win32;
 
 namespace Anchor;
 
@@ -44,6 +46,9 @@ public partial class MainWindow : Window
     private bool _suppressAutoStart;
     private string _currentSection = "overview";
     private string _unlockSignature = "";
+    private readonly List<UnlockRecord> _unlockRecords = new();
+    private string _unlockRecordsSignature = "";
+    private string _unlockRenderSignature = "";
     private bool _warningShown;
 
     public MainWindow(AnchorService service, App app)
@@ -142,8 +147,8 @@ public partial class MainWindow : Window
                 LoadNightFields();
                 break;
             case "unlocks":
-                PageTitle.Text = "今日解锁记录";
-                PageSubtitle.Text = "今天每一次破例，都留下理由。";
+                PageTitle.Text = "解锁记录";
+                PageSubtitle.Text = "每一次破例都留下理由；可搜索、筛选并导出 CSV。";
                 break;
             case "settings":
                 PageTitle.Text = "设置";
@@ -221,6 +226,7 @@ public partial class MainWindow : Window
             SyncActiveRules();
             SyncUsageReport(cfg, usage);
             if (_currentSection == "history") RefreshHistory(cfg, usage);
+            if (_currentSection == "unlocks") RefreshUnlockRecords(usage, now);
 
             var appTotal = cfg.AppRules
                 .Select(r => RuleEvaluator.NormalizeProcessName(r.ProcessName))
@@ -256,7 +262,7 @@ public partial class MainWindow : Window
             UnlockPolicyText.Text =
                 $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 单次解锁最多 {cfg.UnlockDurationMinutes} 分钟\n" +
                 $"今天还剩 {tickets} 张。解锁期间时长照常累计，时间到了会重新拦截；程序重启后，已生效的解锁也不会丢。\n" +
-                "这里列出今天的记录；更早的记录保存在数据目录 usage 文件夹的每日文件里。\n" +
+                "默认显示今天的记录；可在上方按时间范围回看近 7 天、近 30 天或全部历史，更早的记录保存在数据目录 usage 文件夹的每日文件里。\n" +
                 nightLine + "\n" + aiLine;
 
             SyncUnlockRecords(usage);
@@ -1040,7 +1046,6 @@ public partial class MainWindow : Window
         {
             _unlockSignature = signature;
             _overviewUnlocks.Clear();
-            _unlockVms.Clear();
             foreach (var u in usage.Unlocks.OrderByDescending(x => x.At))
             {
                 var aiNote = !string.IsNullOrWhiteSpace(u.AiComment)
@@ -1057,13 +1062,168 @@ public partial class MainWindow : Window
                     AiNoteVisibility = aiNote.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
                 };
                 _overviewUnlocks.Add(entry);
-                _unlockVms.Add(entry);
             }
         }
         var count = usage.Unlocks.Count;
         OverviewUnlockSummary.Text = count > 0 ? $"已用 {count} 张" : "";
         OverviewUnlockEmpty.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        UnlockRecordsEmpty.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------ unlock records: search, filter, export
+
+    private string CurrentUnlockScope()
+    {
+        if (UnlockScope7.IsChecked == true) return "7d";
+        if (UnlockScope30.IsChecked == true) return "30d";
+        if (UnlockScopeAll.IsChecked == true) return "all";
+        return "today";
+    }
+
+    private string CurrentUnlockType()
+    {
+        if (UnlockTypeApp.IsChecked == true) return "app";
+        if (UnlockTypeSite.IsChecked == true) return "site";
+        if (UnlockTypeGroup.IsChecked == true) return "group";
+        return "all";
+    }
+
+    private void UnlockFilter_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        UnlockExportStatus.Text = "";
+        RefreshDashboard();
+    }
+
+    private void UnlockSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_loaded) return;
+        UnlockExportStatus.Text = "";
+        RefreshDashboard();
+    }
+
+    /// <summary>
+    /// Rebuilds the unlock-record page for the selected time range / kind / keyword. Today's records come from the
+    /// live snapshot; past days are read-only from usage files and cached until the scope, the local day or today's
+    /// record count changes. Export always uses exactly the filtered records shown here.
+    /// </summary>
+    private void RefreshUnlockRecords(DailyUsage usage, DateTime now)
+    {
+        var scope = CurrentUnlockScope();
+        var typeKey = CurrentUnlockType();
+        var keyword = (UnlockSearchBox.Text ?? "").Trim();
+        var lastTicks = usage.Unlocks.Count > 0 ? usage.Unlocks[^1].At.Ticks : 0;
+        var loadSignature = $"{scope}|{now:yyyy-MM-dd}|{usage.Unlocks.Count}|{lastTicks}";
+        if (loadSignature != _unlockRecordsSignature)
+        {
+            _unlockRecordsSignature = loadSignature;
+            _unlockRecords.Clear();
+            if (scope == "today")
+                _unlockRecords.AddRange(usage.Unlocks.OrderByDescending(r => r.At));
+            else if (scope == "all")
+                _unlockRecords.AddRange(_service.GetAllUnlockRecords());
+            else
+            {
+                var days = scope == "30d" ? 30 : 7;
+                _unlockRecords.AddRange(_service.GetUnlockRecords(now.Date.AddDays(-(days - 1)), now.Date));
+            }
+        }
+
+        var filtered = UnlockLog.Filter(_unlockRecords, keyword, typeKey);
+        var renderSignature = loadSignature + "|" + typeKey + "|" + keyword + "|" + filtered.Count;
+        if (renderSignature == _unlockRenderSignature) return;
+        _unlockRenderSignature = renderSignature;
+
+        _unlockVms.Clear();
+        foreach (var u in filtered)
+        {
+            var aiNote = !string.IsNullOrWhiteSpace(u.AiComment)
+                ? (u.AiChecked ? $"AI 审核通过 · {u.AiComment}" : u.AiComment)
+                : "";
+            var dateText = u.At.Date == now.Date
+                ? "今天"
+                : (u.At.Year == now.Year ? u.At.ToString("MM-dd") : u.At.ToString("yyyy-MM-dd"));
+            _unlockVms.Add(new UnlockVm
+            {
+                TimeText = u.At.ToString("HH:mm"),
+                DateText = dateText,
+                TargetName = u.TargetName,
+                TargetKey = u.Target,
+                Reason = u.Reason,
+                DurationText = $"+{u.DurationMinutes} 分钟",
+                AiNote = aiNote,
+                AiNoteVisibility = aiNote.Length > 0 ? Visibility.Visible : Visibility.Collapsed,
+            });
+        }
+
+        var scopeLabel = scope switch { "7d" => "近 7 天", "30d" => "近 30 天", "all" => "全部历史", _ => "今天" };
+        UnlockSummaryText.Text = _unlockRecords.Count == 0
+            ? $"{scopeLabel}没有解锁记录"
+            : $"{scopeLabel}共 {_unlockRecords.Count} 条记录"
+              + (filtered.Count != _unlockRecords.Count ? $"，筛选后 {filtered.Count} 条" : "");
+        UnlockExportButton.IsEnabled = filtered.Count > 0;
+        UnlockRecordsEmpty.Visibility = filtered.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (filtered.Count == 0)
+        {
+            if (_unlockRecords.Count == 0 && scope == "today")
+            {
+                UnlockEmptyTitle.Text = "今天还没有用过解锁券";
+                UnlockEmptyHint.Text = "每一次解锁都会连同写下的理由记录在这里，只保存在本机。";
+            }
+            else if (_unlockRecords.Count == 0)
+            {
+                UnlockEmptyTitle.Text = "这个时间范围内没有解锁记录";
+                UnlockEmptyHint.Text = "可以换一个时间范围，或等下一次解锁之后再来看。";
+            }
+            else
+            {
+                UnlockEmptyTitle.Text = "没有符合筛选条件的记录";
+                UnlockEmptyHint.Text = "试试换个关键词，或把类型或时间范围放宽一些（例如「全部历史」）。";
+            }
+        }
+    }
+
+    private void ExportUnlocks_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var usage = _service.Usage;
+            var now = _service.Now;
+            RefreshUnlockRecords(usage, now);
+            var filtered = UnlockLog.Filter(_unlockRecords, (UnlockSearchBox.Text ?? "").Trim(), CurrentUnlockType());
+            if (filtered.Count == 0)
+            {
+                UnlockExportStatus.Foreground = (Brush)FindResource("DangerBrush");
+                UnlockExportStatus.Text = "当前筛选结果为空，没有可导出的记录。";
+                return;
+            }
+            var dialog = new SaveFileDialog
+            {
+                Title = "导出解锁记录（CSV）",
+                FileName = $"anchor-unlocks-{now:yyyyMMdd-HHmm}.csv",
+                DefaultExt = ".csv",
+                Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*",
+                AddExtension = true,
+                OverwritePrompt = true,
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            ExportUnlocksToFile(dialog.FileName, filtered);
+            UnlockExportStatus.Foreground = (Brush)FindResource("SuccessBrush");
+            UnlockExportStatus.Text = $"已导出筛选后的 {filtered.Count} 条记录：{dialog.FileName}";
+            AppLog.Write($"unlock records exported: {filtered.Count} rows -> {dialog.FileName}");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("export unlock records failed: " + ex);
+            UnlockExportStatus.Foreground = (Brush)FindResource("DangerBrush");
+            UnlockExportStatus.Text = "导出失败：" + ex.Message;
+        }
+    }
+
+    /// <summary>Writes the CSV as UTF-8 with BOM (so spreadsheet apps read Chinese correctly). Internal for the UI tour.</summary>
+    internal static void ExportUnlocksToFile(string path, List<UnlockRecord> records)
+    {
+        var csv = UnlockLog.BuildCsv(records);
+        File.WriteAllText(path, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
     }
 
     // ------------------------------------------------------------------ rule actions
