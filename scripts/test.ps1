@@ -15,12 +15,12 @@ Write-Host '== Core rules, storage, night lock & AI negotiation (51 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Core tests FAILED'; exit $LASTEXITCODE }
 
-Write-Host '== Loopback HTTP integration (10 tests) =='
+Write-Host '== Loopback HTTP integration (11 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.IntegrationTests\Anchor.IntegrationTests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Integration tests FAILED'; exit $LASTEXITCODE }
 
 if (Get-Command node -ErrorAction SilentlyContinue) {
-    Write-Host '== Browser extension behaviour (5 tests, Node) =='
+    Write-Host '== Browser extension behaviour (8 tests, Node) =='
     & node (Join-Path $root 'tests\extension.test.mjs')
     if ($LASTEXITCODE -ne 0) { Write-Host 'Extension tests FAILED'; exit $LASTEXITCODE }
 } else {

@@ -84,7 +84,7 @@ public partial class App : Application
 
             Service = AnchorService.CreateDefault();
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.6.0 starting ----");
+            AppLog.Write("---- Anchor 0.7.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)

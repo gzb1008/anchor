@@ -40,7 +40,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.6.0", h.GetProperty("version").GetString());
+    Eq("0.7.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -582,6 +582,60 @@ Test("HTTP category total limit blocks all assigned sites and a per-service unlo
     False(biliExpired.GetProperty("allowed").GetBoolean());
     Eq("category", biliExpired.GetProperty("code").GetString());
     Eq(70, biliExpired.GetProperty("usedSeconds").GetInt32());
+});
+
+Test("unmanaged site heartbeat records usage and is never blocked without a rule", async () =>
+{
+    using var f = new ApiFixture("unmanaged-site");
+
+    // No enabled site rule for example.org: the opt-in extension still gets usage counted.
+    using (var req = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat") { Content = Json(new { domain = "www.example.org", seconds = 5 }) })
+    {
+        req.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+        var res = await f.Client.SendAsync(req);
+        Eq(HttpStatusCode.OK, res.StatusCode);
+        Eq(ExtensionOrigin, res.Headers.GetValues("Access-Control-Allow-Origin").Single());
+        var body = await ReadJson(res);
+        True(body.GetProperty("allowed").GetBoolean());
+        Eq("allowed", body.GetProperty("code").GetString());
+    }
+    Eq(5, f.Service.Usage.SiteSeconds["example.org"]);
+    Eq(0, f.Service.Usage.BlocksToday);
+    var detail = RuleEvaluator.BuildServiceUsage(f.Service.Config, f.Service.Usage).Single(r => r.ServiceId == "site:example.org");
+    Eq(5, detail.UsedSeconds);
+    False(detail.HasSiteRule);
+    False(detail.HasAppRule);
+
+    // A disabled rule is treated as unmanaged too: tracking only, no rule/night blocking up to 6 minutes.
+    f.Service.UpdateConfig(c =>
+    {
+        c.SiteRules.RemoveAll(r => RuleEvaluator.NormalizeDomain(r.Domain) == "off.example");
+        c.SiteRules.Add(new SiteRule { Domain = "off.example", DisplayName = "停用", Enabled = false, DailyLimitMinutes = 1 });
+    });
+    for (var i = 0; i < 12; i++)
+    {
+        var body = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "off.example", seconds = 30 })));
+        True(body.GetProperty("allowed").GetBoolean());
+        Eq("allowed", body.GetProperty("code").GetString());
+    }
+    Eq(360, f.Service.Usage.SiteSeconds["off.example"]);
+    Eq(0, f.Service.Usage.BlocksToday);
+
+    // Existing category rules still apply to an opted-in unmanaged site: a shared limit is not bypassed.
+    f.Service.UpdateConfig(c =>
+    {
+        c.ServiceCategories["site:study.example"] = "学习";
+        c.CategoryLimits["学习"] = 1; // 60 seconds
+    });
+    JsonElement lastCategory = default;
+    for (var i = 0; i < 12; i++)
+    {
+        lastCategory = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "study.example", seconds = 5 })));
+    }
+    False(lastCategory.GetProperty("allowed").GetBoolean());
+    Eq("category", lastCategory.GetProperty("code").GetString());
+    Eq("site:study.example", lastCategory.GetProperty("target").GetString());
+    Eq(60, f.Service.Usage.SiteSeconds["study.example"]);
 });
 
 // ---------- runner ----------

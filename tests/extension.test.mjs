@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+const popupSource = readFileSync(new URL('../extension/popup.js', import.meta.url), 'utf8');
 const API_PREFIX = 'http://127.0.0.1:18731';
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
@@ -143,6 +144,48 @@ function loadBackground(server, options = {}) {
     state, updates, warnings, alarms, storage, listeners, server: server.state,
     tick: () => intervalCallback(),
   };
+}
+
+function loadPopup(options = {}) {
+  const storage = { ...(options.storage ?? {}) };
+  const elements = {};
+  for (const id of ['status', 'statusText', 'hint', 'tickets', 'rules', 'night', 'refreshBtn', 'trackUntracked', 'trackHint']) {
+    elements[id] = {
+      id, checked: false, textContent: '', innerHTML: '',
+      classList: { add() {}, remove() {} },
+      append() {},
+      listeners: {},
+      addEventListener(type, fn) { this.listeners[type] = fn; },
+      async fire(type) { if (this.listeners[type]) await this.listeners[type](); },
+    };
+  }
+  const document = {
+    getElementById: (id) => elements[id],
+    createElement: () => ({ textContent: '' }),
+  };
+  const chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const key of keys) if (key in storage) out[key] = storage[key];
+          return out;
+        },
+        set: async (obj) => {
+          if (options.failSet) throw new Error('storage unavailable');
+          Object.assign(storage, obj);
+        },
+      },
+    },
+  };
+  const fetch = async (input) => ({
+    ok: true,
+    json: async () => (String(input).includes('/api/health')
+      ? { version: '0.7.0', ticketsRemaining: 2 }
+      : { siteRules: [{ enabled: true }], nightLock: { enabled: true, start: '00:00', end: '07:00' } }),
+  });
+  vm.runInNewContext(popupSource, { chrome, document, fetch, console });
+  return { storage, elements };
 }
 
 test('active tab heartbeats, blocks, redirects, then skips the local unlock page', async () => {
@@ -295,6 +338,79 @@ test('install/startup register the 30s alarm and all listeners are wired', async
   } finally {
     await server.close();
   }
+});
+
+test('unmanaged sites are skipped by default and reported only after opting in', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server, { tab: { id: 9, url: 'https://example.org/article' } });
+    await bg.tick();
+    assert.equal(server.state.heartbeats.length, 0, 'no heartbeat for an unmanaged site by default');
+    assert.equal(bg.updates.length, 0);
+    assert.equal(server.state.requests.some((r) => r.url === '/api/rules'), true, 'rules are still refreshed');
+
+    // The popup writes this key; the next tick must pick it up without reloading the extension.
+    bg.storage.anchorTrackUntracked = true;
+    bg.state.now += 5000;
+    await bg.tick();
+    assert.deepEqual(server.state.heartbeats, [{ domain: 'example.org', seconds: 5 }]);
+    assert.equal(bg.updates.length, 0, 'an allowed untracked site is never redirected');
+
+    // A site matched by an enabled rule is still reported with the opt-in off, and blocking still works.
+    const managed = loadBackground(server, { storage: { anchorTrackUntracked: false } });
+    await managed.tick();
+    assert.equal(server.state.heartbeats.length, 2);
+    server.state.blocked = true;
+    managed.state.now += 5000;
+    await managed.tick();
+    assert.equal(managed.updates.length, 1);
+    assert.equal(new URL(managed.updates[0].url).searchParams.get('target'), 'site:youtube.com');
+  } finally {
+    await server.close();
+  }
+});
+
+test('disabled rules count as unmanaged for the opt-in and tracking alone never redirects', async () => {
+  const server = await startServer();
+  try {
+    server.state.rules = [{ domain: 'youtube.com', displayName: 'YouTube', enabled: false, dailyLimitMinutes: 1 }];
+    const bg = loadBackground(server); // default tab: https://www.youtube.com/watch?v=abc
+    await bg.tick();
+    assert.equal(server.state.heartbeats.length, 0, 'a disabled rule does not trigger heartbeats by default');
+
+    bg.storage.anchorTrackUntracked = true;
+    bg.state.now += 5000;
+    await bg.tick();
+    assert.deepEqual(server.state.heartbeats, [{ domain: 'www.youtube.com', seconds: 5 }]);
+    assert.equal(bg.updates.length, 0, 'tracking an unmanaged site must not redirect it');
+  } finally {
+    await server.close();
+  }
+});
+
+test('popup tracking switch defaults off, persists the opt-in and reverts on storage failure', async () => {
+  const off = loadPopup();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(off.elements.trackUntracked.checked, false);
+  assert.ok(off.elements.trackHint.textContent.startsWith('默认关闭'));
+
+  off.elements.trackUntracked.checked = true;
+  await off.elements.trackUntracked.fire('change');
+  assert.equal(off.storage.anchorTrackUntracked, true);
+  assert.ok(off.elements.trackHint.textContent.startsWith('已开启'));
+
+  const on = loadPopup({ storage: { anchorTrackUntracked: true } });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(on.elements.trackUntracked.checked, true);
+  assert.ok(on.elements.trackHint.textContent.startsWith('已开启'));
+
+  const failing = loadPopup({ failSet: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  failing.elements.trackUntracked.checked = true;
+  await failing.elements.trackUntracked.fire('change');
+  assert.equal(failing.elements.trackUntracked.checked, false);
+  assert.equal(failing.storage.anchorTrackUntracked, undefined);
+  assert.ok(failing.elements.trackHint.textContent.includes('保存设置失败'));
 });
 
 let passed = 0;

@@ -95,6 +95,16 @@ async function refreshRules() {
   }
 }
 
+// Opt-in setting (stored by the popup): report time for sites that have no enabled rule.
+async function untrackedTrackingEnabled() {
+  try {
+    const stored = await chrome.storage.local.get(['anchorTrackUntracked']);
+    return stored.anchorTrackUntracked === true;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function handleOffline(tab, hostname, href) {
   await loadCachedRules();
   const rule = matchCachedRule(hostname);
@@ -132,6 +142,11 @@ async function tick() {
 
     if (rulesCache.length === 0 && rulesFetchedAt === 0) await loadCachedRules();
     if (Date.now() - rulesFetchedAt > RULES_MAX_AGE_MS) await refreshRules();
+
+    // Sites covered by an enabled rule always report (blocking must never weaken). Unmanaged sites
+    // (no rule, or only a disabled rule) only report after the user turns on the popup setting.
+    const tracked = matchCachedRule(hostname) !== null;
+    if (!tracked && !(await untrackedTrackingEnabled())) return;
 
     let data;
     try {

@@ -1,4 +1,29 @@
 const API = 'http://127.0.0.1:18731';
+const trackCheckbox = document.getElementById('trackUntracked');
+const trackHint = document.getElementById('trackHint');
+const TRACK_OFF_HINT = '默认关闭：只统计已启用网站规则匹配到的网站。开启后，没有启用规则的网站也会计入今日用量（只保存在本机）；已启用的规则和拦截不受影响。';
+const TRACK_ON_HINT = '已开启：没有启用规则的网站也会计入今日用量（只保存在本机）；已启用的网站规则和拦截不受影响。若未设限网站归在设有总限额的分类里，分类额度用完时也会按分类规则拦截。';
+
+async function loadTrackingSetting() {
+  try {
+    const stored = await chrome.storage.local.get(['anchorTrackUntracked']);
+    trackCheckbox.checked = stored.anchorTrackUntracked === true;
+  } catch (_) {
+    trackCheckbox.checked = false;
+  }
+  trackHint.textContent = trackCheckbox.checked ? TRACK_ON_HINT : TRACK_OFF_HINT;
+}
+
+trackCheckbox.addEventListener('change', async () => {
+  const want = trackCheckbox.checked;
+  try {
+    await chrome.storage.local.set({ anchorTrackUntracked: want });
+    trackHint.textContent = want ? TRACK_ON_HINT : TRACK_OFF_HINT;
+  } catch (_) {
+    trackCheckbox.checked = !want;
+    trackHint.textContent = '保存设置失败，请再试一次。';
+  }
+});
 
 async function load() {
   const statusEl = document.getElementById('status');
@@ -42,3 +67,4 @@ document.getElementById('refreshBtn').addEventListener('click', () => {
   load();
 });
 load();
+loadTrackingSetting();
