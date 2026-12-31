@@ -7,7 +7,7 @@
     <LangVersion>10.0</LangVersion>
     <RootNamespace>Anchor.Core</RootNamespace>
     <AssemblyName>Anchor.Core</AssemblyName>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
   </PropertyGroup>
 
 </Project>

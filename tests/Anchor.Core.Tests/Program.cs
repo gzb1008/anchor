@@ -1856,6 +1856,60 @@ Test("AI negotiation for a category-blocked service receives the shared category
     Eq(DecisionCode.CategoryLimitReached, svc.GetAppDecision("gamefree.exe").Code);
 });
 
+Test("history usage reader returns isolated daily snapshots from today and past usage files", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var root = NewRoot("history-reader");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    EnableApp(svc, "study.exe", 0);
+    for (var i = 0; i < 3; i++) svc.RecordAppTick("study.exe", 5); // 15 s
+    for (var i = 0; i < 2; i++) svc.HeartbeatSite("youtube.com", 5); // 10 s (raw bucket, no rule needed for history)
+    svc.Usage.BlocksToday = 2;
+    svc.Usage.Unlocks.Add(new UnlockRecord
+    {
+        At = clock.Now, Target = "app:study.exe", TargetName = "study.exe",
+        Reason = "查一段资料，5 分钟", DurationMinutes = 5,
+    });
+    // Persist like the real app does after an unlock/block event, so the day file holds these fields at rollover.
+    store.SaveUsage(svc.Usage);
+
+    var today = svc.GetUsageForDate(clock.Now);
+    True(today is not null);
+    Eq("2026-12-27", today!.Date);
+    Eq(15, today.AppSeconds["study.exe"]);
+    Eq(10, today.SiteSeconds["youtube.com"]);
+    Eq(2, today.BlocksToday);
+    Eq(1, today.Unlocks.Count);
+    Eq("查一段资料，5 分钟", today.Unlocks[0].Reason);
+
+    // The returned snapshot is a deep copy: changing it must never touch the live service data.
+    today.AppSeconds["study.exe"] = 999;
+    today.Unlocks[0].Reason = "changed";
+    Eq(15, svc.Usage.AppSeconds["study.exe"]);
+    Eq("查一段资料，5 分钟", svc.Usage.Unlocks[0].Reason);
+
+    // Missing past days and future dates are null, not empty placeholder records.
+    True(svc.GetUsageForDate(new DateTime(2026, 12, 26)) is null);
+    True(svc.GetUsageForDate(new DateTime(2026, 12, 28)) is null);
+
+    // Crossing midnight rolls the live data into yesterday's file; the history reader finds it unchanged.
+    clock.Now = new DateTime(2026, 12, 28, 9, 0, 0);
+    for (var i = 0; i < 5; i++) svc.RecordAppTick("study.exe", 5); // 25 s on the new day
+    var yesterday = svc.GetUsageForDate(new DateTime(2026, 12, 27, 23, 59, 59));
+    True(yesterday is not null);
+    Eq("2026-12-27", yesterday!.Date);
+    Eq(15, yesterday.AppSeconds["study.exe"]);
+    Eq(10, yesterday.SiteSeconds["youtube.com"]);
+    Eq(1, yesterday.Unlocks.Count);
+    Eq(2, yesterday.BlocksToday);
+    var current = svc.GetUsageForDate(clock.Now);
+    True(current is not null);
+    Eq("2026-12-28", current!.Date);
+    Eq(25, current.AppSeconds["study.exe"]);
+    Eq(0, current.SiteSeconds.Count);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

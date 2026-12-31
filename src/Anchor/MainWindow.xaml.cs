@@ -28,6 +28,14 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<CategoryTotalVm> _categoryTotals = new();
     private readonly ObservableCollection<CategoryLimitVm> _categoryLimitVms = new();
     private readonly ObservableCollection<string> _categoryOptions = new();
+    private readonly ObservableCollection<HistoryDayVm> _historyDays = new();
+    private readonly ObservableCollection<HistoryServiceVm> _historyServices = new();
+    private readonly ObservableCollection<HistoryCategoryVm> _historyCategories = new();
+    private readonly Dictionary<DateTime, DailyUsage?> _historyPastCache = new();
+    private DateTime _historyCacheDay = DateTime.MinValue;
+    private DateTime? _historySelectedDate;
+    private string _historySignature = "";
+    private string _historyDetailSignature = "";
     private string _categoryTotalsSignature = "";
     private bool _categoryLimitDirty;
     private bool _loaded;
@@ -50,6 +58,9 @@ public partial class MainWindow : Window
         CategoryTotalsList.ItemsSource = _categoryTotals;
         AppCategoryLimitsList.ItemsSource = _categoryLimitVms;
         SiteCategoryLimitsList.ItemsSource = _categoryLimitVms;
+        HistoryDaysList.ItemsSource = _historyDays;
+        HistoryServiceList.ItemsSource = _historyServices;
+        HistoryCategoryList.ItemsSource = _historyCategories;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _timer.Tick += (_, _) => RefreshDashboard();
     }
@@ -73,6 +84,7 @@ public partial class MainWindow : Window
     {
         var target = section switch
         {
+            "history" => NavHistory,
             "apps" => NavApps,
             "sites" => NavSites,
             "night" => NavNight,
@@ -80,7 +92,7 @@ public partial class MainWindow : Window
             "settings" => NavSettings,
             _ => NavOverview,
         };
-        section = section == "apps" || section == "sites" || section == "night" || section == "unlocks" || section == "settings" ? section : "overview";
+        section = section == "history" || section == "apps" || section == "sites" || section == "night" || section == "unlocks" || section == "settings" ? section : "overview";
         if (target.IsChecked == true) ApplySection(section);
         else target.IsChecked = true;
     }
@@ -89,6 +101,7 @@ public partial class MainWindow : Window
     {
         if (!_loaded) return;
         if (ReferenceEquals(sender, NavApps)) ApplySection("apps");
+        else if (ReferenceEquals(sender, NavHistory)) ApplySection("history");
         else if (ReferenceEquals(sender, NavSites)) ApplySection("sites");
         else if (ReferenceEquals(sender, NavNight)) ApplySection("night");
         else if (ReferenceEquals(sender, NavUnlocks)) ApplySection("unlocks");
@@ -100,6 +113,7 @@ public partial class MainWindow : Window
     {
         _currentSection = section;
         OverviewPanel.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
+        HistoryPanel.Visibility = section == "history" ? Visibility.Visible : Visibility.Collapsed;
         AppRulesPanel.Visibility = section == "apps" ? Visibility.Visible : Visibility.Collapsed;
         SiteRulesPanel.Visibility = section == "sites" ? Visibility.Visible : Visibility.Collapsed;
         NightPanel.Visibility = section == "night" ? Visibility.Visible : Visibility.Collapsed;
@@ -107,6 +121,10 @@ public partial class MainWindow : Window
         SettingsPanel.Visibility = section == "settings" ? Visibility.Visible : Visibility.Collapsed;
         switch (section)
         {
+            case "history":
+                PageTitle.Text = "历史用量";
+                PageSubtitle.Text = "最近 7 天的节奏，和每一天的细节。";
+                break;
             case "apps":
                 PageTitle.Text = "应用规则";
                 PageSubtitle.Text = "给容易失控的程序设一条边界。";
@@ -198,6 +216,7 @@ public partial class MainWindow : Window
             SyncSiteRules(cfg, usage, now);
             SyncActiveRules();
             SyncUsageReport(cfg, usage);
+            if (_currentSection == "history") RefreshHistory(cfg, usage);
 
             var appTotal = cfg.AppRules
                 .Select(r => RuleEvaluator.NormalizeProcessName(r.ProcessName))
@@ -375,6 +394,24 @@ public partial class MainWindow : Window
         return char.IsLetterOrDigit(first) ? char.ToUpperInvariant(first).ToString() : "?";
     }
 
+    /// <summary>Usage rows shown to the user: tracked time only, shell noise and Anchor's own time excluded.</summary>
+    private static List<ServiceUsageInfo> DisplayUsageRows(AnchorConfig cfg, DailyUsage usage)
+    {
+        return RuleEvaluator.BuildServiceUsage(cfg, usage)
+            .Where(r => r.UsedSeconds > 0)
+            .Where(r => !(r.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+                          && NoiseUsageProcesses.Contains(r.ServiceId[4..])))
+            .ToList();
+    }
+
+    private static string DisplayUsageName(ServiceUsageInfo row)
+    {
+        if (row.HasAppRule || row.HasSiteRule) return row.Name;
+        if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)) return FriendlyUsageName(row.ServiceId[4..]);
+        if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) return row.ServiceId[5..];
+        return row.Name;
+    }
+
     private static string FriendlyUsageName(string processName)
     {
         var p = RuleEvaluator.NormalizeProcessName(processName);
@@ -520,11 +557,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void SyncUsageReport(AnchorConfig cfg, DailyUsage usage)
     {
-        var rows = RuleEvaluator.BuildServiceUsage(cfg, usage)
-            .Where(r => r.UsedSeconds > 0)
-            .Where(r => !(r.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
-                          && NoiseUsageProcesses.Contains(r.ServiceId[4..])))
-            .ToList();
+        var rows = DisplayUsageRows(cfg, usage);
 
         SyncCategoryOptions(cfg);
 
@@ -546,11 +579,7 @@ public partial class MainWindow : Window
                 var current = _usageVms.IndexOf(vm);
                 if (current != idx) _usageVms.Move(current, idx);
             }
-            string name;
-            if (row.HasAppRule || row.HasSiteRule) name = row.Name;
-            else if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)) name = FriendlyUsageName(row.ServiceId[4..]);
-            else if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) name = row.ServiceId[5..];
-            else name = row.Name;
+            var name = DisplayUsageName(row);
             vm.Update(name, UsageKindText(row, RuleEvaluator.GetCategoryLimitMinutes(cfg, row.Category)), row.UsedSeconds, row.Category);
             var (badgeBackground, badgeForeground) = BadgeForCategory(row.Category);
             vm.UpdateBadge(BadgeMonogram(name), badgeBackground, badgeForeground);
@@ -589,6 +618,138 @@ public partial class MainWindow : Window
         var totalSeconds = totals.Sum(t => t.UsedSeconds);
         CategoryTotalsSummary.Text = totals.Count > 0 ? $"共 {totals.Count} 类 · 合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
         CategoryTotalsEmpty.Visibility = totals.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------ history
+
+    private void HistoryDay_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not HistoryDayVm vm) return;
+        _historySelectedDate = vm.Date.Date;
+        RefreshDashboard();
+    }
+
+    /// <summary>
+    /// Builds the 7-day trend and the selected day's detail. Past days come from their usage files (loaded once
+    /// and cached until the local day rolls over); today uses the live snapshot. Historical files are never written.
+    /// </summary>
+    private void RefreshHistory(AnchorConfig cfg, DailyUsage todayUsage)
+    {
+        var today = _service.Now.Date;
+        if (_historyCacheDay != today)
+        {
+            _historyCacheDay = today;
+            _historyPastCache.Clear();
+            _historySignature = "";
+            _historyDetailSignature = "";
+            if (_historySelectedDate is null || _historySelectedDate > today || _historySelectedDate < today.AddDays(-6))
+                _historySelectedDate = today;
+        }
+        var selected = (_historySelectedDate ?? today).Date;
+        if (selected > today || selected < today.AddDays(-6)) selected = today;
+        _historySelectedDate = selected;
+
+        var stats = new List<(DateTime Date, DailyUsage? Usage, List<ServiceUsageInfo> Rows, int App, int Site, int Total)>();
+        for (var i = 6; i >= 0; i--)
+        {
+            var date = today.AddDays(-i);
+            DailyUsage? usage;
+            if (date == today) usage = todayUsage;
+            else if (!_historyPastCache.TryGetValue(date, out usage))
+            {
+                usage = _service.GetUsageForDate(date);
+                _historyPastCache[date] = usage;
+            }
+            var rows = usage is null ? new List<ServiceUsageInfo>() : DisplayUsageRows(cfg, usage);
+            var app = rows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
+            var site = rows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
+            stats.Add((date, usage, rows, app, site, app + site));
+        }
+
+        var maxTotal = stats.Count == 0 ? 0 : stats.Max(s => s.Total);
+        const double chartHeight = 130;
+        var dayVms = stats.Select(s => new HistoryDayVm
+        {
+            Date = s.Date,
+            DateLabel = s.Date.ToString("M/d", CultureInfo.InvariantCulture),
+            WeekLabel = s.Date == today ? "今天" : s.Date.ToString("ddd", CultureInfo.GetCultureInfo("zh-CN")),
+            TotalText = s.Total > 0 ? RuleVm.FormatMinutes(s.Total) : "—",
+            AppBarHeight = maxTotal > 0 && s.App > 0 ? Math.Max(3, s.App * chartHeight / maxTotal) : 0,
+            SiteBarHeight = maxTotal > 0 && s.Site > 0 ? Math.Max(3, s.Site * chartHeight / maxTotal) : 0,
+            AppBarVisibility = s.App > 0 ? Visibility.Visible : Visibility.Collapsed,
+            SiteBarVisibility = s.Site > 0 ? Visibility.Visible : Visibility.Collapsed,
+            IsSelected = s.Date == selected,
+        }).ToList();
+        var signature = string.Join("|", dayVms.Select(v => $"{v.Date:yyyyMMdd}:{v.TotalText}:{v.AppBarHeight:0.#}:{v.SiteBarHeight:0.#}:{v.IsSelected}"));
+        if (signature != _historySignature)
+        {
+            _historySignature = signature;
+            _historyDays.Clear();
+            foreach (var vm in dayVms) _historyDays.Add(vm);
+        }
+
+        var total7 = stats.Sum(s => s.Total);
+        var recorded = stats.Count(s => s.Total > 0);
+        var best = stats.OrderByDescending(s => s.Total).ThenBy(s => s.Date).FirstOrDefault();
+        HistoryTotalText.Text = RuleVm.FormatMinutes(total7);
+        HistoryAvgText.Text = RuleVm.FormatMinutes(total7 / 7);
+        HistoryDaysText.Text = $"{recorded} / 7 天";
+        HistoryBestText.Text = best.Total > 0
+            ? $"{best.Date.ToString("M/d", CultureInfo.InvariantCulture)} · {RuleVm.FormatMinutes(best.Total)}"
+            : "—";
+        HistoryTrendSummary.Text = total7 > 0 ? $"7 天合计 {RuleVm.FormatMinutes(total7)}" : "";
+
+        var sel = stats.FirstOrDefault(s => s.Date == selected);
+        if (sel.Date == default) sel = stats[^1];
+        RefreshHistoryDetail(cfg, sel.Date, sel.Usage, sel.Rows, sel.App, sel.Site, sel.Total);
+    }
+
+    private void RefreshHistoryDetail(AnchorConfig cfg, DateTime date, DailyUsage? usage,
+        List<ServiceUsageInfo> rows, int appSeconds, int siteSeconds, int totalSeconds)
+    {
+        HistoryDetailDate.Text = date.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
+        var blocks = usage?.BlocksToday ?? 0;
+        var unlocks = usage?.Unlocks.Count ?? 0;
+        HistoryDetailSub.Text = $"应用 {RuleVm.FormatMinutes(appSeconds)} · 网站 {RuleVm.FormatMinutes(siteSeconds)} · 拦截 {blocks} 次 · 解锁 {unlocks} 次";
+        HistoryDetailSummary.Text = totalSeconds > 0 ? $"合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
+        var hasData = rows.Count > 0;
+        HistoryDetailBody.Visibility = hasData ? Visibility.Visible : Visibility.Collapsed;
+        HistoryEmptyText.Visibility = hasData ? Visibility.Collapsed : Visibility.Visible;
+
+        var detailSignature = $"{date:yyyyMMdd}|{blocks}|{unlocks}|" + string.Join("|", rows.Select(r => $"{r.ServiceId}:{r.UsedSeconds}:{r.Category}"));
+        if (detailSignature == _historyDetailSignature) return;
+        _historyDetailSignature = detailSignature;
+        _historyServices.Clear();
+        _historyCategories.Clear();
+        foreach (var row in rows)
+        {
+            var name = DisplayUsageName(row);
+            var (badgeBackground, badgeForeground) = BadgeForCategory(row.Category);
+            _historyServices.Add(new HistoryServiceVm
+            {
+                Name = name,
+                KindText = row.KindLabel + (row.GroupKey.Length > 0 ? " · 同组已合并" : ""),
+                TimeText = RuleVm.FormatMinutes(row.UsedSeconds),
+                BadgeText = BadgeMonogram(name),
+                BadgeBackground = badgeBackground,
+                BadgeForeground = badgeForeground,
+            });
+        }
+        if (usage is not null)
+        {
+            foreach (var cat in RuleEvaluator.BuildCategoryUsage(cfg, usage))
+            {
+                _historyCategories.Add(new HistoryCategoryVm
+                {
+                    Name = cat.Name,
+                    TimeText = RuleVm.FormatMinutes(cat.UsedSeconds),
+                    SharePercent = totalSeconds > 0 ? Math.Min(100, cat.UsedSeconds * 100.0 / totalSeconds) : 0,
+                    BarBrush = BadgeForCategory(cat.Name).Foreground,
+                });
+            }
+        }
+        HistoryCategoryEmpty.Visibility = _historyCategories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryServiceEmpty.Visibility = _historyServices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UsageCategory_Click(object sender, RoutedEventArgs e)

@@ -62,6 +62,8 @@
                         <TextBlock Text="导航" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,10"/>
                         <RadioButton x:Name="NavOverview" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="总览" Tag="&#xE80F;" IsChecked="True" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavHistory" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="历史用量" Tag="&#xE81C;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavApps" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="应用规则" Tag="&#xE71D;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavSites" Style="{StaticResource NavStyle}" GroupName="MainNav"
@@ -69,7 +71,7 @@
                         <RadioButton x:Name="NavNight" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="统一夜间" Tag="&#xE708;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavUnlocks" Style="{StaticResource NavStyle}" GroupName="MainNav"
-                                     Content="解锁记录" Tag="&#xE81C;" Checked="Nav_Checked"/>
+                                     Content="解锁记录" Tag="&#xE785;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavSettings" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="设置" Tag="&#xE713;" Checked="Nav_Checked"/>
                     </StackPanel>
@@ -84,7 +86,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.3.1 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.4.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -356,6 +358,162 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                             <TextBlock x:Name="OverviewUnlockEmpty" Text="今天还没有破例记录。希望一直用不到。" Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,2,0,6"/>
+                        </StackPanel>
+
+                        <!-- ================= HISTORY ================= -->
+                        <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
+                            <Grid Margin="0,0,0,14">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="近 7 天总用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryTotalText" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock Text="应用 + 网站 · 含未设限软件" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="1" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="#7DD3FC" VerticalAlignment="Center"/>
+                                            <TextBlock Text="日均用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryAvgText" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock Text="按 7 天平均" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource AmberBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="有记录天数" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryDaysText" Text="0 / 7 天" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
+                                        <TextBlock Text="有前台或浏览器用时" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="3" Style="{StaticResource Card}" Padding="18,16">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource DangerBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="最高一天" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryBestText" Text="—" FontSize="15.5" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,14,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="近 7 天中用时最多" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <Border Style="{StaticResource Card}" Padding="22,18">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="近 7 天用量趋势" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                            <StackPanel Orientation="Horizontal" Margin="16,0,0,0" VerticalAlignment="Center">
+                                                <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="应用 / 服务组" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="5,0,12,0"/>
+                                                <Ellipse Width="7" Height="7" Fill="#7DD3FC" VerticalAlignment="Center"/>
+                                                <TextBlock Text="网站" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="5,0,0,0"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryTrendSummary" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock Text="点某一天查看当天明细；柱形由应用/服务组（青绿）和网站（天蓝）的用时堆叠。" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
+                                    <ItemsControl x:Name="HistoryDaysList" Margin="0,14,0,0">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <UniformGrid Rows="1" Columns="7"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:HistoryDayVm}">
+                                                <Button Style="{StaticResource HistoryDayButton}" Click="HistoryDay_Click" Margin="4,0">
+                                                    <StackPanel>
+                                                        <TextBlock Text="{Binding TotalText}" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                                        <Grid Height="132" Margin="0,8,0,8">
+                                                            <StackPanel VerticalAlignment="Bottom" HorizontalAlignment="Center">
+                                                                <Border Height="{Binding AppBarHeight}" Width="34" Background="{StaticResource AccentBrush}" CornerRadius="6,6,0,0" Visibility="{Binding AppBarVisibility}"/>
+                                                                <Border Height="{Binding SiteBarHeight}" Width="34" Background="#7DD3FC" CornerRadius="0,0,0,0" Visibility="{Binding SiteBarVisibility}"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding DateLabel}" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding WeekLabel}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" HorizontalAlignment="Center" Margin="0,2,0,0"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,16,0,0">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock x:Name="HistoryDetailDate" Text="" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                            <TextBlock x:Name="HistoryDetailSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,5,0,0"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="HistoryDetailSummary" Text="" Foreground="{StaticResource AccentSoftBrush}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <Grid x:Name="HistoryDetailBody" Margin="0,16,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="330"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="分类用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <ItemsControl x:Name="HistoryCategoryList" Margin="0,10,0,0">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:HistoryCategoryVm}">
+                                                        <StackPanel Margin="0,0,12,12">
+                                                            <Grid>
+                                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextSoftBrush}" FontSize="12"/>
+                                                                <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                                            </Grid>
+                                                            <ProgressBar Style="{StaticResource SlimProgress}" Height="5" Margin="0,6,0,0" Value="{Binding SharePercent}" Foreground="{Binding BarBrush}"/>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock x:Name="HistoryCategoryEmpty" Visibility="Collapsed" Text="这一天没有分类用时。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Margin="28,0,0,0">
+                                            <TextBlock Text="软件 / 网站明细" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontWeight="SemiBold"/>
+                                            <ItemsControl x:Name="HistoryServiceList" Margin="0,8,0,0">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:HistoryServiceVm}">
+                                                        <Border BorderBrush="#1E303B" BorderThickness="0,0,0,1" Padding="0,6">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="40"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <Border Width="32" Height="32" CornerRadius="9" Background="{Binding BadgeBackground}" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                                    <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeForeground}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                </Border>
+                                                                <StackPanel Grid.Column="1" Margin="8,0,10,0" VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding KindText}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="2" Text="{Binding TimeText}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                            <TextBlock x:Name="HistoryServiceEmpty" Visibility="Collapsed" Text="这一天没有记录到应用或网站用时。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="HistoryEmptyText" Visibility="Collapsed" Text="这一天没有记录到使用时间。" Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,14,0,0"/>
+                                    <TextBlock Text="历史数据来自数据目录 usage 文件夹里的每日文件；分类按当前分类设置统计，之后改规则或分类不会改旧文件。" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- ================= APP RULES ================= -->
@@ -833,7 +991,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.3.1 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.4.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

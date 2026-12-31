@@ -96,6 +96,31 @@ public sealed class AnchorService
 
     public DateTime Now { get { lock (_sync) return _clock(); } }
 
+    /// <summary>
+    /// Read-only usage snapshot for the history view. Today is returned as an isolated deep copy of the live data;
+    /// past days are loaded from their saved usage-YYYY-MM-DD.json files; future or missing days return null.
+    /// </summary>
+    public DailyUsage? GetUsageForDate(DateTime date)
+    {
+        lock (_sync)
+        {
+            var now = _clock();
+            Rollover(now);
+            var target = date.Date;
+            if (target > now.Date) return null;
+            if (target == now.Date)
+            {
+                var clone = JsonSerializer.Deserialize<DailyUsage>(JsonSerializer.Serialize(_usage)) ?? new DailyUsage();
+                clone.AppSeconds ??= new();
+                clone.SiteSeconds ??= new();
+                clone.UnlockGrants ??= new();
+                clone.Unlocks ??= new();
+                return clone;
+            }
+            return _store.LoadUsage(DateKey(target));
+        }
+    }
+
     public int TicketsRemaining
     {
         get { lock (_sync) { var now = _clock(); Rollover(now); return TicketsRemainingAt(now); } }

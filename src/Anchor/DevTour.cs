@@ -29,6 +29,7 @@ internal static class UiTour
 
             foreach (var (section, file) in new[]
                      {
+                         ("history", "01c-history.png"),
                          ("apps", "02-app-rules.png"),
                          ("sites", "03-site-rules.png"),
                          ("night", "03b-night-lock.png"),
@@ -186,6 +187,39 @@ internal static class UiTour
         service.CompleteUnlockWithoutAi("site:bilibili.com", "查一下教程里讲的那段写法，十分钟后回来。");
         // A visible wait for the unlock-flow screenshot.
         service.UpdateConfig(cfg => cfg.UnlockWaitSeconds = 30);
+
+        // Past six days for the history page (synthetic demo data). Today comes from the seeded live usage above.
+        var past = new (int Steam, int League, int BiliApp, int BiliSite, int Douyin, int Youtube, int Edge, int Notepad, int Wechat)[]
+        {
+            (20, 15, 8, 10, 12, 10, 12, 5, 2),
+            (30, 25, 12, 12, 18, 15, 14, 6, 4),
+            (12, 10, 6, 6, 8, 8, 10, 4, 3),
+            (35, 30, 15, 14, 20, 18, 18, 8, 2),
+            (18, 20, 10, 9, 14, 12, 13, 5, 3),
+            (25, 22, 13, 11, 16, 14, 15, 6, 4),
+        };
+        var today = service.Now.Date;
+        var store = new AnchorStore(new AnchorPaths(service.RootDir));
+        for (var i = 0; i < past.Length; i++)
+        {
+            var p = past[i];
+            store.SaveUsage(new DailyUsage
+            {
+                Date = today.AddDays(-(past.Length - i)).ToString("yyyy-MM-dd"),
+                AppSeconds = new Dictionary<string, int>
+                {
+                    ["steam.exe"] = p.Steam * 60, ["leagueclientux.exe"] = p.League * 60,
+                    ["bilibili.exe"] = p.BiliApp * 60, ["msedge.exe"] = p.Edge * 60,
+                    ["notepad.exe"] = p.Notepad * 60, ["wechat.exe"] = p.Wechat * 60,
+                    ["explorer.exe"] = 7 * 60,
+                },
+                SiteSeconds = new Dictionary<string, int>
+                {
+                    ["bilibili.com"] = p.BiliSite * 60, ["douyin.com"] = p.Douyin * 60, ["youtube.com"] = p.Youtube * 60,
+                },
+                BlocksToday = i % 3,
+            });
+        }
     }
 
     private static void Accumulate(Action tick, int count)
