@@ -4,8 +4,10 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 using Anchor.Core;
 using Anchor.ViewModels;
@@ -358,7 +360,7 @@ public partial class MainWindow : Window
     private static (Brush Background, Brush Foreground) BadgeForCategory(string? category)
     {
         var name = (category ?? "").Trim();
-        if (name.Length == 0) return BadgeTints["其他"];
+        if (name.Length == 0 || name == "未分类") return BadgeTints["其他"];
         if (BadgeTints.TryGetValue(name, out var tint)) return tint;
         var hash = 0;
         foreach (var ch in name) hash = unchecked(hash * 31 + ch);
@@ -611,18 +613,17 @@ public partial class MainWindow : Window
             {
                 PlacementTarget = element,
                 Placement = PlacementMode.Bottom,
-                Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
-                Foreground = new SolidColorBrush(Color.FromRgb(23, 32, 42)),
-                BorderBrush = new SolidColorBrush(Color.FromRgb(190, 201, 212)),
-                BorderThickness = new Thickness(1),
+                HorizontalOffset = -8,
+                VerticalOffset = 2,
+                Style = (Style)FindResource("DarkCategoryMenu"),
             };
             foreach (var cat in _categoryOptions.ToList())
             {
                 var category = cat;
                 var item = new MenuItem
                 {
-                    Header = string.Equals(category, currentDisplay, StringComparison.OrdinalIgnoreCase) ? "✓ " + category : category,
-                    Foreground = new SolidColorBrush(Color.FromRgb(23, 32, 42)),
+                    Style = (Style)FindResource("DarkCategoryMenuItem"),
+                    Header = BuildCategoryMenuHeader(category, string.Equals(category, currentDisplay, StringComparison.OrdinalIgnoreCase)),
                 };
                 item.Click += (_, _) => onPick(category);
                 menu.Items.Add(item);
@@ -633,6 +634,44 @@ public partial class MainWindow : Window
         {
             AppLog.Write("category menu failed: " + ex);
         }
+    }
+
+    private static UIElement BuildCategoryMenuHeader(string category, bool selected)
+    {
+        var grid = new Grid { MinWidth = 146, Height = 20 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(18) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var check = new TextBlock
+        {
+            Text = selected ? "✓" : "", FontSize = 12, FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var dot = new Ellipse
+        {
+            Width = 7, Height = 7, Fill = BadgeForCategory(category).Foreground,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(2, 0, 0, 0),
+        };
+        var label = new TextBlock
+        {
+            Text = category, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(9, 0, 0, 0),
+        };
+        // Foreground is a MenuItem property so the hover/pressed trigger recolours the header text too.
+        foreach (var text in new[] { check, label })
+            text.SetBinding(TextBlock.ForegroundProperty, new Binding(nameof(Control.Foreground))
+            {
+                RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(MenuItem), 1),
+            });
+        Grid.SetColumn(check, 0);
+        Grid.SetColumn(dot, 1);
+        Grid.SetColumn(label, 2);
+        grid.Children.Add(check);
+        grid.Children.Add(dot);
+        grid.Children.Add(label);
+        return grid;
     }
 
     private void ApplyRuleCategory(RuleVm vm, string category)
