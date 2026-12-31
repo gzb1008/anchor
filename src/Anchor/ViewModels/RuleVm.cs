@@ -210,6 +210,9 @@ public sealed class UsageVm : INotifyPropertyChanged
     private string _kindText = "";
     private string _timeText = "";
     private string _category = "未分类";
+    private string _badgeText = "";
+    private Brush _badgeBackground = Brushes.Transparent;
+    private Brush _badgeForeground = Brushes.White;
 
     public UsageVm(string serviceId, ObservableCollection<string> categories, Action<UsageVm, string>? categoryChanged)
     {
@@ -225,6 +228,9 @@ public sealed class UsageVm : INotifyPropertyChanged
     public string KindText => _kindText;
     public string TimeText => _timeText;
     public string CategoryDisplay => string.IsNullOrWhiteSpace(_category) ? "未分类" : _category;
+    public string BadgeText => _badgeText;
+    public Brush BadgeBackground => _badgeBackground;
+    public Brush BadgeForeground => _badgeForeground;
 
     public string Category
     {
@@ -255,6 +261,14 @@ public sealed class UsageVm : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Update the monogram tile shown before the service name (first character + category tint).</summary>
+    public void UpdateBadge(string text, Brush background, Brush foreground)
+    {
+        if (_badgeText != text) { _badgeText = text; OnPropertyChanged(nameof(BadgeText)); }
+        if (!ReferenceEquals(_badgeBackground, background)) { _badgeBackground = background; OnPropertyChanged(nameof(BadgeBackground)); }
+        if (!ReferenceEquals(_badgeForeground, foreground)) { _badgeForeground = foreground; OnPropertyChanged(nameof(BadgeForeground)); }
+    }
+
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? name = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -264,6 +278,9 @@ public sealed class CategoryTotalVm
 {
     public string Name { get; init; } = "";
     public string TimeText { get; init; } = "";
+    public Visibility ProgressVisibility { get; init; } = Visibility.Collapsed;
+    public double ProgressPercent { get; init; }
+    public Brush ProgressBrush { get; init; } = Brushes.Transparent;
 }
 
 /// <summary>One editable category-total-limit chip shown on the app/site rules pages (both pages share the same VMs).</summary>

@@ -24,7 +24,7 @@
         </DataTemplate>
     </Window.Resources>
 
-    <Border Margin="16" CornerRadius="20" Background="{StaticResource BgBrush}" BorderBrush="#22303D" BorderThickness="1">
+    <Border Margin="16" CornerRadius="20" Background="{StaticResource AppBackgroundBrush}" BorderBrush="#24323E" BorderThickness="1">
         <Border.Effect>
             <DropShadowEffect BlurRadius="30" ShadowDepth="8" Direction="270" Opacity="0.5" Color="#000000"/>
         </Border.Effect>
@@ -35,8 +35,8 @@
             </Grid.ColumnDefinitions>
 
             <!-- Sidebar -->
-            <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" CornerRadius="20,0,0,20"
-                    BorderBrush="#1C2833" BorderThickness="0,0,1,0">
+            <Border Grid.Column="0" Background="{StaticResource SidebarGradientBrush}" CornerRadius="20,0,0,20"
+                    BorderBrush="#1B2B35" BorderThickness="0,0,1,0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -59,7 +59,7 @@
                     </StackPanel>
 
                     <StackPanel Grid.Row="1" Margin="14,14,14,0">
-                        <TextBlock Text="空间" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,10"/>
+                        <TextBlock Text="导航" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="14,0,0,10"/>
                         <RadioButton x:Name="NavOverview" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="总览" Tag="&#xE80F;" IsChecked="True" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavApps" Style="{StaticResource NavStyle}" GroupName="MainNav"
@@ -84,7 +84,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.2.2 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.3.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -95,6 +95,17 @@
                     <RowDefinition Height="46"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
+
+                <Ellipse Grid.RowSpan="2" Width="820" Height="480" HorizontalAlignment="Right" VerticalAlignment="Top"
+                         Margin="0,-190,-200,0" IsHitTestVisible="False" Opacity="0.7">
+                    <Ellipse.Fill>
+                        <RadialGradientBrush Center="0.5,0.5" GradientOrigin="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
+                            <GradientStop Color="#173F3A" Offset="0"/>
+                            <GradientStop Color="#102928" Offset="0.55"/>
+                            <GradientStop Color="#00102827" Offset="1"/>
+                        </RadialGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
 
                 <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,2,12,0">
@@ -122,11 +133,12 @@
 
                         <!-- ================= OVERVIEW ================= -->
                         <StackPanel x:Name="OverviewPanel">
-                            <Border CornerRadius="20" Padding="28,25" BorderBrush="#21423F" BorderThickness="1">
+                            <Border CornerRadius="20" Padding="28,25" BorderBrush="#25504A" BorderThickness="1">
                                 <Border.Background>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                                        <GradientStop Color="#14282E" Offset="0"/>
-                                        <GradientStop Color="#0F1D22" Offset="1"/>
+                                        <GradientStop Color="#143035" Offset="0"/>
+                                        <GradientStop Color="#0F2028" Offset="0.6"/>
+                                        <GradientStop Color="#0D1A21" Offset="1"/>
                                     </LinearGradientBrush>
                                 </Border.Background>
                                 <Grid>
@@ -135,8 +147,13 @@
                                         <ColumnDefinition Width="180"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="TODAY · 今天" Foreground="{StaticResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
-                                        <TextBlock FontSize="30" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,11,0,0" LineHeight="42">
+                                        <Border Background="#123B38" CornerRadius="7" Padding="9,4" HorizontalAlignment="Left" BorderBrush="#1F554F" BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="TODAY · 今天" Foreground="{StaticResource AccentSoftBrush}" FontSize="10.5" FontWeight="SemiBold" Margin="7,0,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <TextBlock FontSize="31" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,14,0,0" LineHeight="44">
                                             把时间花在<LineBreak/>真正想做的事上。
                                         </TextBlock>
                                         <TextBlock Text="锚点不替你决定，只帮你守住已经想清楚的边界。" Foreground="{StaticResource TextSoftBrush}"
@@ -164,28 +181,40 @@
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
                                     <StackPanel>
-                                        <TextBlock Text="受管应用 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="受管应用 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
                                         <TextBlock x:Name="StatAppTime" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
                                         <TextBlock x:Name="StatAppSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="1" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
                                     <StackPanel>
-                                        <TextBlock Text="受管网站 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="#7DD3FC" VerticalAlignment="Center"/>
+                                            <TextBlock Text="受管网站 · 今日" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
                                         <TextBlock x:Name="StatSiteTime" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
                                         <TextBlock x:Name="StatSiteSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="2" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
                                     <StackPanel>
-                                        <TextBlock Text="剩余解锁券" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource AmberBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="剩余解锁券" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
                                         <TextBlock x:Name="StatTickets" Text="2" FontSize="26" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="0,8,0,0"/>
                                         <TextBlock x:Name="StatTicketsSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="3" Style="{StaticResource Card}" Padding="18,16">
                                     <StackPanel>
-                                        <TextBlock Text="今日拦截" Foreground="{StaticResource MutedBrush}" FontSize="11.5"/>
+                                        <StackPanel Orientation="Horizontal">
+                                            <Ellipse Width="6" Height="6" Fill="{StaticResource DangerBrush}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="今日拦截" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                        </StackPanel>
                                         <TextBlock x:Name="StatBlocks" Text="0" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
                                         <TextBlock Text="次 · 到点帮你踩刹车" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
                                     </StackPanel>
@@ -204,11 +233,13 @@
                                 </ItemsControl.ItemsPanel>
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate DataType="{x:Type vm:CategoryTotalVm}">
-                                        <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="11" Padding="14,10" Margin="0,0,9,9"
-                                                BorderBrush="#24313E" BorderThickness="1" MinWidth="128">
+                                        <Border Background="#18242F" CornerRadius="12" Padding="14,11" Margin="0,0,9,9"
+                                                BorderBrush="#273744" BorderThickness="1" MinWidth="132">
                                             <StackPanel>
                                                 <TextBlock Text="{Binding Name}" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
-                                                <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="17" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                                                <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="17.5" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                                <ProgressBar Style="{StaticResource SlimProgress}" Height="4" Margin="0,9,0,0" Value="{Binding ProgressPercent}"
+                                                             Foreground="{Binding ProgressBrush}" Visibility="{Binding ProgressVisibility}"/>
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>
@@ -220,26 +251,31 @@
                                 <TextBlock Text="今日使用明细" Style="{StaticResource SectionTitle}"/>
                                 <TextBlock x:Name="UsageDetailSummary" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
-                            <Border Background="#0F1B23" CornerRadius="14" Padding="14,4" BorderBrush="#22333F" BorderThickness="1">
+                            <Border Background="#101C25" CornerRadius="14" Padding="14,4" BorderBrush="#243441" BorderThickness="1">
                                 <StackPanel>
                                     <ItemsControl x:Name="UsageDetailList">
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate DataType="{x:Type vm:UsageVm}">
-                                                <Border BorderBrush="#1E303B" BorderThickness="0,0,0,1" Padding="2,8">
+                                                <Border BorderBrush="#1E303B" BorderThickness="0,0,0,1" Padding="2,9">
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="42"/>
                                                             <ColumnDefinition Width="*"/>
                                                             <ColumnDefinition Width="Auto"/>
                                                             <ColumnDefinition Width="Auto"/>
                                                         </Grid.ColumnDefinitions>
-                                                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                        <Border Width="34" Height="34" CornerRadius="10" Background="{Binding BadgeBackground}" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                            <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeForeground}" FontSize="14" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Border>
+                                                        <StackPanel Grid.Column="1" Margin="8,0,12,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="13.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                                             <TextBlock Text="{Binding KindText}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                                                         </StackPanel>
-                                                        <Button Grid.Column="1" Style="{StaticResource SmallGhostButton}" Content="{Binding CategoryDisplay}"
+                                                        <Button Grid.Column="2" Style="{StaticResource SmallGhostButton}" Content="{Binding CategoryDisplay}"
                                                                 Width="96" Height="27" Padding="6,0" FontSize="11" Margin="0,0,12,0" VerticalAlignment="Center"
                                                                 ToolTip="点击为这个软件选择分类" Click="UsageCategory_Click"/>
-                                                        <TextBlock Grid.Column="2" Text="{Binding TimeText}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" FontWeight="SemiBold"
+                                                        <TextBlock Grid.Column="3" Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="13" FontWeight="SemiBold"
                                                                    Width="86" TextAlignment="Right" VerticalAlignment="Center"/>
                                                     </Grid>
                                                 </Border>
@@ -797,7 +833,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.2.2 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.3.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

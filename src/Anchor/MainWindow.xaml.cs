@@ -335,6 +335,44 @@ public partial class MainWindow : Window
         "dwm.exe", "ctfmon.exe",
     };
 
+    private static Brush FrozenBrush(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static readonly Dictionary<string, (Brush Background, Brush Foreground)> BadgeTints =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["学习"] = (FrozenBrush(18, 59, 58), FrozenBrush(127, 232, 216)),
+            ["工作"] = (FrozenBrush(26, 45, 77), FrozenBrush(163, 196, 255)),
+            ["娱乐"] = (FrozenBrush(58, 33, 72), FrozenBrush(242, 184, 255)),
+            ["社交"] = (FrozenBrush(63, 46, 24), FrozenBrush(255, 213, 138)),
+            ["游戏"] = (FrozenBrush(62, 32, 41), FrozenBrush(255, 166, 184)),
+            ["其他"] = (FrozenBrush(36, 49, 61), FrozenBrush(184, 199, 213)),
+        };
+
+    private static readonly (Brush Background, Brush Foreground)[] BadgeFallbackTints = BadgeTints.Values.ToArray();
+
+    private static (Brush Background, Brush Foreground) BadgeForCategory(string? category)
+    {
+        var name = (category ?? "").Trim();
+        if (name.Length == 0) return BadgeTints["其他"];
+        if (BadgeTints.TryGetValue(name, out var tint)) return tint;
+        var hash = 0;
+        foreach (var ch in name) hash = unchecked(hash * 31 + ch);
+        return BadgeFallbackTints[(hash & 0x7FFFFFFF) % BadgeFallbackTints.Length];
+    }
+
+    private static string BadgeMonogram(string name)
+    {
+        var trimmed = (name ?? "").Trim();
+        if (trimmed.Length == 0) return "?";
+        var first = trimmed[0];
+        return char.IsLetterOrDigit(first) ? char.ToUpperInvariant(first).ToString() : "?";
+    }
+
     private static string FriendlyUsageName(string processName)
     {
         var p = RuleEvaluator.NormalizeProcessName(processName);
@@ -512,6 +550,8 @@ public partial class MainWindow : Window
             else if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) name = row.ServiceId[5..];
             else name = row.Name;
             vm.Update(name, UsageKindText(row, RuleEvaluator.GetCategoryLimitMinutes(cfg, row.Category)), row.UsedSeconds, row.Category);
+            var (badgeBackground, badgeForeground) = BadgeForCategory(row.Category);
+            vm.UpdateBadge(BadgeMonogram(name), badgeBackground, badgeForeground);
         }
 
         UsageDetailSummary.Text = rows.Count > 0 ? $"{rows.Count} 项 · 含未设限软件" : "";
@@ -525,13 +565,24 @@ public partial class MainWindow : Window
             _categoryTotalsSignature = signature;
             _categoryTotals.Clear();
             foreach (var t in totals)
+            {
+                var limitSeconds = t.LimitMinutes * 60;
+                var progressBrush = limitSeconds > 0 && t.UsedSeconds >= limitSeconds
+                    ? (Brush)FindResource("DangerBrush")
+                    : limitSeconds > 0 && t.UsedSeconds * 100 >= limitSeconds * 80
+                        ? (Brush)FindResource("AmberBrush")
+                        : (Brush)FindResource("AccentBrush");
                 _categoryTotals.Add(new CategoryTotalVm
                 {
                     Name = t.Name,
                     TimeText = t.LimitMinutes > 0
                         ? $"{RuleVm.FormatMinutes(t.UsedSeconds)} / {t.LimitMinutes} 分钟"
                         : RuleVm.FormatMinutes(t.UsedSeconds),
+                    ProgressVisibility = limitSeconds > 0 ? Visibility.Visible : Visibility.Collapsed,
+                    ProgressPercent = limitSeconds > 0 ? Math.Min(100, t.UsedSeconds * 100.0 / limitSeconds) : 0,
+                    ProgressBrush = progressBrush,
                 });
+            }
         }
         var totalSeconds = totals.Sum(t => t.UsedSeconds);
         CategoryTotalsSummary.Text = totals.Count > 0 ? $"共 {totals.Count} 类 · 合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
@@ -695,6 +746,14 @@ public partial class MainWindow : Window
         RuleEditorWindow editor;
         if (picker.SelectedApp is { } selected)
         {
+            // Picking an already configured (or preset) app opens that rule for editing instead of failing on save.
+            var normalized = RuleEvaluator.NormalizeProcessName(selected.ProcessName);
+            var existing = _service.Config.AppRules.FirstOrDefault(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == normalized);
+            if (existing is not null)
+            {
+                OpenAppEditor(existing);
+                return;
+            }
             editor = new RuleEditorWindow(isSite: false, existingApp: null, existingSite: null,
                 existingTargets: _service.Config.AppRules.Select(r => r.ProcessName),
                 initialName: selected.DisplayName, initialTarget: selected.ProcessName) { Owner = this };
@@ -717,8 +776,13 @@ public partial class MainWindow : Window
         if ((sender as FrameworkElement)?.DataContext is not RuleVm vm) return;
         var existing = _service.Config.AppRules.FirstOrDefault(r => r.Id == vm.Id);
         if (existing is null) return;
+        OpenAppEditor(existing);
+    }
+
+    private void OpenAppEditor(AppRule existing)
+    {
         var editor = new RuleEditorWindow(isSite: false, existingApp: existing, existingSite: null,
-            existingTargets: _service.Config.AppRules.Where(r => r.Id != vm.Id).Select(r => r.ProcessName)) { Owner = this };
+            existingTargets: _service.Config.AppRules.Where(r => r.Id != existing.Id).Select(r => r.ProcessName)) { Owner = this };
         if (editor.ShowDialog() == true && editor.ResultApp is not null)
         {
             var updated = editor.ResultApp;
