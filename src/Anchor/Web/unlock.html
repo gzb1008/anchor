@@ -324,7 +324,7 @@
       submitBtn.disabled = true;
       submitBtn.textContent = '再等 ' + remain + ' 秒…';
       $('waitNote').textContent = aiEnabled
-        ? '倒计时结束后，才可以写下理由和期望时长，和 AI 协商。'
+        ? '倒计时结束后，才可以写下正当理由和期望时长（都要写），和 AI 协商。'
         : '倒计时结束后，才可以写下理由并使用解锁券。';
       return;
     }
@@ -350,7 +350,7 @@
       $('waitNote').textContent = 'AI 正在看你的这条说明，请稍候…';
     } else if (roundsUsed === 0) {
       submitBtn.textContent = '发给 AI 协商';
-      $('waitNote').textContent = '写下理由和期望时长（例如“查一条资料，大概 5 分钟”），开始和 AI 协商。';
+      $('waitNote').textContent = '写清正当理由和期望时长（两者都要写，例如“查一条资料，大概 5 分钟”），开始和 AI 协商。';
     } else if (!canSend) {
       submitBtn.textContent = '已达最大轮数';
       $('waitNote').textContent = hasOffer
@@ -371,7 +371,7 @@
     var reason = $('reason').value.trim();
     if (!reason) {
       $('error').textContent = aiEnabled
-        ? '请先写下你的理由和期望时长，例如“查一条资料，大概 5 分钟”。'
+        ? '请同时写清正当理由和期望使用时间，例如“查一条资料，大概 5 分钟”；只写理由或只写时间都不会发送给 AI。'
         : '请先写一句解锁理由，哪怕只有几个字。';
       $('reason').focus();
       return;
@@ -457,11 +457,11 @@
       currentOffer = 0;
       if (aiEnabled) {
         $('aiNote').hidden = false;
-        $('aiNote').textContent = 'AI 协商已开启：先等完倒计时，再写理由和期望时长与 AI 多轮协商（最多 ' + maxRounds + ' 轮，本次最多 ' + maxGrant + ' 分钟）。AI 可以给出报价、还价或拒绝；只有你点“接受报价并解锁”后才会扣券并开始计时，到点后会重新拦截。每条协商消息和之前的协商记录都会发送给锚点里配置的 AI 服务。';
-        $('reasonLabel').textContent = '向 AI 说明理由和期望时长';
+        $('aiNote').textContent = 'AI 协商已开启：先等完倒计时，再写理由和期望时长与 AI 多轮协商（最多 ' + maxRounds + ' 轮，本次最多 ' + maxGrant + ' 分钟）。每条消息都必须有期望时长；还没说过理由时，也要同时写清正当理由，否则不会发送给 AI，也不消耗轮数。AI 可以给出报价、还价或拒绝；只有你点“接受报价并解锁”后才会扣券并开始计时，到点后会重新拦截。每条协商消息和之前的协商记录都会发送给锚点里配置的 AI 服务。';
+        $('reasonLabel').textContent = '向 AI 说明理由和期望时长（都要写）';
         $('reason').placeholder = '例如：要查明天要交的报告里的一条资料，大概 5 分钟，够用吗？';
-        $('reasonNote').textContent = '理由和协商记录会留在今天的解锁记录里；每条消息都会发送给配置的 AI 服务。';
-        $('waitNote').textContent = '倒计时结束后，才可以写下理由和期望时长，和 AI 协商。';
+        $('reasonNote').textContent = '两者都要写：现在要做什么 + 希望用多久；每条消息都要有期望时长。理由和协商记录会留在今天的解锁记录里。';
+        $('waitNote').textContent = '倒计时结束后，写下正当理由和期望时长（两者都要写），和 AI 协商。';
       }
       eligibleAt = new Date(start.eligibleAt).getTime();
       if (!isFinite(eligibleAt)) eligibleAt = Date.now();

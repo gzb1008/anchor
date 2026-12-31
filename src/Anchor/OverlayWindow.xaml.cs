@@ -148,7 +148,7 @@ public partial class OverlayWindow : Window
             ConfirmUnlockButton.Visibility = Visibility.Visible;
             ConfirmUnlockButton.IsEnabled = false;
             ConfirmUnlockButton.Content = $"等待 {remaining} 秒…";
-            UnlockTitleText.Text = $"先等 {remaining} 秒，再写下理由";
+            UnlockTitleText.Text = _flowAiEnabled ? $"先等 {remaining} 秒，再写下理由和期望时长" : $"先等 {remaining} 秒，再写下理由";
             return;
         }
         if (!_flowAiEnabled)
@@ -171,7 +171,7 @@ public partial class OverlayWindow : Window
         if (_roundsUsed == 0)
         {
             ConfirmUnlockButton.Content = "发给 AI 协商";
-            UnlockTitleText.Text = "倒计时结束。写下理由和期望时长，开始和 AI 协商：";
+            UnlockTitleText.Text = "倒计时结束。写清正当理由和期望时长（两者都要写），再和 AI 协商：";
         }
         else if (_roundsUsed >= _flowMaxRounds)
         {
@@ -217,7 +217,7 @@ public partial class OverlayWindow : Window
         AiReplyPanel.Visibility = Visibility.Collapsed;
         AiReplyText.Text = "";
         HintText.Text = result.AiEnabled
-            ? $"先等完倒计时，再写理由和期望时长与 AI 协商（最多 {_flowMaxRounds} 轮，本次最多 {result.MaxGrantMinutes} 分钟）。只有你接受 AI 的报价后才会扣券并开始计时，到点重新拦截；协商内容会发送给所配置的 AI 服务。"
+            ? $"先等完倒计时，再写理由和期望时长与 AI 协商（最多 {_flowMaxRounds} 轮，本次最多 {result.MaxGrantMinutes} 分钟）。每条消息都要有期望时长，还没说明理由时也要写清理由，否则不会发给 AI，也不消耗轮数；只有你接受 AI 的报价后才会扣券并开始计时，到点重新拦截。协商内容会发送给所配置的 AI 服务。"
             : "解锁券每天只有几张。写清理由，是对明天的自己负责。";
         UpdateCountdown();
         ReasonBox.Focus();
@@ -234,7 +234,7 @@ public partial class OverlayWindow : Window
     {
         if (ReasonHintText is null) return;
         ReasonHintText.Text = _flowAiEnabled
-            ? $"{ReasonBox.Text.Length} / 200 · 说明理由和期望时长；提交内容和协商记录会发送给所配置的 AI 服务。"
+            ? $"{ReasonBox.Text.Length} / 200 · 两者都要写：现在要做什么 + 希望用多久（补充轮次也需带期望时长）；提交内容和协商记录会发送给所配置的 AI 服务。"
             : $"{ReasonBox.Text.Length} / 200 · 理由会留在今天的记录里，只保存在本机。";
         if (FlowErrorText is not null && FlowErrorText.Text.Length > 0) FlowErrorText.Text = "";
     }
@@ -247,7 +247,7 @@ public partial class OverlayWindow : Window
         {
             if (string.IsNullOrWhiteSpace(ReasonBox.Text))
             {
-                FlowErrorText.Text = "请先写下你的理由和期望时长，例如“要查一条资料，大概 5 分钟”。";
+                FlowErrorText.Text = "请同时写清正当理由和期望使用时间，例如“要查一条资料，大概 5 分钟”；只写理由或只写时间都不会发送给 AI。";
                 ReasonBox.Focus();
                 return;
             }

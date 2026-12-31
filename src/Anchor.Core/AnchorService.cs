@@ -141,6 +141,7 @@ public sealed class AnchorService
             _config.Ai.MaxRounds = Math.Clamp(_config.Ai.MaxRounds, 1, 10);
             _config.NightLock ??= new NightLockConfig();
             RuleEvaluator.SanitizeNightLock(_config.NightLock);
+            RuleEvaluator.SanitizeServiceConfig(_config);
             _store.SaveConfig(_config);
         }
     }
@@ -373,6 +374,20 @@ public sealed class AnchorService
                     AiChecked = existing.OfferAiChecked, TicketsRemaining = gate.TicketsRemaining,
                 };
             }
+            var priorUserMessages = existing?.History.Where(t => string.Equals(t.Role, "user", StringComparison.OrdinalIgnoreCase))
+                .Select(t => t.Content).ToList();
+            var requestCheck = NegotiationRequestValidator.Validate(gate.Reason, priorUserMessages);
+            if (!requestCheck.Valid)
+            {
+                return new NegotiationReply
+                {
+                    Success = false, Error = requestCheck.Error, Target = gate.Target, AiEnabled = true,
+                    Round = existing?.Rounds ?? 0, MaxRounds = gate.Ai.MaxRounds,
+                    HasOffer = existing?.OfferMinutes is > 0, OfferedMinutes = existing?.OfferMinutes ?? 0,
+                    AiComment = existing?.OfferComment ?? "", AiChecked = existing?.OfferAiChecked ?? false,
+                    TicketsRemaining = gate.TicketsRemaining,
+                };
+            }
             history = existing is null
                 ? new List<AiChatTurn>()
                 : existing.History.Select(t => new AiChatTurn { Role = t.Role, Content = t.Content }).ToList();
@@ -577,18 +592,16 @@ public sealed class AnchorService
         if (target.StartsWith("app:", StringComparison.Ordinal))
         {
             var p = target[4..];
-            var rule = RuleEvaluator.FindAppRule(_config, p);
             gate.TargetKind = "应用";
-            gate.UsedSeconds = GetSeconds(_usage.AppSeconds, p);
-            gate.LimitMinutes = rule?.DailyLimitMinutes ?? 0;
+            gate.UsedSeconds = RuleEvaluator.GetCombinedUsedSeconds(_config, _usage, target);
+            gate.LimitMinutes = RuleEvaluator.GetEffectiveLimitMinutes(_config, target);
         }
         else
         {
             var domain = target[5..];
-            var rule = RuleEvaluator.FindSiteRule(_config, domain);
             gate.TargetKind = "网站";
-            gate.UsedSeconds = GetSeconds(_usage.SiteSeconds, domain);
-            gate.LimitMinutes = rule?.DailyLimitMinutes ?? 0;
+            gate.UsedSeconds = RuleEvaluator.GetCombinedUsedSeconds(_config, _usage, target);
+            gate.LimitMinutes = RuleEvaluator.GetEffectiveLimitMinutes(_config, target);
         }
         return gate;
     }
@@ -610,7 +623,7 @@ public sealed class AnchorService
         // Re-clamp against the current configuration: the cap may have been lowered while the AI was answering.
         var grantedMinutes = Math.Clamp(requestedDurationMinutes, 1, Math.Max(1, _config.UnlockDurationMinutes));
         var until = now.AddMinutes(grantedMinutes);
-        _usage.UnlockGrants[target] = until;
+        _usage.UnlockGrants[RuleEvaluator.GrantKey(_config, target)] = until;
         var record = new UnlockRecord
         {
             At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,

@@ -19,7 +19,7 @@ if (-not $iscc) {
     throw 'Inno Setup 6 (ISCC.exe) not found. Install it first, e.g. winget install JRSoftware.InnoSetup --scope user'
 }
 
-$version = '0.1.0'
+$version = '0.2.0'
 $proj = Get-Content (Join-Path $root 'src\Anchor\Anchor.csproj') -Raw -Encoding UTF8
 $m = [regex]::Match($proj, '<Version>\s*([^<\s]+)\s*</Version>')
 if ($m.Success) { $version = $m.Groups[1].Value }

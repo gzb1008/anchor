@@ -1,6 +1,6 @@
 # 代码签名（Anchor）
 
-当前发布的 `Anchor-v0.1.0-win-x64.zip` / `Anchor-Setup-0.1.0.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
+当前发布的 `Anchor-v0.2.0-win-x64.zip` / `Anchor-Setup-0.2.0.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
 
 ## 可选证书/服务
 
@@ -47,7 +47,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mo
 验证：
 
 ```powershell
-Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.1.0.exe |
+Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.2.0.exe |
   Format-Table Status, SignerCertificate, TimeStamperCertificate -AutoSize
 ```
 

@@ -45,6 +45,13 @@
                         <TextBlock Text="如 22:00-08:00，多段用逗号分隔。" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0"/>
                     </StackPanel>
                 </Grid>
+
+                <StackPanel Margin="0,14,0,0">
+                    <TextBlock Text="服务合并 / 分组（可选）" Style="{StaticResource FieldLabel}"/>
+                    <TextBox x:Name="ServiceGroupBox" Style="{StaticResource InputBox}" Height="38"/>
+                    <TextBlock Text="同一服务的桌面程序和网站填同一个分组名（例如 bilibili）。同组的应用与网站会合并计算使用时间、共享每日限额与解锁；留空则各自独立。"
+                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
             </StackPanel>
 
             <Border x:Name="ErrorPanel" Visibility="Collapsed" Background="{StaticResource DangerBgBrush}" CornerRadius="9" Padding="12,9" Margin="0,16,0,0">

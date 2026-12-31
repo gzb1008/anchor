@@ -20,6 +20,8 @@ public partial class App : Application
     private EventWaitHandle? _showEvent;
     private Thread? _showListener;
     private volatile bool _stopShowListener;
+    private ReminderToastWindow? _reminderToast;
+    private readonly Queue<(string Title, string Message)> _reminderQueue = new();
 
     public AnchorService Service { get; private set; } = null!;
     public bool IsExiting { get; private set; }
@@ -82,7 +84,7 @@ public partial class App : Application
 
             Service = AnchorService.CreateDefault();
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.1.0 starting ----");
+            AppLog.Write("---- Anchor 0.2.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)
@@ -188,16 +190,54 @@ public partial class App : Application
     {
         try
         {
-            if (_tray is { Visible: true }) _tray.ShowBalloonTip(6000, title, message, WF.ToolTipIcon.Info);
-            AppLog.Write($"tray reminder: {title} | {message}");
+            AppLog.Write($"reminder: {title} | {message}");
             if (Service?.Config.ReminderSound == true)
             {
                 try { MessageBeep(0x00000040); } catch { /* a missing beep is harmless */ }
             }
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => EnqueueReminder(title, message)));
+                return;
+            }
+            EnqueueReminder(title, message);
         }
         catch (Exception ex)
         {
             AppLog.Write("tray notification failed: " + ex.Message);
+        }
+    }
+
+    private void EnqueueReminder(string title, string message)
+    {
+        if (IsExiting) return;
+        _reminderQueue.Enqueue((title, message));
+        ShowNextReminder();
+    }
+
+    private void ShowNextReminder()
+    {
+        if (IsExiting) return;
+        if (_reminderToast is { IsVisible: true }) return;
+        if (_reminderQueue.Count == 0) return;
+        var next = _reminderQueue.Dequeue();
+        try
+        {
+            if (_reminderToast is null)
+            {
+                _reminderToast = new ReminderToastWindow();
+                _reminderToast.Dismissed += ShowNextReminder;
+            }
+            _reminderToast.ShowReminder(next.Title, next.Message);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("reminder toast failed: " + ex.Message);
+            try
+            {
+                if (_tray is { Visible: true }) _tray.ShowBalloonTip(6000, next.Title, next.Message, WF.ToolTipIcon.Info);
+            }
+            catch { /* a missing balloon is harmless */ }
         }
     }
 
@@ -242,6 +282,9 @@ public partial class App : Application
     {
         IsExiting = true;
         _guard?.Dispose();
+        try { _reminderToast?.Close(); } catch { /* ignore */ }
+        _reminderToast = null;
+        _reminderQueue.Clear();
         try { _server?.Dispose(); } catch { /* ignore */ }
         try { _tray?.Dispose(); } catch { /* ignore */ }
         _stopShowListener = true;

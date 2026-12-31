@@ -15,6 +15,7 @@ public sealed class ForegroundGuard : IDisposable
     private readonly DispatcherTimer _timer;
     private readonly HashSet<string> _remindedExpiry = new(StringComparer.Ordinal);
     private readonly HashSet<string> _remindedQuota = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _remindedFinalQuota = new(StringComparer.Ordinal);
     private DateTime _lastTick;
     private double _carry;
     private string? _blockedTarget;
@@ -157,82 +158,55 @@ public sealed class ForegroundGuard : IDisposable
         return rest == 0 ? $"约 {minutes} 分钟" : $"约 {minutes} 分 {rest} 秒";
     }
 
-    private string DisplayNameFor(string target)
-    {
-        var cfg = _service.Config;
-        if (target.StartsWith("app:", StringComparison.Ordinal))
-        {
-            var p = target[4..];
-            var rule = RuleEvaluator.FindAppRule(cfg, p);
-            return string.IsNullOrWhiteSpace(rule?.DisplayName) ? p : rule!.DisplayName!;
-        }
-        if (target.StartsWith("site:", StringComparison.Ordinal))
-        {
-            var d = target[5..];
-            var rule = RuleEvaluator.FindSiteRule(cfg, d);
-            return string.IsNullOrWhiteSpace(rule?.DisplayName) ? d : rule!.DisplayName!;
-        }
-        return target;
-    }
+    private string DisplayNameFor(string target) => RuleEvaluator.ServiceNameForGrant(_service.Config, target);
 
     /// <summary>
-    /// Heads-up when an enabled rule with a finite daily quota reaches 80% of that quota.
-    /// Once per rule per local day; reaching 100% still just blocks as before.
+    /// Heads-up for finite quotas (merged per service group): once when reaching the configured percentage
+    /// (default 80%) and once when only 3 minutes remain. Each fires once per service per local day; if both
+    /// happen on the same tick they are combined into one reminder. Reaching 100% still just blocks.
     /// </summary>
     private void CheckDailyQuotaReminders()
     {
         var cfg = _service.Config;
         var usage = _service.Usage;
         var threshold = Math.Clamp(cfg.QuotaReminderPercent, 0, 99);
-        if (threshold <= 0)
+        var datePrefix = usage.Date + "|";
+        _remindedQuota.RemoveWhere(k => !k.StartsWith(datePrefix, StringComparison.Ordinal));
+        _remindedFinalQuota.RemoveWhere(k => !k.StartsWith(datePrefix, StringComparison.Ordinal));
+        if (threshold <= 0) _remindedQuota.Clear();
+
+        foreach (var row in RuleEvaluator.BuildServiceUsage(cfg, usage))
         {
-            _remindedQuota.Clear();
-            return;
+            if (!row.Enabled || row.LimitMinutes <= 0 || row.UsedSeconds <= 0) continue;
+            var limitSeconds = row.LimitMinutes * 60;
+            if (row.UsedSeconds >= limitSeconds) continue;
+            var remaining = limitSeconds - row.UsedSeconds;
+            var key = datePrefix + row.ServiceId;
+            var percentDue = threshold > 0
+                             && !_remindedFinalQuota.Contains(key)
+                             && row.UsedSeconds * 100L >= (long)limitSeconds * threshold
+                             && !_remindedQuota.Contains(key);
+            var finalDue = RuleEvaluator.IsQuotaFinalStretch(row.UsedSeconds, row.LimitMinutes) && !_remindedFinalQuota.Contains(key);
+            if (!percentDue && !finalDue) continue;
+            if (percentDue) _remindedQuota.Add(key);
+            if (finalDue) _remindedFinalQuota.Add(key);
+            var percent = Math.Min(99, (int)Math.Floor(row.UsedSeconds * 100.0 / limitSeconds));
+            var leftText = FormatRemaining(TimeSpan.FromSeconds(remaining)).Replace("约 ", "");
+            if (percentDue && finalDue)
+            {
+                _app.NotifyTray("锚点 · 今日额度快用完了",
+                    $"「{row.Name}」今天额度已用 {percent}%，只剩 {leftText}。到 100% 后会进入拦截，趁现在保存并收尾吧。");
+            }
+            else if (finalDue)
+            {
+                _app.NotifyTray("锚点 · 今日额度只剩 3 分钟",
+                    $"「{row.Name}」今天额度只剩 {leftText}。到 100% 后会进入拦截，记得保存并收尾。");
+            }
+            else
+            {
+                _app.NotifyTray("锚点 · 今日额度快用完了",
+                    $"「{row.Name}」今天的额度已用 {percent}%，还剩 {leftText}。到 100% 后会进入拦截，趁现在保存并收尾吧。");
+            }
         }
-        _remindedQuota.RemoveWhere(k => !k.StartsWith(usage.Date + "|", StringComparison.Ordinal));
-
-        foreach (var rule in cfg.AppRules)
-        {
-            if (!rule.Enabled || rule.DailyLimitMinutes <= 0) continue;
-            var p = RuleEvaluator.NormalizeProcessName(rule.ProcessName);
-            if (p.Length == 0) continue;
-            var used = GetSeconds(usage.AppSeconds, p);
-            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes, threshold)) continue;
-            if (!_remindedQuota.Add($"{usage.Date}|app:{p}")) continue;
-            var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName!;
-            NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
-        }
-
-        foreach (var rule in cfg.SiteRules)
-        {
-            if (!rule.Enabled || rule.DailyLimitMinutes <= 0) continue;
-            var d = RuleEvaluator.NormalizeDomain(rule.Domain);
-            if (d.Length == 0) continue;
-            var used = GetSeconds(usage.SiteSeconds, d);
-            if (!RuleEvaluator.IsQuotaNearingLimit(used, rule.DailyLimitMinutes, threshold)) continue;
-            if (!_remindedQuota.Add($"{usage.Date}|site:{d}")) continue;
-            var name = string.IsNullOrWhiteSpace(rule.DisplayName) ? d : rule.DisplayName!;
-            NotifyQuotaNear(name, used, rule.DailyLimitMinutes);
-        }
-    }
-
-    private void NotifyQuotaNear(string name, int usedSeconds, int limitMinutes)
-    {
-        var limitSeconds = limitMinutes * 60;
-        var remaining = Math.Max(0, limitSeconds - usedSeconds);
-        var percent = Math.Min(99, (int)Math.Floor(usedSeconds * 100.0 / limitSeconds));
-        var left = remaining >= 120
-            ? $"{remaining / 60} 分钟"
-            : remaining >= 60 ? "约 1 分钟" : $"{Math.Max(1, remaining)} 秒";
-        _app.NotifyTray("锚点 · 今日额度快用完了",
-            $"「{name}」今天的额度已用 {percent}%，还剩约 {left}。到 100% 后会进入拦截，趁现在保存并收尾吧。");
-    }
-
-    private static int GetSeconds(Dictionary<string, int> map, string key)
-    {
-        if (map.TryGetValue(key, out var exact)) return exact;
-        foreach (var pair in map)
-            if (string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)) return pair.Value;
-        return 0;
     }
 }

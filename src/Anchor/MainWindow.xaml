@@ -68,7 +68,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.1.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.2.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -175,6 +175,66 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
+
+                            <Grid Margin="0,24,0,9">
+                                <TextBlock Text="今日分类统计" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock x:Name="CategoryTotalsSummary" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ItemsControl x:Name="CategoryTotalsList">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel/>
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate DataType="{x:Type vm:CategoryTotalVm}">
+                                        <Border Background="{StaticResource SurfaceAltBrush}" CornerRadius="11" Padding="14,10" Margin="0,0,9,9"
+                                                BorderBrush="#24313E" BorderThickness="1" MinWidth="128">
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource MutedBrush}" FontSize="11"/>
+                                                <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="17" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="CategoryTotalsEmpty" Visibility="Collapsed" Text="今天还没有可统计的使用记录。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,0,0,8"/>
+
+                            <Grid Margin="0,6,0,10">
+                                <TextBlock Text="今日使用明细" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock x:Name="UsageDetailSummary" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                            </Grid>
+                            <Border Background="#0F1B23" CornerRadius="14" Padding="14,4" BorderBrush="#22333F" BorderThickness="1">
+                                <StackPanel>
+                                    <ItemsControl x:Name="UsageDetailList">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:UsageVm}">
+                                                <Border BorderBrush="#1E303B" BorderThickness="0,0,0,1" Padding="2,8">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding KindText}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                        <Button Grid.Column="1" Style="{StaticResource SmallGhostButton}" Content="{Binding CategoryDisplay}"
+                                                                Width="96" Height="27" Padding="6,0" FontSize="11" Margin="0,0,12,0" VerticalAlignment="Center"
+                                                                ToolTip="点击为这个软件选择分类" Click="UsageCategory_Click"/>
+                                                        <TextBlock Grid.Column="2" Text="{Binding TimeText}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" FontWeight="SemiBold"
+                                                                   Width="86" TextAlignment="Right" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock x:Name="UsageDetailEmpty" Visibility="Collapsed" Text="今天还没有记录到前台软件的使用时间。" Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="2,8,2,8"/>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,8,0,0" TextWrapping="Wrap"
+                                       Text="明细包含所有记录到前台时间的软件（包括没有设置限制/未启用规则的）；同一服务分组的桌面程序与网站合并成一行。点分类可修改，分类汇总只统计这里显示的项目。"/>
 
                             <Grid Margin="0,26,0,12">
                                 <TextBlock Text="进行中的守护" Style="{StaticResource SectionTitle}"/>
@@ -519,8 +579,8 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="提醒（托盘气泡）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="每日额度用到设定比例、或解锁快到期时，在右下角托盘弹一次气泡提醒；每条规则每天只提醒一次，每笔解锁只提醒一次。"
+                                    <TextBlock Text="提醒（置顶弹窗）" Style="{StaticResource SectionTitle}"/>
+                                     <TextBlock Text="每日额度用到设定比例、额度只剩 3 分钟、或解锁快到期时，会弹出一个置顶提醒小窗（不抢键盘焦点，全屏游戏上也尽量保持可见）；每个服务每天最多各提醒一次，每笔解锁只提醒一次。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
                                     <Grid Margin="0,16,0,0">
                                         <Grid.ColumnDefinitions>
@@ -528,7 +588,7 @@
                                             <ColumnDefinition Width="*"/>
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0" Margin="0,0,14,0">
-                                            <TextBlock Text="每日额度提醒阈值（%，0=关闭）" Style="{StaticResource FieldLabel}"/>
+                                            <TextBlock Text="每日额度提醒阈值（%，0=关闭百分比提醒）" Style="{StaticResource FieldLabel}"/>
                                             <TextBox x:Name="QuotaReminderPercentBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="1">
@@ -536,19 +596,32 @@
                                             <TextBox x:Name="UnlockReminderSecondsBox" Style="{StaticResource InputBox}" Height="38" Width="160" HorizontalAlignment="Left" FontFamily="Cascadia Mono, Consolas"/>
                                         </StackPanel>
                                     </Grid>
-                                    <TextBlock Text="默认：每日额度用到 80% 提醒；解锁到期前 60 秒提醒。额度阈值可填 1–99（0 关闭）；到期提前量可填 1–600 秒（0 关闭）。触发后仍按原规则拦截。"
+                                    <TextBlock Text="默认：每日额度用到 80% 提醒；额度只剩 3 分钟时还会再提醒一次（固定开启）；解锁到期前 60 秒提醒。额度阈值可填 1–99（0 关闭百分比提醒）；到期提前量可填 1–600 秒（0 关闭）。触发后仍按原规则拦截。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
                                     <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                                         <CheckBox x:Name="ReminderSoundCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
                                         <StackPanel Margin="13,0,0,0">
                                             <TextBlock Text="提醒时播放系统提示音" Foreground="{StaticResource TextBrush}" FontSize="13"/>
-                                            <TextBlock Text="默认关闭；开启后每次托盘气泡提醒会同时响一声系统提示音（受系统音量/静音影响）。"
+                                            <TextBlock Text="默认关闭；开启后每次置顶提醒会同时响一声系统提示音（受系统音量/静音影响）。"
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存提醒设置" Click="SaveReminderSettings_Click"/>
                                         <TextBlock x:Name="ReminderSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="使用统计分类" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="用逗号分隔分类名。今日使用明细里的每个软件都可以点分类按钮选择；分类汇总会把已归类的软件和同服务分组的合计时间加起来。留空会恢复默认分类。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <TextBox x:Name="UsageCategoriesBox" Style="{StaticResource InputBox}" Height="38" Margin="0,13,0,0"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
+                                        <Button Style="{StaticResource PrimaryButton}" Content="保存分类" Click="SaveUsageCategories_Click"/>
+                                        <TextBlock x:Name="UsageCategoriesSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
@@ -663,9 +736,9 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.1.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.2.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
-                                               Text="v0.1 的边界：程序和网站额度、跨午夜的禁用时段、解锁券、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。第一版只支持 Windows 10/11。"/>
+                                               Text="v0.2 的边界：程序和网站额度、服务分组、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

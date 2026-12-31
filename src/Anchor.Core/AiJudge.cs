@@ -87,6 +87,7 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
         "这是多轮协商：每一轮你只输出一个 JSON 对象，不要 Markdown、不要解释：{\"approved\": true 或 false, \"minutes\": 整数, \"comment\": \"不超过 40 个汉字的中文说明，直接对用户说\"}。\n" +
         "approved=true 表示你当前愿意放行，minutes 是你的报价（从现在起允许继续使用的分钟数，1 到单次上限之间的整数）。这只是报价，只有用户明确接受后才会扣券生效。用户继续发消息时，你可以根据新的说明维持、提高或降低报价，但永远不能超过单次上限。按刚好够用给：只查一条资料可能只需 5 分钟；看完当前一集或一局按实际剩余时间给；不要因为用户要求就给满上限；说不清需要多久时给较少的合理值（如 5–10 分钟）。\n" +
         "approved=false 表示这一轮不同意放行，minutes=0；在 comment 里说明为什么不够合理，并告诉用户怎样把理由写得更具体（例如说清现在具体要做什么、大约需要多久）。拒绝后用户可能继续解释或还价，你应重新判断，不要仅因对方反复请求就放行。\n" +
+        "一条有效的解锁请求必须同时包含具体的正当理由（现在要做什么）和明确希望使用的时间（例如“10 分钟”“半小时”）。如果任一项缺失，不要给出报价：approved=false、minutes=0，并在 comment 里直接请用户补充缺少的那一项；只有理由没有时间、只有时间没有理由都视为无效请求。\n" +
         "如果会话上下文注明正处于统一夜间禁用时段，要更严格：只对确实紧急且必要的事给出报价，并只给刚好够用的分钟数。到点后锚点会重新拦截，用户需要重新协商。";
 
     public async Task<AiVerdict> JudgeAsync(AiJudgeRequest request, CancellationToken cancellationToken = default)

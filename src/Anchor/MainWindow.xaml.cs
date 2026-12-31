@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -21,6 +22,10 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<RuleVm> _activeVms = new();
     private readonly ObservableCollection<UnlockVm> _overviewUnlocks = new();
     private readonly ObservableCollection<UnlockVm> _unlockVms = new();
+    private readonly ObservableCollection<UsageVm> _usageVms = new();
+    private readonly ObservableCollection<CategoryTotalVm> _categoryTotals = new();
+    private readonly ObservableCollection<string> _categoryOptions = new();
+    private string _categoryTotalsSignature = "";
     private bool _loaded;
     private bool _suppressAutoStart;
     private string _currentSection = "overview";
@@ -37,6 +42,8 @@ public partial class MainWindow : Window
         ActiveRulesList.ItemsSource = _activeVms;
         OverviewUnlockList.ItemsSource = _overviewUnlocks;
         UnlockRecordsList.ItemsSource = _unlockVms;
+        UsageDetailList.ItemsSource = _usageVms;
+        CategoryTotalsList.ItemsSource = _categoryTotals;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _timer.Tick += (_, _) => RefreshDashboard();
     }
@@ -182,6 +189,7 @@ public partial class MainWindow : Window
             SyncAppRules(cfg, usage, now);
             SyncSiteRules(cfg, usage, now);
             SyncActiveRules();
+            SyncUsageReport(cfg, usage);
 
             var appTotal = cfg.AppRules
                 .Select(r => RuleEvaluator.NormalizeProcessName(r.ProcessName))
@@ -260,7 +268,12 @@ public partial class MainWindow : Window
             var display = string.IsNullOrWhiteSpace(rule.DisplayName) ? hint : rule.DisplayName!;
             var used = GetSeconds(usage.AppSeconds, hint);
             var decision = RuleEvaluator.EvaluateApp(cfg, usage, hint, now);
-            vm.UpdateFrom(display, hint, rule.Enabled, rule.DailyLimitMinutes,
+            if (rule.Enabled)
+            {
+                used = decision.UsedSeconds;
+            }
+            var limitForDisplay = rule.Enabled ? (decision.LimitSeconds > 0 ? decision.LimitSeconds / 60 : 0) : rule.DailyLimitMinutes;
+            vm.UpdateFrom(display, hint, rule.Enabled, limitForDisplay,
                 (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
         }
     }
@@ -283,7 +296,12 @@ public partial class MainWindow : Window
             var display = string.IsNullOrWhiteSpace(rule.DisplayName) ? hint : rule.DisplayName!;
             var used = GetSeconds(usage.SiteSeconds, hint);
             var decision = RuleEvaluator.EvaluateSite(cfg, usage, hint, now);
-            vm.UpdateFrom(display, hint, rule.Enabled, rule.DailyLimitMinutes,
+            if (rule.Enabled)
+            {
+                used = decision.UsedSeconds;
+            }
+            var limitForDisplay = rule.Enabled ? (decision.LimitSeconds > 0 ? decision.LimitSeconds / 60 : 0) : rule.DailyLimitMinutes;
+            vm.UpdateFrom(display, hint, rule.Enabled, limitForDisplay,
                 (IReadOnlyList<TimeWindow>?)rule.BlockedWindows ?? Array.Empty<TimeWindow>(), used, decision, now);
         }
     }
@@ -298,6 +316,183 @@ public partial class MainWindow : Window
             foreach (var vm in desired) _activeVms.Add(vm);
         }
         ActiveRulesEmpty.Visibility = desired.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Windows shell/system helper processes are noise in a "how did I spend my time" list.
+    private static readonly HashSet<string> NoiseUsageProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "searchhost.exe", "searchapp.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+        "textinputhost.exe", "lockapp.exe", "applicationframehost.exe", "shellhost.exe", "widgets.exe",
+        "widgetservice.exe", "widgetshost.exe", "runtimebroker.exe", "sihost.exe", "taskhostw.exe",
+        "dwm.exe", "ctfmon.exe",
+    };
+
+    private static string FriendlyUsageName(string processName)
+    {
+        var p = RuleEvaluator.NormalizeProcessName(processName);
+        return p switch
+        {
+            "msedge.exe" => "Microsoft Edge",
+            "chrome.exe" => "Google Chrome",
+            "firefox.exe" => "Mozilla Firefox",
+            "explorer.exe" => "文件资源管理器",
+            "bilibili.exe" => "哔哩哔哩",
+            "steam.exe" => "Steam",
+            "code.exe" => "Visual Studio Code",
+            "pycharm64.exe" => "PyCharm",
+            "idea64.exe" => "IntelliJ IDEA",
+            "wechat.exe" => "微信",
+            "weixin.exe" => "微信",
+            "qq.exe" => "QQ",
+            "windowsterminal.exe" => "Windows Terminal",
+            "snippingtool.exe" => "截图工具",
+            "devenv.exe" => "Visual Studio",
+            _ => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p[..^4] : p,
+        };
+    }
+
+    private static string UsageKindText(ServiceUsageInfo row)
+    {
+        var kind = row.KindLabel;
+        if (row.GroupKey.Length > 0) kind += " · 同组已合并";
+        if (!row.HasAppRule && !row.HasSiteRule) kind += " · 未设限";
+        else if (!row.Enabled) kind += " · 规则未启用";
+        else if (row.LimitMinutes > 0) kind += $" · 今日限额 {row.LimitMinutes} 分钟";
+        else kind += " · 不限时长";
+        return kind;
+    }
+
+    private void SyncCategoryOptions(AnchorConfig cfg)
+    {
+        var desired = new List<string> { "未分类" };
+        void Add(string? raw)
+        {
+            var c = (raw ?? "").Trim();
+            if (c.Length == 0 || c == "未分类") return;
+            if (!desired.Any(d => string.Equals(d, c, StringComparison.OrdinalIgnoreCase))) desired.Add(c);
+        }
+        foreach (var c in cfg.UsageCategories ?? new List<string>()) Add(c);
+        if (cfg.ServiceCategories is not null)
+            foreach (var c in cfg.ServiceCategories.Values) Add(c);
+        if (desired.SequenceEqual(_categoryOptions, StringComparer.Ordinal)) return;
+        _categoryOptions.Clear();
+        foreach (var c in desired) _categoryOptions.Add(c);
+    }
+
+    /// <summary>
+    /// Rebuilds the overview's daily-usage report: one row per merged service group or standalone tracked
+    /// app/site (including ones with no rule or a disabled/unlimited rule), plus per-category totals.
+    /// </summary>
+    private void SyncUsageReport(AnchorConfig cfg, DailyUsage usage)
+    {
+        var rows = RuleEvaluator.BuildServiceUsage(cfg, usage)
+            .Where(r => r.UsedSeconds > 0)
+            .Where(r => !(r.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+                          && NoiseUsageProcesses.Contains(r.ServiceId[4..])))
+            .ToList();
+
+        SyncCategoryOptions(cfg);
+
+        var desiredIds = rows.Select(r => r.ServiceId).ToList();
+        for (var i = _usageVms.Count - 1; i >= 0; i--)
+            if (!desiredIds.Contains(_usageVms[i].ServiceId, StringComparer.OrdinalIgnoreCase)) _usageVms.RemoveAt(i);
+
+        for (var idx = 0; idx < rows.Count; idx++)
+        {
+            var row = rows[idx];
+            var vm = _usageVms.FirstOrDefault(v => string.Equals(v.ServiceId, row.ServiceId, StringComparison.OrdinalIgnoreCase));
+            if (vm is null)
+            {
+                vm = new UsageVm(row.ServiceId, _categoryOptions, null);
+                _usageVms.Insert(Math.Min(idx, _usageVms.Count), vm);
+            }
+            else
+            {
+                var current = _usageVms.IndexOf(vm);
+                if (current != idx) _usageVms.Move(current, idx);
+            }
+            string name;
+            if (row.HasAppRule || row.HasSiteRule) name = row.Name;
+            else if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)) name = FriendlyUsageName(row.ServiceId[4..]);
+            else if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) name = row.ServiceId[5..];
+            else name = row.Name;
+            vm.Update(name, UsageKindText(row), row.UsedSeconds, row.Category);
+        }
+
+        UsageDetailSummary.Text = rows.Count > 0 ? $"{rows.Count} 项 · 含未设限软件" : "";
+        UsageDetailEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        var totals = rows
+            .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => (Name: g.Key, Seconds: g.Sum(x => x.UsedSeconds)))
+            .Where(t => t.Seconds > 0)
+            .OrderByDescending(t => t.Seconds)
+            .ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var signature = string.Join("|", totals.Select(t => $"{t.Name}={t.Seconds}"));
+        if (signature != _categoryTotalsSignature)
+        {
+            _categoryTotalsSignature = signature;
+            _categoryTotals.Clear();
+            foreach (var t in totals)
+                _categoryTotals.Add(new CategoryTotalVm { Name = t.Name, TimeText = RuleVm.FormatMinutes(t.Seconds) });
+        }
+        var totalSeconds = rows.Sum(r => r.UsedSeconds);
+        CategoryTotalsSummary.Text = totals.Count > 0 ? $"共 {totals.Count} 类 · 合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
+        CategoryTotalsEmpty.Visibility = totals.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UsageCategory_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement element || element.DataContext is not UsageVm vm) return;
+        try
+        {
+            var menu = new ContextMenu
+            {
+                PlacementTarget = element,
+                Placement = PlacementMode.Bottom,
+                Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
+                Foreground = new SolidColorBrush(Color.FromRgb(23, 32, 42)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(190, 201, 212)),
+                BorderThickness = new Thickness(1),
+            };
+            var current = vm.CategoryDisplay;
+            foreach (var cat in vm.Categories.ToList())
+            {
+                var category = cat;
+                var item = new MenuItem
+                {
+                    Header = string.Equals(category, current, StringComparison.OrdinalIgnoreCase) ? "✓ " + category : category,
+                    Foreground = new SolidColorBrush(Color.FromRgb(23, 32, 42)),
+                };
+                item.Click += (_, _) => ApplyUsageCategory(vm, category);
+                menu.Items.Add(item);
+            }
+            menu.IsOpen = true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("usage category menu failed: " + ex);
+        }
+    }
+
+    private void ApplyUsageCategory(UsageVm vm, string category)
+    {
+        try
+        {
+            var cat = (category ?? "").Trim();
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (cat.Length == 0 || cat == "未分类") cfg.ServiceCategories.Remove(vm.ServiceId);
+                else cfg.ServiceCategories[vm.ServiceId] = cat;
+            });
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save usage category failed: " + ex);
+        }
     }
 
     private void SyncUnlockRecords(DailyUsage usage)
@@ -493,6 +688,8 @@ public partial class MainWindow : Window
             UnlockReminderSecondsBox.Text = Math.Clamp(latest.UnlockReminderSeconds, 0, 600).ToString();
             ReminderSoundCheck.IsChecked = latest.ReminderSound;
             ReminderSavedText.Text = "";
+            UsageCategoriesBox.Text = string.Join(", ", latest.UsageCategories ?? new List<string>());
+            UsageCategoriesSavedText.Text = "";
         }));
     }
 
@@ -540,6 +737,37 @@ public partial class MainWindow : Window
     {
         ReminderSavedText.Text = text;
         ReminderSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
+    }
+
+    private void SaveUsageCategories_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var parts = (UsageCategoriesBox.Text ?? "")
+                .Split(new[] { ',', '，', '、', ';', '；', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => s.Length > 0 && s != "未分类")
+                .Select(s => s.Length > 30 ? s[..30] : s)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(30)
+                .ToList();
+            _service.UpdateConfig(cfg =>
+            {
+                cfg.UsageCategories = parts.Count > 0
+                    ? parts
+                    : new List<string> { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
+            });
+            UsageCategoriesBox.Text = string.Join(", ", _service.Config.UsageCategories);
+            UsageCategoriesSavedText.Foreground = (Brush)FindResource("SuccessBrush");
+            UsageCategoriesSavedText.Text = parts.Count > 0 ? $"已保存 {parts.Count} 个分类" : "已恢复默认分类";
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("save usage categories failed: " + ex);
+            UsageCategoriesSavedText.Foreground = (Brush)FindResource("DangerBrush");
+            UsageCategoriesSavedText.Text = "保存失败：" + ex.Message;
+        }
     }
 
     private void SaveNightLock_Click(object sender, RoutedEventArgs e)

@@ -20,6 +20,12 @@ internal static class UiTour
             PrepareTourData(app.Service);
             await Task.Delay(1000);
             Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01-overview.png"));
+            // The overview is taller than the window; capture the usage/category report separately.
+            main.ContentScroll.ScrollToVerticalOffset(300);
+            await Task.Delay(400);
+            Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01b-overview-usage.png"));
+            main.ContentScroll.ScrollToVerticalOffset(0);
+            await Task.Delay(250);
 
             foreach (var (section, file) in new[]
                      {
@@ -38,6 +44,12 @@ internal static class UiTour
                     var host = main.TicketCountBox.Template.FindName("PART_ContentHost", main.TicketCountBox);
                     AppLog.Write($"tour settings textboxes: [{main.TicketCountBox.Text}] [{main.WaitSecondsBox.Text}] [{main.UnlockMinutesBox.Text}] " +
                                  $"fg={main.TicketCountBox.Foreground} host={host?.GetType().Name ?? "null"}");
+                    // The usage-category card sits below the first viewport of the settings page; bring it into view.
+                    main.UsageCategoriesBox.BringIntoView();
+                    await Task.Delay(250);
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + 160);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05b-settings-usage-categories.png"));
                 }
             }
 
@@ -65,6 +77,26 @@ internal static class UiTour
                 await Task.Delay(450);
                 Capture((FrameworkElement)editor.Content, Path.Combine(outDir, "08-rule-editor.png"));
                 editor.Close();
+            }
+
+            // Render the reminder toast offscreen (tour mode never starts the guard, so no real reminders fire).
+            try
+            {
+                var toast = new ReminderToastWindow
+                {
+                    ShowInTaskbar = false, ShowActivated = false,
+                    WindowStartupLocation = WindowStartupLocation.Manual, Left = -30000, Top = -30000,
+                };
+                toast.TitleText.Text = "锚点 · 今日额度只剩 3 分钟";
+                toast.MessageText.Text = "「哔哩哔哩」今天额度只剩约 3 分钟。到 100% 后会进入拦截，记得保存并收尾。";
+                toast.Show();
+                await Task.Delay(350);
+                Capture((FrameworkElement)toast.Content, Path.Combine(outDir, "09-reminder-toast.png"));
+                toast.Close();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ui tour toast capture failed: " + ex.Message);
             }
             AppLog.Write("ui tour completed: " + outDir);
         }
@@ -94,6 +126,11 @@ internal static class UiTour
                     rule.DailyLimitMinutes = 30;
                 }
             }
+            // Bilibili desktop + website share one service group and one 30-minute daily quota.
+            if (!cfg.AppRules.Any(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe"))
+            {
+                cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 30, ServiceGroup = "bilibili" });
+            }
             foreach (var rule in cfg.SiteRules)
             {
                 var d = RuleEvaluator.NormalizeDomain(rule.Domain);
@@ -102,6 +139,7 @@ internal static class UiTour
                     rule.Enabled = true;
                     rule.DailyLimitMinutes = 30;
                     rule.BlockedWindows = new List<TimeWindow> { new() { Start = "23:00", End = "07:00" } };
+                    rule.ServiceGroup = "bilibili";
                 }
                 else if (d == "douyin.com" || d == "youtube.com")
                 {
@@ -109,14 +147,30 @@ internal static class UiTour
                     rule.DailyLimitMinutes = 30;
                 }
             }
+            cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["group:bilibili"] = "娱乐",
+                ["app:steam.exe"] = "游戏",
+                ["app:leagueclientux.exe"] = "游戏",
+                ["site:douyin.com"] = "娱乐",
+                ["site:youtube.com"] = "学习",
+                ["app:msedge.exe"] = "学习",
+                ["app:notepad.exe"] = "工作",
+                ["app:wechat.exe"] = "社交",
+            };
         });
 
         // Synthetic usage for the screenshots only (23/30 min Steam, 30/30 League, 12/30 Bilibili, …).
         Accumulate(() => service.RecordAppTick("steam.exe", 5), 276);
         Accumulate(() => service.RecordAppTick("leagueclientux.exe", 5), 360);
+        Accumulate(() => service.RecordAppTick("bilibili.exe", 5), 156);
         Accumulate(() => service.HeartbeatSite("www.bilibili.com", 5), 144);
         Accumulate(() => service.HeartbeatSite("douyin.com", 5), 360);
         Accumulate(() => service.HeartbeatSite("youtube.com", 5), 360);
+        // Tracked foreground time for apps with no rule at all, so the daily detail list shows them too.
+        Accumulate(() => service.RecordAppTick("msedge.exe", 5), 152);
+        Accumulate(() => service.RecordAppTick("notepad.exe", 5), 64);
+        Accumulate(() => service.RecordAppTick("wechat.exe", 5), 36);
 
         // One already-spent ticket so the records view and remaining-ticket counter have content.
         service.StartUnlock("site:bilibili.com");

@@ -958,7 +958,7 @@ Test("multi-round negotiation: reject, counter-offer, accept; ticket only on acc
 
     // Round 1: rejected. No ticket, no grant, history kept for the next round.
     judge.Respond(RefusedVerdict("“再玩一会”不够具体，请说明现在要查什么。"));
-    var r1 = svc.NegotiateAsync("site:youtube.com", "再玩一会").GetAwaiter().GetResult();
+    var r1 = svc.NegotiateAsync("site:youtube.com", "想再玩一会游戏，5 分钟").GetAwaiter().GetResult();
     True(r1.Success);
     False(r1.HasOffer);
     Eq(0, r1.OfferedMinutes);
@@ -974,7 +974,7 @@ Test("multi-round negotiation: reject, counter-offer, accept; ticket only on acc
     Eq(15, judge.Calls[0].MaxGrantMinutes);
     Eq(1, judge.Calls[0].History.Count);
     Eq("user", judge.Calls[0].History[0].Role);
-    Eq("再玩一会", judge.Calls[0].History[0].Content);
+    Eq("想再玩一会游戏，5 分钟", judge.Calls[0].History[0].Content);
     Eq(2, svc.TicketsRemaining);
     Eq(0, svc.Usage.Unlocks.Count);
     Eq(0, svc.Usage.UnlockGrants.Count);
@@ -996,7 +996,7 @@ Test("multi-round negotiation: reject, counter-offer, accept; ticket only on acc
     Eq("user", history2[0].Role);
     Eq("assistant", history2[1].Role);
     Eq("user", history2[2].Role);
-    Eq("再玩一会", history2[0].Content);
+    Eq("想再玩一会游戏，5 分钟", history2[0].Content);
     True(history2[1].Content.Contains("不够具体"));
     Eq("要查明天要交的报告里的一段资料，能给 10 分钟吗？", history2[2].Content);
     Eq(2, svc.TicketsRemaining);
@@ -1111,7 +1111,7 @@ Test("negotiation unavailable: fail-closed without consuming a round; fallback p
     for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
     svc.StartUnlock("site:youtube.com");
 
-    var n1 = svc.NegotiateAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    var n1 = svc.NegotiateAsync("site:youtube.com", "要查报告资料，大概 10 分钟。").GetAwaiter().GetResult();
     False(n1.Success);
     True(n1.Error!.Contains("AI 审核暂时不可用"));
     True(n1.Error!.Contains("未扣券"));
@@ -1125,7 +1125,7 @@ Test("negotiation unavailable: fail-closed without consuming a round; fallback p
     False(svc.GetSiteDecision("youtube.com").Allowed);
 
     svc.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
-    var n2 = svc.NegotiateAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
+    var n2 = svc.NegotiateAsync("site:youtube.com", "要查报告资料，大概 10 分钟。").GetAwaiter().GetResult();
     True(n2.Success);
     True(n2.HasOffer);
     Eq(15, n2.OfferedMinutes); // fixed fallback uses the configured cap/default
@@ -1162,7 +1162,7 @@ Test("starting a new unlock attempt resets the negotiation history and invalidat
     EnableSite(svc, "youtube.com", "YouTube", 1);
     for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
     svc.StartUnlock("site:youtube.com");
-    var first = svc.NegotiateAsync("site:youtube.com", "第一次协商：要查一条资料").GetAwaiter().GetResult();
+    var first = svc.NegotiateAsync("site:youtube.com", "第一次协商：要查一条资料，需要 5 分钟").GetAwaiter().GetResult();
     True(first.Success);
     Eq(1, first.Round);
     Eq(5, first.OfferedMinutes);
@@ -1399,6 +1399,285 @@ Test("daily quota warning threshold fires at 80% and only below the hard limit",
     False(RuleEvaluator.IsQuotaNearingLimit(5000, 0));
     False(RuleEvaluator.IsQuotaNearingLimit(500, 10, 90));
     True(RuleEvaluator.IsQuotaNearingLimit(540, 10, 90));
+});
+
+Test("negotiation request pre-check requires both a reason and a requested duration", () =>
+{
+    True(NegotiationRequestValidator.Validate("要查课程资料，需要 10 分钟。").Valid);
+    True(NegotiationRequestValidator.Validate("I need to check a formula for my assignment. One minute is enough.").Valid);
+    True(NegotiationRequestValidator.Validate("要查课程资料，大概半小时。").Valid);
+
+    var noTime = NegotiationRequestValidator.Validate("要查课程资料");
+    False(noTime.Valid);
+    True(noTime.Error.Contains("时间"));
+
+    var noReason = NegotiationRequestValidator.Validate("给我 10 分钟");
+    False(noReason.Valid);
+    True(noReason.Error.Contains("理由"));
+
+    // "十分感谢" is gratitude, not a duration: only a reason is present.
+    var gratitude = NegotiationRequestValidator.Validate("十分感谢，帮我查一下课程资料");
+    False(gratitude.Valid);
+    True(gratitude.Error.Contains("时间"));
+
+    // A bare duration is not a reason even on a follow-up turn.
+    False(NegotiationRequestValidator.Validate("那 5 分钟行吗？", new[] { "给我 10 分钟" }).Valid);
+    // An earlier user turn already gave the reason, so a follow-up may only re-state the duration.
+    True(NegotiationRequestValidator.Validate("那 5 分钟行吗？", new[] { "要查课程资料，先给 10 分钟行吗？" }).Valid);
+    // No prior reason and none in the current message: invalid.
+    False(NegotiationRequestValidator.Validate("那 5 分钟行吗？").Valid);
+    // Empty message is invalid and asks for both parts.
+    var empty = NegotiationRequestValidator.Validate("   ");
+    False(empty.Valid);
+    True(empty.Error.Contains("理由") && empty.Error.Contains("时间"));
+});
+
+Test("negotiation pre-check rejects invalid requests without calling the AI, spending a round or losing an offer", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("可以给 6 分钟。", minutes: 6));
+    var svc = NewService(clock, "negotiation-precheck", judge);
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    True(svc.StartUnlock("site:youtube.com").Success);
+
+    // Missing reason: a bare duration on the first turn is rejected locally and never reaches the AI.
+    var noReason = svc.NegotiateAsync("site:youtube.com", "给我 5 分钟").GetAwaiter().GetResult();
+    False(noReason.Success);
+    True(noReason.Error!.Contains("理由"));
+    Eq(0, noReason.Round);
+    False(noReason.HasOffer);
+    Eq(2, noReason.TicketsRemaining);
+    Eq(0, judge.Calls.Count);
+
+    // round 1: valid -> offer of 6 minutes, no ticket spent
+    var first = svc.NegotiateAsync("site:youtube.com", "要查明天要交的报告里的资料，先给 10 分钟行吗？").GetAwaiter().GetResult();
+    True(first.Success);
+    True(first.HasOffer);
+    Eq(6, first.OfferedMinutes);
+    Eq(1, first.Round);
+    Eq(1, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+
+    // Missing duration: not sent to AI, round counter unchanged, existing offer kept.
+    var noTime = svc.NegotiateAsync("site:youtube.com", "就再让我查一下资料").GetAwaiter().GetResult();
+    False(noTime.Success);
+    True(noTime.Error!.Contains("时间"));
+    Eq(1, noTime.Round);
+    True(noTime.HasOffer);
+    Eq(6, noTime.OfferedMinutes);
+    Eq("可以给 6 分钟。", noTime.AiComment);
+    True(noTime.AiChecked);
+    Eq(2, noTime.TicketsRemaining);
+    Eq(1, judge.Calls.Count);
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.Unlocks.Count);
+
+    // The unchanged offer can still be accepted after the invalid turns.
+    var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
+    True(accepted.Success);
+    Eq(6, accepted.DurationMinutes);
+    Eq(1, accepted.TicketsRemaining);
+    Eq(1, judge.Calls.Count);
+});
+
+Test("service group merges app and website usage and uses the strictest enabled limit", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "service-group");
+    EnableApp(svc, "bilibili.exe", 10);
+    EnableSite(svc, "bilibili.com", "哔哩哔哩", 3);
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.AppRules.Where(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe")) { r.ServiceGroup = " bilibili "; r.DisplayName = "哔哩哔哩"; }
+        foreach (var r in c.SiteRules.Where(r => RuleEvaluator.NormalizeDomain(r.Domain) == "bilibili.com")) r.ServiceGroup = "BiliBili";
+    });
+    for (var i = 0; i < 6; i++) svc.HeartbeatSite("bilibili.com", 5); // 30 s website
+    for (var i = 0; i < 3; i++) svc.RecordAppTick("bilibili.exe", 5); // 15 s desktop client
+
+    var cfg = svc.Config;
+    var usage = svc.Usage;
+    Eq("bilibili", cfg.AppRules.Single(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe").ServiceGroup); // trimmed on save
+    Eq("group:bilibili", RuleEvaluator.GrantKey(cfg, "site:bilibili.com"));
+    Eq("group:bilibili", RuleEvaluator.GrantKey(cfg, "app:bilibili.exe"));
+    Eq(45, RuleEvaluator.GetCombinedUsedSeconds(cfg, usage, "app:bilibili.exe"));
+    Eq(45, RuleEvaluator.GetCombinedUsedSeconds(cfg, usage, "site:bilibili.com"));
+    Eq(3, RuleEvaluator.GetEffectiveLimitMinutes(cfg, "app:bilibili.exe")); // strictest: site 3 min < app 10 min
+    Eq(3, RuleEvaluator.GetEffectiveLimitMinutes(cfg, "site:bilibili.com"));
+
+    var app = RuleEvaluator.EvaluateApp(cfg, usage, "bilibili.exe", clock.Now);
+    var site = RuleEvaluator.EvaluateSite(cfg, usage, "www.bilibili.com", clock.Now);
+    Eq(45, app.UsedSeconds);
+    Eq(45, site.UsedSeconds);
+    Eq(180, app.LimitSeconds);
+    Eq(180, site.LimitSeconds);
+    True(app.Allowed && site.Allowed);
+
+    svc.UpdateConfig(c => c.ServiceCategories["group:bilibili"] = "娱乐");
+    var row = RuleEvaluator.BuildServiceUsage(svc.Config, svc.Usage).Single(r => r.ServiceId == "group:bilibili");
+    Eq(45, row.UsedSeconds);
+    Eq(3, row.LimitMinutes);
+    Eq("哔哩哔哩", row.Name);
+    Eq("应用 + 网站", row.KindLabel);
+    Eq("bilibili", row.GroupKey);
+    Eq("娱乐", row.Category);
+    True(row.HasAppRule && row.HasSiteRule && row.Enabled);
+
+    // A disabled member's limit does not tighten the group; unlimited members alone mean unlimited.
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.SiteRules.Where(r => RuleEvaluator.NormalizeDomain(r.Domain) == "bilibili.com")) r.Enabled = false;
+        foreach (var r in c.AppRules.Where(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe")) r.DailyLimitMinutes = 0;
+    });
+    Eq(0, RuleEvaluator.GetEffectiveLimitMinutes(svc.Config, "site:bilibili.com"));
+    Eq(0, RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bilibili.exe", clock.Now).LimitSeconds);
+
+    // Clearing the group restores independent accounting and limits.
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.AppRules)
+        {
+            r.ServiceGroup = "";
+            if (RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe") r.DailyLimitMinutes = 10;
+        }
+        foreach (var r in c.SiteRules)
+        {
+            r.ServiceGroup = "";
+            if (RuleEvaluator.NormalizeDomain(r.Domain) == "bilibili.com") { r.Enabled = true; r.DailyLimitMinutes = 3; }
+        }
+    });
+    var independentApp = RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bilibili.exe", clock.Now);
+    var independentSite = RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "bilibili.com", clock.Now);
+    Eq(15, independentApp.UsedSeconds);
+    Eq(600, independentApp.LimitSeconds);
+    Eq(30, independentSite.UsedSeconds);
+    Eq(180, independentSite.LimitSeconds);
+    var independent = RuleEvaluator.BuildServiceUsage(svc.Config, svc.Usage);
+    True(independent.Any(r => r.ServiceId == "app:bilibili.exe" && r.UsedSeconds == 15));
+    True(independent.Any(r => r.ServiceId == "site:bilibili.com" && r.UsedSeconds == 30));
+    False(independent.Any(r => r.ServiceId == "group:bilibili"));
+});
+
+Test("unlocking one member of a service group lifts the whole group and the shared grant expires together", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "service-group-unlock");
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 2; c.UnlockDurationMinutes = 10; });
+    EnableApp(svc, "bilibili.exe", 1);
+    EnableSite(svc, "bilibili.com", "哔哩哔哩", 1);
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.AppRules.Where(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "bilibili.exe")) { r.ServiceGroup = "bilibili"; r.DisplayName = "哔哩哔哩"; }
+        foreach (var r in c.SiteRules.Where(r => RuleEvaluator.NormalizeDomain(r.Domain) == "bilibili.com")) r.ServiceGroup = "bilibili";
+    });
+    for (var i = 0; i < 12; i++) svc.RecordAppTick("bilibili.exe", 5); // 60 s exhausts the shared 1-minute quota
+    False(svc.GetAppDecision("bilibili.exe").Allowed);
+    False(svc.GetSiteDecision("bilibili.com").Allowed);
+    Eq(DecisionCode.LimitReached, svc.GetSiteDecision("bilibili.com").Code);
+
+    True(svc.StartUnlock("app:bilibili.exe").Success);
+    var unlocked = svc.CompleteUnlockWithoutAi("app:bilibili.exe", "要查一段课程视频里的答案，5 分钟够用。");
+    True(unlocked.Success);
+    var siteDuring = svc.GetSiteDecision("bilibili.com");
+    True(siteDuring.Allowed);
+    True(siteDuring.ActiveUnlock);
+    Eq(60, siteDuring.UsedSeconds);
+    True(svc.GetAppDecision("bilibili.exe").Allowed);
+    Eq(1, svc.Usage.UnlockGrants.Count);
+    True(svc.Usage.UnlockGrants.ContainsKey("group:bilibili"));
+    var active = svc.ActiveUnlockGrants();
+    Eq(1, active.Count);
+    Eq("group:bilibili", active[0].Target);
+    Eq("哔哩哔哩", RuleEvaluator.ServiceNameForGrant(svc.Config, active[0].Target));
+    Eq(clock.Now.AddMinutes(10), active[0].Until);
+
+    clock.Now = clock.Now.AddMinutes(10);
+    False(svc.GetSiteDecision("bilibili.com").Allowed);
+    False(svc.GetAppDecision("bilibili.exe").Allowed);
+    Eq(0, svc.ActiveUnlockGrants().Count);
+});
+
+Test("daily usage report includes unregulated apps and sites, and sanitizes categories and groups", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "usage-report");
+    svc.UpdateConfig(c =>
+    {
+        c.UsageCategories = new List<string> { " 学习 ", "工作", "学习", "", "娱乐", "  " };
+        c.ServiceCategories = new Dictionary<string, string>
+        {
+            ["app:study.exe"] = " 学习 ",
+            ["group:study"] = "学习",
+            ["app:blank.exe"] = "   ",
+            [" site:example.com "] = "娱乐",
+        };
+    });
+    EnableApp(svc, "study.exe", 30);
+    svc.UpdateConfig(c =>
+    {
+        foreach (var r in c.AppRules.Where(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "study.exe")) r.ServiceGroup = "  Study  ";
+    });
+    var cfg = svc.Config;
+    var studyRule = cfg.AppRules.Single(r => RuleEvaluator.NormalizeProcessName(r.ProcessName) == "study.exe");
+    Eq(3, cfg.UsageCategories.Count); // trimmed + de-duplicated, defaults not needed
+    Eq("学习", cfg.UsageCategories[0]);
+    Eq(3, cfg.ServiceCategories.Count); // blank mapping removed, key trimmed
+    True(cfg.ServiceCategories.ContainsKey("site:example.com"));
+    Eq("Study", studyRule.ServiceGroup);
+    Eq("group:study", RuleEvaluator.ServiceId(cfg, "app:study.exe"));
+
+    svc.Usage.AppSeconds["notepad.exe"] = 12;
+    svc.Usage.AppSeconds["anchor.exe"] = 99;
+    svc.Usage.SiteSeconds["example.com"] = 20;
+    svc.Usage.SiteSeconds["forum.example.com"] = 15;
+    var rows = RuleEvaluator.BuildServiceUsage(svc.Config, svc.Usage);
+
+    var notepad = rows.Single(r => r.ServiceId == "app:notepad.exe");
+    Eq(12, notepad.UsedSeconds);
+    False(notepad.HasAppRule || notepad.HasSiteRule);
+    Eq(0, notepad.LimitMinutes);
+    Eq("", notepad.Category);
+    False(rows.Any(r => r.ServiceId == "app:anchor.exe")); // Anchor's own time is never reported
+
+    var forum = rows.Single(r => r.ServiceId == "site:forum.example.com");
+    Eq(15, forum.UsedSeconds);
+    False(forum.HasSiteRule);
+    Eq("网站", forum.KindLabel);
+
+    var example = rows.Single(r => r.ServiceId == "site:example.com");
+    Eq(20, example.UsedSeconds);
+    Eq("娱乐", example.Category);
+    False(example.HasSiteRule);
+
+    var study = rows.Single(r => r.ServiceId == "group:study");
+    True(study.HasAppRule && study.Enabled);
+    Eq(30, study.LimitMinutes);
+    Eq("学习", study.Category);
+
+    // Blank category list falls back to the built-in defaults.
+    svc.UpdateConfig(c => c.UsageCategories = new List<string> { " ", "" });
+    True(svc.Config.UsageCategories.SequenceEqual(new[] { "学习", "工作", "娱乐", "社交", "游戏", "其他" }));
+});
+
+Test("final three-minute quota reminder boundary", () =>
+{
+    // 30-minute limit: remaining 3:01 (used 26:59) is too early; remaining 3:00 (used 27:00) is due.
+    False(RuleEvaluator.IsQuotaFinalStretch(1619, 30));
+    True(RuleEvaluator.IsQuotaFinalStretch(1620, 30));
+    True(RuleEvaluator.IsQuotaFinalStretch(1799, 30));
+    // At/over 100% the normal block takes over and no "final stretch" reminder is due.
+    False(RuleEvaluator.IsQuotaFinalStretch(1800, 30));
+    False(RuleEvaluator.IsQuotaFinalStretch(1801, 30));
+    // Very short quotas (under 3 minutes) become due as soon as any time is used, but never at zero.
+    False(RuleEvaluator.IsQuotaFinalStretch(0, 1));
+    True(RuleEvaluator.IsQuotaFinalStretch(5, 1));
+    True(RuleEvaluator.IsQuotaFinalStretch(5, 3));
+    // Unlimited or invalid input never fires.
+    False(RuleEvaluator.IsQuotaFinalStretch(300, 0));
+    False(RuleEvaluator.IsQuotaFinalStretch(-5, 30));
 });
 
 // ---------- runner ----------

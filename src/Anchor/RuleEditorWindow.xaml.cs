@@ -16,6 +16,7 @@ public partial class RuleEditorWindow : Window
     private readonly string _initialTarget = "";
     private readonly string _initialLimit = "60";
     private readonly string _initialWindows = "";
+    private readonly string _initialServiceGroup = "";
 
     public AppRule? ResultApp { get; private set; }
     public SiteRule? ResultSite { get; private set; }
@@ -54,6 +55,7 @@ public partial class RuleEditorWindow : Window
             _initialTarget = RuleEvaluator.NormalizeProcessName(_existingApp.ProcessName);
             _initialLimit = _existingApp.DailyLimitMinutes.ToString();
             _initialWindows = FormatWindows(_existingApp.BlockedWindows);
+            _initialServiceGroup = _existingApp.ServiceGroup ?? "";
         }
         else if (_existingSite is not null)
         {
@@ -61,6 +63,7 @@ public partial class RuleEditorWindow : Window
             _initialTarget = RuleEvaluator.NormalizeDomain(_existingSite.Domain);
             _initialLimit = _existingSite.DailyLimitMinutes.ToString();
             _initialWindows = FormatWindows(_existingSite.BlockedWindows);
+            _initialServiceGroup = _existingSite.ServiceGroup ?? "";
         }
         else
         {
@@ -76,6 +79,7 @@ public partial class RuleEditorWindow : Window
             TargetBox.Text = _initialTarget;
             LimitBox.Text = _initialLimit;
             WindowsBox.Text = _initialWindows;
+            ServiceGroupBox.Text = _initialServiceGroup;
         };
     }
 
@@ -108,6 +112,8 @@ public partial class RuleEditorWindow : Window
         var display = NameBox.Text.Trim();
         if (display.Length == 0) display = normalizedTarget;
         if (display.Length > 40) display = display[..40];
+        var serviceGroup = (ServiceGroupBox.Text ?? "").Trim();
+        if (serviceGroup.Length > 40) serviceGroup = serviceGroup[..40];
         var limit = int.Parse(LimitBox.Text.Trim(), CultureInfo.InvariantCulture);
 
         if (_isSite)
@@ -120,6 +126,7 @@ public partial class RuleEditorWindow : Window
                 Enabled = _existingSite?.Enabled ?? true,
                 DailyLimitMinutes = limit,
                 BlockedWindows = windows,
+                ServiceGroup = serviceGroup,
             };
             ResultApp = null;
         }
@@ -133,6 +140,7 @@ public partial class RuleEditorWindow : Window
                 Enabled = _existingApp?.Enabled ?? true,
                 DailyLimitMinutes = limit,
                 BlockedWindows = windows,
+                ServiceGroup = serviceGroup,
             };
             ResultSite = null;
         }

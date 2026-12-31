@@ -16,6 +16,8 @@ public sealed class AppRule
     /// <summary>0 means no daily quota.</summary>
     public int DailyLimitMinutes { get; set; } = 60;
     public List<TimeWindow> BlockedWindows { get; set; } = new();
+    /// <summary>Optional service group shared with other app/site rules (e.g. "bilibili" for app + website).</summary>
+    public string ServiceGroup { get; set; } = "";
 }
 
 public sealed class SiteRule
@@ -27,6 +29,8 @@ public sealed class SiteRule
     /// <summary>0 means no daily quota.</summary>
     public int DailyLimitMinutes { get; set; } = 30;
     public List<TimeWindow> BlockedWindows { get; set; } = new();
+    /// <summary>Optional service group shared with other app/site rules (e.g. "bilibili" for app + website).</summary>
+    public string ServiceGroup { get; set; } = "";
 }
 
 /// <summary>Optional AI gate for unlock requests. Disabled by default; when enabled, reasons are sent to the configured endpoint.</summary>
@@ -72,6 +76,10 @@ public sealed class AnchorConfig
     public int UnlockReminderSeconds { get; set; } = 60;
     /// <summary>Play a short system beep together with tray reminder balloons.</summary>
     public bool ReminderSound { get; set; }
+    /// <summary>User-editable categories available on the daily usage list; empty/blank entries are ignored.</summary>
+    public List<string> UsageCategories { get; set; } = new() { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
+    /// <summary>Service id (app:foo.exe / site:example.com / group:foo) → category name. Categories are optional.</summary>
+    public Dictionary<string, string> ServiceCategories { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public AiJudgeConfig Ai { get; set; } = new();
     public NightLockConfig NightLock { get; set; } = new();
 
@@ -169,6 +177,24 @@ public sealed class RuleDecision
     public int RemainingSeconds { get; init; } = -1;
     public bool ActiveUnlock { get; init; }
     public DateTime? UnlockUntil { get; init; }
+}
+
+/// <summary>One merged daily-usage row: an app, a site, or an explicit service group combining both.</summary>
+public sealed class ServiceUsageInfo
+{
+    /// <summary>Stable key for categories: app:foo.exe / site:example.com / group:foo.</summary>
+    public string ServiceId { get; init; } = "";
+    public string Name { get; init; } = "";
+    /// <summary>"应用" / "网站" / "应用 + 网站".</summary>
+    public string KindLabel { get; init; } = "";
+    public string GroupKey { get; init; } = "";
+    public bool HasAppRule { get; init; }
+    public bool HasSiteRule { get; init; }
+    public bool Enabled { get; init; }
+    public int UsedSeconds { get; init; }
+    /// <summary>Effective daily limit; 0 = unlimited / not configured.</summary>
+    public int LimitMinutes { get; init; }
+    public string Category { get; init; } = "";
 }
 
 public sealed class UnlockStartResult

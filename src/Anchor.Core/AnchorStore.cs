@@ -84,6 +84,7 @@ public sealed class AnchorStore
             config.Ai.MaxRounds = Math.Clamp(config.Ai.MaxRounds, 1, 10);
             config.NightLock ??= new NightLockConfig();
             RuleEvaluator.SanitizeNightLock(config.NightLock);
+            RuleEvaluator.SanitizeServiceConfig(config);
             return config;
         }
         catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException)

@@ -40,7 +40,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.1.0", h.GetProperty("version").GetString());
+    Eq("0.2.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -279,7 +279,7 @@ Test("HTTP multi-round AI negotiation: reject, counter-offer, accept; ticket onl
     Eq(5, start.GetProperty("maxRounds").GetInt32());
 
     // Round 1: refusal is a valid negotiation reply: no ticket, no grant, no unlock.
-    var refused = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "再玩一会" })));
+    var refused = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "想再玩一会游戏，5 分钟" })));
     True(refused.GetProperty("success").GetBoolean());
     False(refused.GetProperty("hasOffer").GetBoolean());
     Eq(0, refused.GetProperty("offeredMinutes").GetInt32());
@@ -361,6 +361,68 @@ Test("HTTP multi-round AI negotiation: reject, counter-offer, accept; ticket onl
     Eq(3, judge.Calls.Count);
 });
 
+Test("HTTP negotiation rejects requests missing a reason or duration before calling AI", async () =>
+{
+    var judge = new ScriptedJudge();
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 5, Comment = "可以给 5 分钟。", Model = "fake-model" });
+    using var f = new ApiFixture("ai-http-invalid", judge);
+    EnableHttpAi(f.Service);
+    EnableSite(f.Service, "youtube.com", 1);
+    for (var i = 0; i < 12; i++)
+        await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
+    await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" }));
+
+    // Missing duration: rejected locally, AI never called, round counter untouched.
+    var noDuration = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料" })));
+    False(noDuration.GetProperty("success").GetBoolean());
+    True(noDuration.GetProperty("error").GetString()!.Contains("时间"));
+    Eq(0, noDuration.GetProperty("round").GetInt32());
+    False(noDuration.GetProperty("hasOffer").GetBoolean());
+    Eq(0, judge.Calls.Count);
+
+    // Missing reason: a bare duration is not a request either.
+    var noReason = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "给我 10 分钟" })));
+    False(noReason.GetProperty("success").GetBoolean());
+    True(noReason.GetProperty("error").GetString()!.Contains("理由"));
+    Eq(0, noReason.GetProperty("round").GetInt32());
+    Eq(0, judge.Calls.Count);
+    Eq(2, f.Service.TicketsRemaining);
+    False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // Complete request: reaches the AI and creates the first offer without spending a ticket.
+    var valid = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查一条课程资料，需要 5 分钟。" })));
+    True(valid.GetProperty("success").GetBoolean());
+    True(valid.GetProperty("hasOffer").GetBoolean());
+    Eq(5, valid.GetProperty("offeredMinutes").GetInt32());
+    Eq(1, valid.GetProperty("round").GetInt32());
+    Eq(1, judge.Calls.Count);
+
+    // Follow-up that only states a new duration is fine: an earlier user message already gave the reason.
+    judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 3, Comment = "最多 3 分钟。", Model = "fake-model" });
+    var followUp = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "那 3 分钟行吗？" })));
+    True(followUp.GetProperty("success").GetBoolean());
+    True(followUp.GetProperty("hasOffer").GetBoolean());
+    Eq(3, followUp.GetProperty("offeredMinutes").GetInt32());
+    Eq(2, followUp.GetProperty("round").GetInt32());
+    Eq(2, judge.Calls.Count);
+
+    // Another invalid message keeps the existing offer, round and tickets unchanged and never reaches the AI.
+    var invalidAgain = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "就再让我用一下" })));
+    False(invalidAgain.GetProperty("success").GetBoolean());
+    True(invalidAgain.GetProperty("error").GetString()!.Contains("时间"));
+    Eq(2, invalidAgain.GetProperty("round").GetInt32());
+    True(invalidAgain.GetProperty("hasOffer").GetBoolean());
+    Eq(3, invalidAgain.GetProperty("offeredMinutes").GetInt32());
+    Eq(2, judge.Calls.Count);
+    Eq(2, f.Service.TicketsRemaining);
+
+    var accepted = await ReadJson(await f.Client.PostAsync("/api/unlock/accept", Json(new { target = "site:youtube.com" })));
+    True(accepted.GetProperty("success").GetBoolean());
+    Eq(3, accepted.GetProperty("durationMinutes").GetInt32());
+    Eq(1, accepted.GetProperty("ticketsRemaining").GetInt32());
+    Eq(2, judge.Calls.Count);
+});
+
 Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the cap and unlocks only after accept", async () =>
 {
     var judge = new ScriptedJudge();
@@ -372,7 +434,7 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
         await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }));
     await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" }));
 
-    var failed = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料" })));
+    var failed = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料，大概 10 分钟。" })));
     False(failed.GetProperty("success").GetBoolean());
     True(failed.GetProperty("error").GetString()!.Contains("AI 审核暂时不可用"));
     True(failed.GetProperty("error").GetString()!.Contains("未扣券"));
@@ -385,7 +447,7 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
     Eq(1, judge.Calls.Count);
 
     f.Service.UpdateConfig(c => c.Ai.AllowWhenUnavailable = true);
-    var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料" })));
+    var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料，大概 10 分钟。" })));
     True(fallback.GetProperty("success").GetBoolean());
     True(fallback.GetProperty("hasOffer").GetBoolean());
     Eq(30, fallback.GetProperty("offeredMinutes").GetInt32());

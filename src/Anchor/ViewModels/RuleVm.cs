@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Collections.ObjectModel;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
@@ -182,4 +183,67 @@ public sealed class RunningAppVm
     public string ProcessName { get; init; } = "";
     public string DisplayName { get; init; } = "";
     public string WindowTitle { get; init; } = "";
+}
+
+/// <summary>One row in the overview's daily-usage list. Categories are chosen via the button + context menu.</summary>
+public sealed class UsageVm : INotifyPropertyChanged
+{
+    private string _name = "";
+    private string _kindText = "";
+    private string _timeText = "";
+    private string _category = "未分类";
+
+    public UsageVm(string serviceId, ObservableCollection<string> categories, Action<UsageVm, string>? categoryChanged)
+    {
+        ServiceId = serviceId;
+        Categories = categories;
+        CategoryChanged = categoryChanged;
+    }
+
+    public string ServiceId { get; }
+    public ObservableCollection<string> Categories { get; }
+    public Action<UsageVm, string>? CategoryChanged { get; }
+    public string Name => _name;
+    public string KindText => _kindText;
+    public string TimeText => _timeText;
+    public string CategoryDisplay => string.IsNullOrWhiteSpace(_category) ? "未分类" : _category;
+
+    public string Category
+    {
+        get => _category;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value) ? "未分类" : value;
+            if (_category == next) return;
+            _category = next;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CategoryDisplay));
+            CategoryChanged?.Invoke(this, next);
+        }
+    }
+
+    public void Update(string name, string kindText, int usedSeconds, string category)
+    {
+        if (_name != name) { _name = name; OnPropertyChanged(nameof(Name)); }
+        if (_kindText != kindText) { _kindText = kindText; OnPropertyChanged(nameof(KindText)); }
+        var nextTime = RuleVm.FormatMinutes(usedSeconds);
+        if (_timeText != nextTime) { _timeText = nextTime; OnPropertyChanged(nameof(TimeText)); }
+        var nextCategory = string.IsNullOrWhiteSpace(category) ? "未分类" : category;
+        if (_category != nextCategory)
+        {
+            _category = nextCategory;
+            OnPropertyChanged(nameof(Category));
+            OnPropertyChanged(nameof(CategoryDisplay));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public sealed class CategoryTotalVm
+{
+    public string Name { get; init; } = "";
+    public string TimeText { get; init; } = "";
 }
