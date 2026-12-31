@@ -51,6 +51,13 @@ internal static class UiTour
                     main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + 250);
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05b-settings-usage-categories.png"));
+                    // The per-category manager (rename / delete) sits below the batch text boxes.
+                    main.CategoryManagerList.BringIntoView();
+                    await Task.Delay(250);
+                    var managerY = main.CategoryManagerList.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + managerY - 190);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
                 }
             }
 
@@ -80,6 +87,24 @@ internal static class UiTour
                 await Task.Delay(450);
                 Capture((FrameworkElement)editor.Content, Path.Combine(outDir, "08-rule-editor.png"));
                 editor.Close();
+            }
+
+            // The rename dialog, rendered offscreen with the tour's synthetic category.
+            try
+            {
+                var rename = new CategoryRenameWindow("娱乐", new[] { "娱乐", "学习", "工作", "社交", "游戏", "其他" }, 2, 60)
+                {
+                    ShowInTaskbar = false, ShowActivated = false, WindowStartupLocation = WindowStartupLocation.Manual,
+                    Left = -30000, Top = -30000,
+                };
+                rename.Show();
+                await Task.Delay(400);
+                Capture((FrameworkElement)rename.Content, Path.Combine(outDir, "10-category-rename.png"));
+                rename.Close();
+            }
+            catch (Exception ex)
+            {
+                AppLog.Write("ui tour rename capture failed: " + ex.Message);
             }
 
             // Render the reminder toast offscreen (tour mode never starts the guard, so no real reminders fire).

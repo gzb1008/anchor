@@ -1910,6 +1910,90 @@ Test("history usage reader returns isolated daily snapshots from today and past 
     Eq(0, current.SiteSeconds.Count);
 });
 
+Test("category rename migrates service assignments and daily limits", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.UsageCategories = new List<string> { "学习", "工作", "娱乐" };
+    cfg.ServiceCategories = new Dictionary<string, string>
+    {
+        ["app:a.exe"] = "娱乐", ["site:a.com"] = "娱乐", ["app:b.exe"] = "工作",
+    };
+    cfg.CategoryLimits = new Dictionary<string, int> { ["娱乐"] = 60, ["工作"] = 30 };
+    Eq(2, RuleEvaluator.CountCategoryServices(cfg, "娱乐"));
+
+    True(RuleEvaluator.TryRenameCategory(cfg, " 娱乐 ", " 休闲 ", out var error));
+    Eq("", error);
+    Eq("休闲", cfg.ServiceCategories["app:a.exe"]);
+    Eq("休闲", cfg.ServiceCategories["site:a.com"]);
+    Eq("工作", cfg.ServiceCategories["app:b.exe"]);
+    Eq(2, cfg.UsageCategories.IndexOf("休闲")); // list position is preserved
+    False(cfg.UsageCategories.Contains("娱乐"));
+    Eq(2, RuleEvaluator.CountCategoryServices(cfg, "休闲"));
+    Eq(60, RuleEvaluator.GetCategoryLimitMinutes(cfg, "休闲"));
+    Eq(0, RuleEvaluator.GetCategoryLimitMinutes(cfg, "娱乐"));
+    Eq(30, RuleEvaluator.GetCategoryLimitMinutes(cfg, "工作"));
+    False(cfg.CategoryLimits.Keys.Any(k => k == "娱乐"));
+
+    // Every validation failure leaves the config untouched.
+    False(RuleEvaluator.TryRenameCategory(cfg, "休闲", "  ", out error));
+    True(error.Contains("不能为空"));
+    False(RuleEvaluator.TryRenameCategory(cfg, "休闲", "未分类", out error));
+    True(error.Contains("未分类"));
+    False(RuleEvaluator.TryRenameCategory(cfg, "休闲", "工作", out error));
+    True(error.Contains("已经有"));
+    False(RuleEvaluator.TryRenameCategory(cfg, "休闲", "休闲", out error));
+    True(error.Contains("一样"));
+    False(RuleEvaluator.TryRenameCategory(cfg, "不存在", "新名", out error));
+    True(error.Contains("找不到"));
+    False(RuleEvaluator.TryRenameCategory(cfg, "休闲", new string('长', 31), out error));
+    True(error.Contains("30"));
+    Eq("休闲", cfg.ServiceCategories["app:a.exe"]);
+    Eq(60, RuleEvaluator.GetCategoryLimitMinutes(cfg, "休闲"));
+    True(cfg.UsageCategories.SequenceEqual(new[] { "学习", "工作", "休闲" }));
+
+    RuleEvaluator.SanitizeServiceConfig(cfg);
+    Eq(2, RuleEvaluator.CountCategoryServices(cfg, "休闲"));
+    Eq(60, RuleEvaluator.GetCategoryLimitMinutes(cfg, "休闲"));
+});
+
+Test("category delete moves assigned services to unclassified and protects the last category", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.UsageCategories = new List<string> { "学习", "娱乐", "最后一个" };
+    cfg.ServiceCategories = new Dictionary<string, string>
+    {
+        ["app:a.exe"] = "娱乐", ["site:a.com"] = "娱乐", ["app:b.exe"] = "学习",
+    };
+    cfg.CategoryLimits = new Dictionary<string, int> { ["娱乐"] = 60, ["学习"] = 30 };
+
+    True(RuleEvaluator.TryDeleteCategory(cfg, "娱乐", out var affected, out var error));
+    Eq("", error);
+    Eq(2, affected);
+    Eq(0, RuleEvaluator.CountCategoryServices(cfg, "娱乐"));
+    Eq(0, RuleEvaluator.GetCategoryLimitMinutes(cfg, "娱乐"));
+    False(cfg.ServiceCategories.ContainsKey("app:a.exe"));
+    False(cfg.ServiceCategories.ContainsKey("site:a.com"));
+    Eq("学习", cfg.ServiceCategories["app:b.exe"]);
+    Eq(30, RuleEvaluator.GetCategoryLimitMinutes(cfg, "学习"));
+    True(cfg.UsageCategories.SequenceEqual(new[] { "学习", "最后一个" }));
+
+    False(RuleEvaluator.TryDeleteCategory(cfg, "不存在", out affected, out error));
+    True(error.Contains("找不到"));
+    False(RuleEvaluator.TryDeleteCategory(cfg, "未分类", out affected, out error));
+    True(error.Contains("不能删除"));
+
+    // The last category in the list is protected; the config stays unchanged.
+    cfg.UsageCategories = new List<string> { "最后一个" };
+    False(RuleEvaluator.TryDeleteCategory(cfg, "最后一个", out affected, out error));
+    True(error.Contains("至少"));
+    Eq(1, cfg.UsageCategories.Count);
+    Eq("最后一个", cfg.UsageCategories[0]);
+
+    RuleEvaluator.SanitizeServiceConfig(cfg);
+    Eq(1, cfg.ServiceCategories.Count); // only app:b.exe -> 学习 remains; rules are untouched
+    Eq("学习", cfg.ServiceCategories["app:b.exe"]);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

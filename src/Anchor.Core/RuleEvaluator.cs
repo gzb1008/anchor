@@ -193,6 +193,96 @@ public static class RuleEvaluator
             .Sum(r => r.UsedSeconds);
     }
 
+    private static bool SameCategoryName(string? a, string? b)
+        => string.Equals((a ?? "").Trim(), (b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
+
+    public static int CountCategoryServices(AnchorConfig config, string? category)
+    {
+        var name = (category ?? "").Trim();
+        if (name.Length == 0 || name == "未分类" || config.ServiceCategories is null) return 0;
+        return config.ServiceCategories.Values.Count(v => SameCategoryName(v, name));
+    }
+
+    /// <summary>
+    /// Renames a category across the category list, every service assignment and its daily total limit.
+    /// The operation is validated completely before anything is changed, so a failure leaves the config untouched.
+    /// </summary>
+    public static bool TryRenameCategory(AnchorConfig config, string? oldNameRaw, string? newNameRaw, out string error)
+    {
+        error = "";
+        config.UsageCategories ??= new List<string>();
+        config.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        config.CategoryLimits ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var oldName = (oldNameRaw ?? "").Trim();
+        var newName = (newNameRaw ?? "").Trim();
+        if (oldName.Length == 0 || oldName == "未分类") { error = "找不到要改名的分类。"; return false; }
+        if (newName.Length == 0) { error = "分类名不能为空。"; return false; }
+        if (newName.Length > 30) { error = "分类名最多 30 个字。"; return false; }
+        if (newName == "未分类") { error = "“未分类”是保留名称，不能用作分类名。"; return false; }
+
+        var inList = config.UsageCategories.Any(c => SameCategoryName(c, oldName));
+        var inUse = config.ServiceCategories.Values.Any(v => SameCategoryName(v, oldName));
+        var limitKey = config.CategoryLimits.Keys.FirstOrDefault(k => SameCategoryName(k, oldName));
+        if (!inList && !inUse && limitKey is null) { error = $"找不到名为「{oldName}」的分类。"; return false; }
+        if (SameCategoryName(oldName, newName)) { error = "新的分类名和原来一样。"; return false; }
+        if (config.UsageCategories.Any(c => SameCategoryName(c, newName))
+            || config.CategoryLimits.Keys.Any(k => SameCategoryName(k, newName))
+            || config.ServiceCategories.Values.Any(v => SameCategoryName(v, newName)))
+        {
+            error = $"已经有名为「{newName}」的分类了，请换一个名字，或先删除/合并旧分类。";
+            return false;
+        }
+
+        var replaced = false;
+        for (var i = 0; i < config.UsageCategories.Count; i++)
+        {
+            if (!SameCategoryName(config.UsageCategories[i], oldName)) continue;
+            config.UsageCategories[i] = newName;
+            replaced = true;
+        }
+        if (!replaced && config.UsageCategories.Count < 30) config.UsageCategories.Add(newName);
+        foreach (var key in config.ServiceCategories.Keys.ToList())
+            if (SameCategoryName(config.ServiceCategories[key], oldName))
+                config.ServiceCategories[key] = newName;
+        if (limitKey is not null)
+        {
+            var limit = config.CategoryLimits[limitKey];
+            config.CategoryLimits.Remove(limitKey);
+            config.CategoryLimits[newName] = limit;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes a category and moves its services back to 未分类 (their rules are untouched). The last remaining
+    /// category in the category list is protected so the category menu never ends up empty.
+    /// </summary>
+    public static bool TryDeleteCategory(AnchorConfig config, string? categoryRaw, out int affectedServices, out string error)
+    {
+        affectedServices = 0;
+        error = "";
+        config.UsageCategories ??= new List<string>();
+        config.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        config.CategoryLimits ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var name = (categoryRaw ?? "").Trim();
+        if (name.Length == 0 || name == "未分类") { error = "“未分类”不能删除。"; return false; }
+        var inList = config.UsageCategories.Any(c => SameCategoryName(c, name));
+        var serviceKeys = config.ServiceCategories.Keys.Where(k => SameCategoryName(config.ServiceCategories[k], name)).ToList();
+        var limitKey = config.CategoryLimits.Keys.FirstOrDefault(k => SameCategoryName(k, name));
+        if (!inList && serviceKeys.Count == 0 && limitKey is null) { error = $"找不到名为「{name}」的分类。"; return false; }
+        var remaining = config.UsageCategories.Where(c => !SameCategoryName(c, name)).ToList();
+        if (inList && remaining.Count == 0)
+        {
+            error = "至少要保留一个分类（可以改名，但不能删掉列表里的最后一个分类）。";
+            return false;
+        }
+        config.UsageCategories = remaining;
+        foreach (var key in serviceKeys) config.ServiceCategories.Remove(key);
+        if (limitKey is not null) config.CategoryLimits.Remove(limitKey);
+        affectedServices = serviceKeys.Count;
+        return true;
+    }
+
     /// <summary>Today's usage per category (including 未分类) with shared limits, largest usage first — for totals and quota reminders.</summary>
     public static List<CategoryUsageInfo> BuildCategoryUsage(AnchorConfig config, DailyUsage usage)
     {

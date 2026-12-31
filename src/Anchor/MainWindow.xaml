@@ -86,7 +86,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.4.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.5.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -878,6 +878,35 @@
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存分类与限额" Click="SaveUsageCategories_Click"/>
                                         <TextBlock x:Name="UsageCategoriesSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
                                     </StackPanel>
+                                    <Border Height="1" Background="{StaticResource BorderSoftBrush}" Margin="0,18,0,0"/>
+                                    <TextBlock Text="分类管理" Style="{StaticResource FieldLabel}" Margin="0,16,0,0"/>
+                                    <TextBlock Text="在这里可以单独改名或删除已保存的分类：改名会同步迁移归在该分类下的服务和每日总限额；删除前会再确认，服务会回到「未分类」，规则本身不会被删除。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="1,6,0,0" TextWrapping="Wrap"/>
+                                    <Border Background="#111C24" CornerRadius="12" Padding="4" Margin="0,10,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <ItemsControl x:Name="CategoryManagerList">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate DataType="{x:Type vm:CategoryManagerVm}">
+                                                        <Border Background="#16222C" CornerRadius="9" Padding="14,10" Margin="3,3" BorderBrush="#223240" BorderThickness="1">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                    <ColumnDefinition Width="Auto"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis"/>
+                                                                    <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource MutedBrush}" Margin="0,3,0,0"/>
+                                                                </StackPanel>
+                                                                <Button Grid.Column="1" Style="{StaticResource SmallGhostButton}" Content="改名" Margin="10,0,0,0" VerticalAlignment="Center" Click="RenameCategory_Click"/>
+                                                                <Button Grid.Column="2" Style="{StaticResource SmallGhostButton}" Background="#241A20" Foreground="{StaticResource DangerBrush}" Content="删除" Margin="8,0,0,0" VerticalAlignment="Center" Click="DeleteCategory_Click"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </Border>
+                                    <TextBlock x:Name="CategoryManagerEmpty" Visibility="Collapsed" Text="还没有可管理的分类。保存上面的分类后，这里会逐个列出。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="1,10,0,0" TextWrapping="Wrap"/>
                                 </StackPanel>
                             </Border>
 
@@ -991,7 +1020,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.4.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.5.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

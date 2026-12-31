@@ -31,12 +31,14 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<HistoryDayVm> _historyDays = new();
     private readonly ObservableCollection<HistoryServiceVm> _historyServices = new();
     private readonly ObservableCollection<HistoryCategoryVm> _historyCategories = new();
+    private readonly ObservableCollection<CategoryManagerVm> _categoryManagerVms = new();
     private readonly Dictionary<DateTime, DailyUsage?> _historyPastCache = new();
     private DateTime _historyCacheDay = DateTime.MinValue;
     private DateTime? _historySelectedDate;
     private string _historySignature = "";
     private string _historyDetailSignature = "";
     private string _categoryTotalsSignature = "";
+    private string _categoryManagerSignature = "";
     private bool _categoryLimitDirty;
     private bool _loaded;
     private bool _suppressAutoStart;
@@ -61,6 +63,7 @@ public partial class MainWindow : Window
         HistoryDaysList.ItemsSource = _historyDays;
         HistoryServiceList.ItemsSource = _historyServices;
         HistoryCategoryList.ItemsSource = _historyCategories;
+        CategoryManagerList.ItemsSource = _categoryManagerVms;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _timer.Tick += (_, _) => RefreshDashboard();
     }
@@ -212,6 +215,7 @@ public partial class MainWindow : Window
 
             SyncCategoryOptions(cfg);
             SyncCategoryLimitEditor(cfg, usage);
+            SyncCategoryManager(cfg);
             SyncAppRules(cfg, usage, now);
             SyncSiteRules(cfg, usage, now);
             SyncActiveRules();
@@ -506,6 +510,159 @@ public partial class MainWindow : Window
     {
         _categoryLimitDirty = true;
         SetCategoryLimitStatus("有未保存的修改", "AmberBrush");
+    }
+
+    /// <summary>Keeps the settings category manager (one row per saved category) in sync with config and usage.</summary>
+    private void SyncCategoryManager(AnchorConfig cfg)
+    {
+        var names = _categoryOptions.Where(c => c != "未分类").ToList();
+        var rows = new List<CategoryManagerVm>();
+        foreach (var name in names)
+        {
+            var services = RuleEvaluator.CountCategoryServices(cfg, name);
+            var limit = RuleEvaluator.GetCategoryLimitMinutes(cfg, name);
+            var bits = new List<string>
+            {
+                services > 0 ? $"{services} 个服务" : "暂无服务",
+                limit > 0 ? $"每日总限额 {limit} 分钟" : "不限",
+            };
+            var listed = (cfg.UsageCategories ?? new List<string>())
+                .Any(c => string.Equals((c ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase));
+            if (!listed) bits.Add("未列入分类列表");
+            rows.Add(new CategoryManagerVm { Name = name, Detail = string.Join(" · ", bits) });
+        }
+        var signature = string.Join("\u001F", rows.Select(r => r.Name + "\u001E" + r.Detail));
+        if (signature == _categoryManagerSignature && rows.Count == _categoryManagerVms.Count) return;
+        _categoryManagerSignature = signature;
+        _categoryManagerVms.Clear();
+        foreach (var row in rows) _categoryManagerVms.Add(row);
+        CategoryManagerEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static List<string> DistinctCategoryNames(IEnumerable<string?> raw)
+    {
+        var result = new List<string>();
+        foreach (var value in raw)
+        {
+            var name = (value ?? "").Trim();
+            if (name.Length == 0 || name == "未分类") continue;
+            if (!result.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase))) result.Add(name);
+        }
+        return result;
+    }
+
+    /// <summary>Rewrites the two category text boxes from the saved config after a single-row rename/delete.</summary>
+    private void RefreshCategorySettingsFields()
+    {
+        var cfg = _service.Config;
+        UsageCategoriesBox.Text = string.Join(", ", cfg.UsageCategories ?? new List<string>());
+        CategoryLimitsBox.Text = string.Join(Environment.NewLine,
+            (cfg.CategoryLimits ?? new Dictionary<string, int>())
+                .OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(p => $"{p.Key}={p.Value}"));
+    }
+
+    private void ShowCategoryMessage(string text, bool ok)
+    {
+        UsageCategoriesSavedText.Foreground = (Brush)FindResource(ok ? "SuccessBrush" : "DangerBrush");
+        UsageCategoriesSavedText.Text = text;
+    }
+
+    private void RenameCategory_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not CategoryManagerVm vm) return;
+        try
+        {
+            var cfg = _service.Config;
+            var existing = DistinctCategoryNames(
+                (cfg.UsageCategories ?? new List<string>())
+                    .Concat((cfg.CategoryLimits ?? new Dictionary<string, int>()).Keys)
+                    .Concat((cfg.ServiceCategories ?? new Dictionary<string, string>()).Values));
+            var serviceCount = RuleEvaluator.CountCategoryServices(cfg, vm.Name);
+            var limitMinutes = RuleEvaluator.GetCategoryLimitMinutes(cfg, vm.Name);
+            var dialog = new CategoryRenameWindow(vm.Name, existing, serviceCount, limitMinutes) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            var newName = dialog.NewName;
+            var ok = false;
+            var error = "";
+            _service.UpdateConfig(c => ok = RuleEvaluator.TryRenameCategory(c, vm.Name, newName, out error));
+            if (!ok)
+            {
+                ShowCategoryMessage(string.IsNullOrWhiteSpace(error) ? "改名失败。" : error, false);
+                RefreshDashboard();
+                return;
+            }
+            var movedServices = RuleEvaluator.CountCategoryServices(_service.Config, newName);
+            var movedLimit = RuleEvaluator.GetCategoryLimitMinutes(_service.Config, newName);
+            RefreshCategorySettingsFields();
+            _categoryLimitDirty = false; // the rule-page limit editor follows the new category names
+            var parts = new List<string>();
+            if (movedServices > 0) parts.Add($"{movedServices} 个服务已迁移");
+            if (movedLimit > 0) parts.Add($"每日总限额 {movedLimit} 分钟已迁移");
+            ShowCategoryMessage($"已把「{vm.Name}」改名为「{newName}」" + (parts.Count > 0 ? "：" + string.Join("、", parts) : "") + "。规则未改动", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("rename category failed: " + ex);
+            ShowCategoryMessage("改名失败：" + ex.Message, false);
+        }
+    }
+
+    private void DeleteCategory_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not CategoryManagerVm vm) return;
+        try
+        {
+            var cfg = _service.Config;
+            var listed = (cfg.UsageCategories ?? new List<string>())
+                .Select(c => (c ?? "").Trim())
+                .Where(c => c.Length > 0)
+                .ToList();
+            var inList = listed.Any(c => string.Equals(c, vm.Name, StringComparison.OrdinalIgnoreCase));
+            if (inList && listed.Count <= 1)
+            {
+                ShowCategoryMessage("至少要保留一个分类（可以改名，但不能删掉列表里的最后一个分类）。", false);
+                return;
+            }
+            var serviceCount = RuleEvaluator.CountCategoryServices(cfg, vm.Name);
+            var limitMinutes = RuleEvaluator.GetCategoryLimitMinutes(cfg, vm.Name);
+            var lines = new List<string> { $"确定删除分类「{vm.Name}」吗？", "" };
+            if (serviceCount > 0)
+                lines.Add($"· {serviceCount} 个归在这个分类的服务会回到「未分类」（之后仍可在使用明细里重新选择分类）");
+            else
+                lines.Add("· 目前没有服务归在这个分类");
+            if (limitMinutes > 0)
+                lines.Add($"· 这个分类的每日总限额 {limitMinutes} 分钟会被移除");
+            if (!inList)
+                lines.Add("· 这个分类本来就不在分类列表里，只会清理残留的服务归属/限额");
+            lines.Add("· 应用规则、网站规则本身不会被删除，只是不再属于这个分类");
+            lines.Add("");
+            lines.Add("确定删除吗？");
+            var answer = MessageBox.Show(this, string.Join(Environment.NewLine, lines), "锚点 · 删除分类",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (answer != MessageBoxResult.Yes) return;
+
+            var ok = false;
+            var affected = 0;
+            var error = "";
+            _service.UpdateConfig(c => ok = RuleEvaluator.TryDeleteCategory(c, vm.Name, out affected, out error));
+            if (!ok)
+            {
+                ShowCategoryMessage(string.IsNullOrWhiteSpace(error) ? "删除失败。" : error, false);
+                RefreshDashboard();
+                return;
+            }
+            RefreshCategorySettingsFields();
+            _categoryLimitDirty = false;
+            ShowCategoryMessage($"已删除分类「{vm.Name}」" + (affected > 0 ? $"，{affected} 个服务回到未分类" : "") + "；规则未改动", true);
+            RefreshDashboard();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("delete category failed: " + ex);
+            ShowCategoryMessage("删除失败：" + ex.Message, false);
+        }
     }
 
     private void SetCategoryLimitStatus(string text, string brushKey)
@@ -1179,23 +1336,53 @@ public partial class MainWindow : Window
                 return;
             }
 
+            var defaultCategories = new List<string> { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
+            var nextNames = new List<string>(parts.Count > 0 ? parts : defaultCategories);
+            // Make sure a category that has a limit is also offered in the per-row category menu.
+            foreach (var name in limits.Keys)
+                if (!nextNames.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase)))
+                    nextNames.Add(name);
+            var nextSet = new HashSet<string>(nextNames, StringComparer.OrdinalIgnoreCase);
+            var current = _service.Config;
+            var oldNames = DistinctCategoryNames(
+                (current.UsageCategories ?? new List<string>())
+                    .Concat((current.CategoryLimits ?? new Dictionary<string, int>()).Keys)
+                    .Concat((current.ServiceCategories ?? new Dictionary<string, string>()).Values));
+            var removed = oldNames.Where(n => !nextSet.Contains(n)).ToList();
+            var impactful = removed
+                .Select(n => (Name: n, Services: RuleEvaluator.CountCategoryServices(current, n), Limit: RuleEvaluator.GetCategoryLimitMinutes(current, n)))
+                .Where(x => x.Services > 0 || x.Limit > 0)
+                .ToList();
+            if (impactful.Count > 0)
+            {
+                var lines = impactful.Select(x =>
+                {
+                    var bits = new List<string>();
+                    if (x.Services > 0) bits.Add($"{x.Services} 个服务会回到「未分类」");
+                    if (x.Limit > 0) bits.Add($"每日总限额 {x.Limit} 分钟会被移除");
+                    return $"· {x.Name}：" + string.Join("，", bits);
+                });
+                var warning = $"保存后会删除以下 {impactful.Count} 个仍在使用的分类：\n\n{string.Join("\n", lines)}\n\n规则本身不会被删除；如果只想换名字，请取消后在下方「分类管理」里点「改名」，服务和限额会一起迁移。\n\n确定继续保存吗？";
+                if (MessageBox.Show(this, warning, "锚点 · 确认删除分类", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    return;
+            }
+            var removedSet = new HashSet<string>(removed, StringComparer.OrdinalIgnoreCase);
             _service.UpdateConfig(cfg =>
             {
-                cfg.UsageCategories = parts.Count > 0
-                    ? parts
-                    : new List<string> { "学习", "工作", "娱乐", "社交", "游戏", "其他" };
+                cfg.UsageCategories = nextNames;
                 cfg.CategoryLimits = limits;
-                // Make sure a category that has a limit is also offered in the per-row category menu.
-                foreach (var name in limits.Keys)
-                    if (!cfg.UsageCategories.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase)))
-                        cfg.UsageCategories.Add(name);
+                // Removing a category from the text boxes also moves its services back to 未分类.
+                if (removedSet.Count > 0 && cfg.ServiceCategories is not null)
+                {
+                    foreach (var key in cfg.ServiceCategories.Keys.ToList())
+                        if (removedSet.Contains((cfg.ServiceCategories[key] ?? "").Trim())) cfg.ServiceCategories.Remove(key);
+                }
             });
-            UsageCategoriesBox.Text = string.Join(", ", _service.Config.UsageCategories);
-            CategoryLimitsBox.Text = string.Join(Environment.NewLine,
-                _service.Config.CategoryLimits.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase).Select(p => $"{p.Key}={p.Value}"));
-            UsageCategoriesSavedText.Foreground = (Brush)FindResource("SuccessBrush");
-            UsageCategoriesSavedText.Text = (parts.Count > 0 ? $"已保存 {_service.Config.UsageCategories.Count} 个分类" : "已恢复默认分类")
-                                            + (_service.Config.CategoryLimits.Count > 0 ? $"，{_service.Config.CategoryLimits.Count} 个分类设有总限额" : "，未设置分类总限额");
+            RefreshCategorySettingsFields();
+            ShowCategoryMessage(
+                (parts.Count > 0 ? $"已保存 {_service.Config.UsageCategories.Count} 个分类" : "已恢复默认分类")
+                + (_service.Config.CategoryLimits.Count > 0 ? $"，{_service.Config.CategoryLimits.Count} 个分类设有总限额" : "，未设置分类总限额")
+                + (removed.Count > 0 ? $"；已移除 {removed.Count} 个分类" : ""), true);
             _categoryLimitDirty = false; // the settings save replaces the category-limit editor's values too
             RefreshDashboard();
         }
