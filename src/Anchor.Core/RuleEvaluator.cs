@@ -250,6 +250,19 @@ public static class RuleEvaluator
             config.CategoryLimits.Remove(limitKey);
             config.CategoryLimits[newName] = limit;
         }
+        if (config.NightLock?.ScopeCategories is { Count: > 0 } nightCategories)
+        {
+            var renamed = false;
+            for (var i = 0; i < nightCategories.Count; i++)
+            {
+                if (!SameCategoryName(nightCategories[i], oldName)) continue;
+                nightCategories[i] = newName;
+                renamed = true;
+            }
+            if (renamed)
+                config.NightLock.ScopeCategories = nightCategories
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
         return true;
     }
 
@@ -279,6 +292,9 @@ public static class RuleEvaluator
         config.UsageCategories = remaining;
         foreach (var key in serviceKeys) config.ServiceCategories.Remove(key);
         if (limitKey is not null) config.CategoryLimits.Remove(limitKey);
+        if (config.NightLock?.ScopeCategories is { Count: > 0 } nightCategories)
+            config.NightLock.ScopeCategories = nightCategories
+                .Where(c => !SameCategoryName(c, name)).ToList();
         affectedServices = serviceKeys.Count;
         return true;
     }
@@ -357,7 +373,7 @@ public static class RuleEvaluator
         {
             var used = GetCombinedUsedSeconds(config, usage, target);
             var limitMinutes = GetEffectiveLimitMinutes(config, target);
-            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, NightLockFor(config, target), GrantKey(config, target));
         }
         return ApplyCategoryLimit(config, usage, target, own, now);
     }
@@ -377,7 +393,7 @@ public static class RuleEvaluator
             var target = "site:" + domain;
             var used = GetCombinedUsedSeconds(config, usage, target);
             var limitMinutes = GetEffectiveLimitMinutes(config, target);
-            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, config.NightLock, GrantKey(config, target));
+            own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, NightLockFor(config, target), GrantKey(config, target));
         }
         return ApplyCategoryLimit(config, usage, own.Target, own, now);
     }
@@ -654,6 +670,29 @@ public static class RuleEvaluator
         => config.NightLock is not null && config.NightLock.Enabled
            && IsInWindow(now.TimeOfDay, new TimeWindow { Start = config.NightLock.Start, End = config.NightLock.End });
 
+    /// <summary>
+    /// Whether the configured night-lock scope covers this service target. ScopeAll=true covers everything;
+    /// otherwise a target is covered when its service id is selected or its category is selected.
+    /// </summary>
+    public static bool IsNightLockInScope(AnchorConfig config, string? target)
+    {
+        var night = config.NightLock;
+        if (night is null) return false;
+        if (night.ScopeAll) return true;
+        var serviceId = ServiceId(config, target);
+        if (serviceId.Length == 0) return false;
+        if (night.ScopeTargets is not null
+            && night.ScopeTargets.Any(t => string.Equals((t ?? "").Trim(), serviceId, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (night.ScopeCategories is null || night.ScopeCategories.Count == 0) return false;
+        var category = GetCategoryForService(config, serviceId);
+        return category.Length > 0
+               && night.ScopeCategories.Any(c => string.Equals((c ?? "").Trim(), category, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static NightLockConfig? NightLockFor(AnchorConfig config, string target)
+        => config.NightLock is { Enabled: true } night && IsNightLockInScope(config, target) ? night : null;
+
     public static void SanitizeNightLock(NightLockConfig? night)
     {
         if (night is null) return;
@@ -664,5 +703,20 @@ public static class RuleEvaluator
             night.Start = "00:00";
             night.End = "07:00";
         }
+        night.ScopeTargets = (night.ScopeTargets ?? new List<string>())
+            .Select(t => (t ?? "").Trim())
+            .Where(t => t.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+                        || t.StartsWith("site:", StringComparison.OrdinalIgnoreCase)
+                        || t.StartsWith("group:", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(200)
+            .ToList();
+        night.ScopeCategories = (night.ScopeCategories ?? new List<string>())
+            .Select(c => (c ?? "").Trim())
+            .Where(c => c.Length > 0 && c != "未分类")
+            .Select(c => c.Length > 30 ? c[..30] : c)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(60)
+            .ToList();
     }
 }

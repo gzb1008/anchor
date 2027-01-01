@@ -52,12 +52,21 @@ public sealed class AiJudgeConfig
     public int MaxRounds { get; set; } = 5;
 }
 
-/// <summary>A daily global blocked window applied to every enabled rule (on top of per-rule windows/quotas).</summary>
+/// <summary>
+/// A daily blocked window applied to enabled rules (on top of per-rule windows/quotas). By default every enabled
+/// rule is covered; ScopeAll=false narrows it to the selected service ids and/or categories.
+/// </summary>
 public sealed class NightLockConfig
 {
     public bool Enabled { get; set; } = true;
     public string Start { get; set; } = "00:00";
     public string End { get; set; } = "07:00";
+    /// <summary>True (default) = all enabled rules. False = only ScopeTargets and ScopeCategories are covered.</summary>
+    public bool ScopeAll { get; set; } = true;
+    /// <summary>Service ids (app:xxx / site:domain / group:name) covered when ScopeAll=false.</summary>
+    public List<string> ScopeTargets { get; set; } = new();
+    /// <summary>Category names whose enabled rules are covered when ScopeAll=false.</summary>
+    public List<string> ScopeCategories { get; set; } = new();
 }
 
 public sealed class AnchorConfig

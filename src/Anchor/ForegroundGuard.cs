@@ -53,7 +53,11 @@ public sealed class ForegroundGuard : IDisposable
             // Our own dashboard / overlay is never counted or judged as a blocked app.
             if (info.ProcessName.Equals("Anchor.exe", StringComparison.OrdinalIgnoreCase)) return;
 
-            var idle = ForegroundInspector.GetIdleSeconds() >= _service.ProcessIdleThresholdSeconds;
+            var idleSeconds = ForegroundInspector.GetIdleSeconds();
+            var idleThreshold = _service.ProcessIdleThresholdSeconds;
+            // GetLastInputInfo only sees mouse/keyboard. While a gamepad is being used, keep counting.
+            var gamepadActive = idleSeconds >= idleThreshold && GamepadInspector.IsActive();
+            var idle = ActivityState.IsIdle(idleSeconds, idleThreshold, gamepadActive);
             var whole = 0;
             if (!idle)
             {

@@ -86,7 +86,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.8.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.9.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -695,17 +695,21 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,16,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="统一夜间禁用（所有规则）" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="每天到了设定时段，所有已启用的应用与网站规则都会被拦截——不管当天额度还剩多少、也不管是否在别的禁用时段。"
+                                    <TextBlock Text="统一夜间禁用" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="每天到了设定时段，已启用的应用与网站规则会被拦截——默认全部规则，也可以在下面只对选中的软件/网站或分类生效；不管当天额度还剩多少、也不管是否在别的禁用时段。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
+                                    <Grid Margin="0,15,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
                                         <CheckBox x:Name="NightLockCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
-                                        <StackPanel Margin="13,0,0,0">
+                                        <StackPanel Grid.Column="1" Margin="13,0,0,0">
                                             <TextBlock Text="启用统一夜间禁用（默认 00:00–07:00，每天重复）" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
-                                            <TextBlock Text="只对已启用的应用/网站规则生效。时段内可以通过 AI 多轮协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
+                                            <TextBlock Text="只对已启用的应用/网站规则生效；未启用的规则不在夜间范围内（启用后才会按范围拦截）。时段内可以通过 AI 多轮协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
-                                    </StackPanel>
+                                    </Grid>
                                     <Grid Margin="0,16,0,0">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -722,6 +726,52 @@
                                     </Grid>
                                     <TextBlock Text="24 小时制，每天重复。结束时间早于开始时间表示跨午夜（例如 23:00–07:00）。AI 协商或解锁券批准的分钟数到期后，如果仍处于夜间时段会再次被拦截；到结束时间后恢复按各规则自己的限额/时段判断。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                                    <Border Background="#111C24" CornerRadius="12" Padding="15,13" Margin="0,16,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <StackPanel>
+                                            <TextBlock Text="夜间禁用范围" Style="{StaticResource FieldLabel}"/>
+                                            <TextBlock Text="默认对所有已启用的规则生效。选择「仅选中的软件和分类」后，只拦截下面勾选的对象；修改后需要点「保存夜间设置」。"
+                                                       Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="1,6,0,0" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,11,0,0">
+                                                <RadioButton x:Name="NightScopeAll" Style="{StaticResource FilterChip}" GroupName="NightScope" Content="全部已启用规则" IsChecked="True" Checked="NightScope_Changed"/>
+                                                <RadioButton x:Name="NightScopeSelected" Style="{StaticResource FilterChip}" GroupName="NightScope" Content="仅选中的软件和分类" Checked="NightScope_Changed"/>
+                                            </StackPanel>
+                                            <StackPanel x:Name="NightScopePanel" Visibility="Collapsed" Margin="0,12,0,0">
+                                                <TextBlock Text="按分类（该分类下已启用的应用/网站规则都会纳入）" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold"/>
+                                                <ItemsControl x:Name="NightCategoriesList" Margin="0,8,0,0">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <WrapPanel/>
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="{x:Type vm:NightScopeOptionVm}">
+                                                            <CheckBox Style="{StaticResource SelectCheckBox}" IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="0,0,18,9">
+                                                                <TextBlock Text="{Binding Label}" FontSize="12"/>
+                                                            </CheckBox>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <TextBlock Text="单独选择软件 / 网站（可与上面的分类同时使用，取并集；同一服务分组的应用与网站一起选中）" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                                <Border Background="#0E161D" CornerRadius="9" Padding="11,6" Margin="0,8,0,0" BorderBrush="#1F2B37" BorderThickness="1">
+                                                    <ItemsControl x:Name="NightRulesList">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate DataType="{x:Type vm:NightScopeOptionVm}">
+                                                                <CheckBox Style="{StaticResource SelectCheckBox}" IsChecked="{Binding IsSelected, Mode=TwoWay}" Margin="0,4,0,4">
+                                                                    <StackPanel>
+                                                                        <TextBlock Text="{Binding Label}" Foreground="{StaticResource TextBrush}" FontSize="12.5"/>
+                                                                        <TextBlock Text="{Binding Detail}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,2,0,0"/>
+                                                                    </StackPanel>
+                                                                </CheckBox>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </Border>
+                                                <TextBlock x:Name="NightScopeEmpty" Visibility="Collapsed" Text="还没有可选的规则或分类；先在「应用规则」「网站规则」或设置里添加分类。" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                                <TextBlock Text="分类和软件/网站是并集：分类会包含其下所有已启用的规则，单独勾选的软件/网站即使分类未勾选也会被纳入。没有勾选任何对象时，夜间不会拦截任何内容。"
+                                                           Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
                                         <Button Style="{StaticResource PrimaryButton}" Content="保存夜间设置" Click="SaveNightLock_Click"/>
                                         <TextBlock x:Name="NightSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
@@ -737,7 +787,7 @@
                                         夜间不是完全锁死：AI 协商开着时，走完多轮协商并点「接受报价并解锁」、消耗一张解锁券后，可按 AI 最终给的分钟数临时继续；AI 关闭时走普通解锁券流程（写非空理由 + 扣一张券）；AI 不可用且未打开备用放行时，夜间同样不能解锁。
                                     </TextBlock>
                                     <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0" LineHeight="22" TextWrapping="Wrap">
-                                        夜间提交给 AI 的上下文会注明当前处于统一夜间禁用时段，要求它更严格地只批准确实紧急必要的事，并只给刚好够用的分钟数。批准分钟数一到，如果还在夜间时段，会立即再次拦截；如果解锁横跨午夜，它会正常用到自己的到期时间，不会在 00:00 被提前打断。
+                                        当被拦对象在夜间范围内时，提交给 AI 的上下文会注明当前处于统一夜间禁用时段，要求它更严格地只批准确实紧急必要的事，并只给刚好够用的分钟数。批准分钟数一到，如果还在夜间时段，会立即再次拦截；如果解锁横跨午夜，它会正常用到自己的到期时间，不会在 00:00 被提前打断。
                                     </TextBlock>
                                 </StackPanel>
                             </Border>
@@ -1085,7 +1135,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.8.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.9.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

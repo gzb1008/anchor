@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<HistoryServiceVm> _historyServices = new();
     private readonly ObservableCollection<HistoryCategoryVm> _historyCategories = new();
     private readonly ObservableCollection<CategoryManagerVm> _categoryManagerVms = new();
+    private readonly ObservableCollection<NightScopeOptionVm> _nightCategoryVms = new();
+    private readonly ObservableCollection<NightScopeOptionVm> _nightRuleVms = new();
     private readonly Dictionary<DateTime, DailyUsage?> _historyPastCache = new();
     private DateTime _historyCacheDay = DateTime.MinValue;
     private DateTime? _historySelectedDate;
@@ -76,6 +78,8 @@ public partial class MainWindow : Window
         HistoryServiceList.ItemsSource = _historyServices;
         HistoryCategoryList.ItemsSource = _historyCategories;
         CategoryManagerList.ItemsSource = _categoryManagerVms;
+        NightCategoriesList.ItemsSource = _nightCategoryVms;
+        NightRulesList.ItemsSource = _nightRuleVms;
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _timer.Tick += (_, _) => RefreshDashboard();
     }
@@ -150,7 +154,7 @@ public partial class MainWindow : Window
                 break;
             case "night":
                 PageTitle.Text = "统一夜间禁用";
-                PageSubtitle.Text = "所有受管的应用和网站，到点一起休息。";
+                PageSubtitle.Text = "受管的软件和网站，按你选定的范围到点休息。";
                 LoadNightFields();
                 break;
             case "unlocks":
@@ -1720,11 +1724,120 @@ public partial class MainWindow : Window
 
     private void LoadNightFields()
     {
-        var night = _service.Config.NightLock ?? new NightLockConfig();
+        var cfg = _service.Config;
+        var night = cfg.NightLock ?? new NightLockConfig();
         NightLockCheck.IsChecked = night.Enabled;
         NightStartBox.Text = night.Start;
         NightEndBox.Text = night.End;
         NightSavedText.Text = "";
+        LoadNightScopeOptions(cfg, night);
+    }
+
+    private void LoadNightScopeOptions(AnchorConfig cfg, NightLockConfig night)
+    {
+        var selectedCategories = new HashSet<string>(night.ScopeCategories ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        var selectedTargets = new HashSet<string>(night.ScopeTargets ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+        _nightCategoryVms.Clear();
+        foreach (var category in (cfg.UsageCategories ?? new List<string>())
+                     .Select(c => (c ?? "").Trim())
+                     .Where(c => c.Length > 0 && c != "未分类")
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var enabledCount = CountEnabledRulesInCategory(cfg, category);
+            _nightCategoryVms.Add(new NightScopeOptionVm
+            {
+                Key = category,
+                Label = enabledCount > 0 ? $"{category}（{enabledCount} 条启用规则）" : $"{category}（暂无启用规则）",
+                IsSelected = selectedCategories.Contains(category),
+            });
+        }
+        _nightRuleVms.Clear();
+        foreach (var option in BuildNightRuleOptions(cfg))
+        {
+            _nightRuleVms.Add(new NightScopeOptionVm
+            {
+                Key = option.Key,
+                Label = option.Label,
+                Detail = option.Detail,
+                IsSelected = selectedTargets.Contains(option.Key),
+            });
+        }
+        NightScopeAll.IsChecked = night.ScopeAll;
+        NightScopeSelected.IsChecked = !night.ScopeAll;
+        NightScopePanel.Visibility = night.ScopeAll ? Visibility.Collapsed : Visibility.Visible;
+        NightScopeEmpty.Visibility = _nightCategoryVms.Count == 0 && _nightRuleVms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void NightScope_Changed(object sender, RoutedEventArgs e)
+    {
+        if (NightScopePanel is null || NightScopeSelected is null) return;
+        NightScopePanel.Visibility = NightScopeSelected.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static int CountEnabledRulesInCategory(AnchorConfig cfg, string category)
+    {
+        var count = 0;
+        foreach (var rule in cfg.AppRules)
+        {
+            if (!rule.Enabled) continue;
+            var key = RuleEvaluator.ServiceId(cfg, "app:" + RuleEvaluator.NormalizeProcessName(rule.ProcessName));
+            if (string.Equals(RuleEvaluator.GetCategoryForService(cfg, key), category, StringComparison.OrdinalIgnoreCase)) count++;
+        }
+        foreach (var rule in cfg.SiteRules)
+        {
+            if (!rule.Enabled) continue;
+            var key = RuleEvaluator.ServiceId(cfg, "site:" + RuleEvaluator.NormalizeDomain(rule.Domain));
+            if (string.Equals(RuleEvaluator.GetCategoryForService(cfg, key), category, StringComparison.OrdinalIgnoreCase)) count++;
+        }
+        return count;
+    }
+
+    private sealed class NightRuleAcc
+    {
+        public List<string> Names { get; } = new();
+        public bool HasApp;
+        public bool HasSite;
+        public bool Enabled;
+    }
+
+    private static List<(string Key, string Label, string Detail)> BuildNightRuleOptions(AnchorConfig cfg)
+    {
+        var map = new Dictionary<string, NightRuleAcc>(StringComparer.OrdinalIgnoreCase);
+        void Add(string rawTarget, bool isApp, string name, bool enabled)
+        {
+            var key = RuleEvaluator.ServiceId(cfg, rawTarget);
+            if (key.Length == 0) return;
+            if (!map.TryGetValue(key, out var acc)) map[key] = acc = new NightRuleAcc();
+            var trimmed = (name ?? "").Trim();
+            if (trimmed.Length > 0 && !acc.Names.Contains(trimmed, StringComparer.OrdinalIgnoreCase)) acc.Names.Add(trimmed);
+            acc.HasApp |= isApp;
+            acc.HasSite |= !isApp;
+            acc.Enabled |= enabled;
+        }
+        foreach (var rule in cfg.AppRules)
+        {
+            var process = RuleEvaluator.NormalizeProcessName(rule.ProcessName);
+            if (process.Length == 0) continue;
+            Add("app:" + process, true, string.IsNullOrWhiteSpace(rule.DisplayName) ? process : rule.DisplayName, rule.Enabled);
+        }
+        foreach (var rule in cfg.SiteRules)
+        {
+            var domain = RuleEvaluator.NormalizeDomain(rule.Domain);
+            if (domain.Length == 0) continue;
+            Add("site:" + domain, false, string.IsNullOrWhiteSpace(rule.DisplayName) ? domain : rule.DisplayName, rule.Enabled);
+        }
+        var result = new List<(string Key, string Label, string Detail)>();
+        foreach (var pair in map)
+        {
+            var acc = pair.Value;
+            var kind = acc.HasApp && acc.HasSite ? "应用 + 网站" : acc.HasApp ? "应用" : "网站";
+            var state = acc.Enabled ? "已启用" : "未启用，启用后生效";
+            var category = RuleEvaluator.GetCategoryForService(cfg, pair.Key);
+            var categoryText = string.IsNullOrWhiteSpace(category) ? "未分类" : category;
+            var label = acc.Names.Count > 0 ? string.Join(" / ", acc.Names) : pair.Key;
+            result.Add((pair.Key, label, $"{kind} · {state} · 分类：{categoryText}"));
+        }
+        return result.OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
     private void SaveReminderSettings_Click(object sender, RoutedEventArgs e)
@@ -1879,6 +1992,14 @@ public partial class MainWindow : Window
             ShowNightResult("开始时间和结束时间不能相同。", false);
             return;
         }
+        var scopeAll = NightScopeAll.IsChecked == true;
+        var selectedCategories = _nightCategoryVms.Where(v => v.IsSelected).Select(v => v.Key).ToList();
+        var selectedTargets = _nightRuleVms.Where(v => v.IsSelected).Select(v => v.Key).ToList();
+        if (!scopeAll && selectedCategories.Count == 0 && selectedTargets.Count == 0)
+        {
+            ShowNightResult("已选择只对部分软件/分类生效，请至少勾选一个分类或软件/网站；想全部生效请选择「全部已启用规则」。", false);
+            return;
+        }
         try
         {
             var normalizedStart = start.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
@@ -1890,10 +2011,18 @@ public partial class MainWindow : Window
                 cfg.NightLock.Enabled = enabled;
                 cfg.NightLock.Start = normalizedStart;
                 cfg.NightLock.End = normalizedEnd;
+                cfg.NightLock.ScopeAll = scopeAll;
+                cfg.NightLock.ScopeCategories = selectedCategories.ToList();
+                cfg.NightLock.ScopeTargets = selectedTargets.ToList();
             });
             NightStartBox.Text = normalizedStart;
             NightEndBox.Text = normalizedEnd;
-            ShowNightResult(enabled ? $"已保存：每天 {normalizedStart}–{normalizedEnd} 统一夜间禁用" : "已保存（统一夜间禁用关闭）", true);
+            var savedNight = _service.Config.NightLock ?? new NightLockConfig();
+            LoadNightScopeOptions(_service.Config, savedNight);
+            var scopeNote = scopeAll
+                ? "全部已启用规则"
+                : $"{savedNight.ScopeCategories.Count} 个分类 · {savedNight.ScopeTargets.Count} 个软件/网站";
+            ShowNightResult(enabled ? $"已保存：每天 {normalizedStart}–{normalizedEnd} 统一夜间禁用（{scopeNote}）" : "已保存（统一夜间禁用关闭）", true);
             RefreshDashboard();
         }
         catch (Exception ex)
@@ -2147,16 +2276,22 @@ public partial class MainWindow : Window
     private void UpdateNightHero(AnchorConfig cfg, DateTime now)
     {
         var night = cfg.NightLock ?? new NightLockConfig();
-        var enabledApps = cfg.AppRules.Count(r => r.Enabled);
-        var enabledSites = cfg.SiteRules.Count(r => r.Enabled);
-        NightHeroRules.Text = $"受影响的已启用规则：{enabledApps} 条应用 · {enabledSites} 条网站";
+        var affectedApps = cfg.AppRules.Count(r => r.Enabled
+            && RuleEvaluator.IsNightLockInScope(cfg, "app:" + RuleEvaluator.NormalizeProcessName(r.ProcessName)));
+        var affectedSites = cfg.SiteRules.Count(r => r.Enabled
+            && RuleEvaluator.IsNightLockInScope(cfg, "site:" + RuleEvaluator.NormalizeDomain(r.Domain)));
+        var scopeText = night.ScopeAll
+            ? "全部已启用规则"
+            : $"{night.ScopeCategories?.Count ?? 0} 个分类 · {night.ScopeTargets?.Count ?? 0} 个软件/网站";
+        NightHeroRules.Text = $"受影响的已启用规则：{affectedApps} 条应用 · {affectedSites} 条网站 · 范围：{scopeText}";
+        var scopePhrase = night.ScopeAll ? "所有已启用的规则" : "范围内的已启用规则";
         if (!night.Enabled)
         {
             NightHeroBadge.Background = (Brush)FindResource("SurfaceAltBrush");
             NightHeroBadgeText.Foreground = (Brush)FindResource("MutedBrush");
             NightHeroBadgeText.Text = "NIGHT · 已关闭";
             NightHeroTitle.Text = "统一夜间禁用已关闭。";
-            NightHeroSubtitle.Text = "开启后，所有已启用的应用和网站规则会在设定时段一起被拦截，不管当天额度是否用完。";
+            NightHeroSubtitle.Text = "开启后，已启用的应用和网站规则会在设定时段被拦截（范围可选全部，或只选部分软件/分类），不管当天额度是否用完。";
             return;
         }
         if (RuleEvaluator.IsNightLockActive(cfg, now))
@@ -2165,7 +2300,7 @@ public partial class MainWindow : Window
             NightHeroBadgeText.Foreground = (Brush)FindResource("AmberBrush");
             NightHeroBadgeText.Text = "NIGHT · 生效中";
             NightHeroTitle.Text = "现在是统一夜间禁用时段。";
-            NightHeroSubtitle.Text = $"每天 {night.Start}–{night.End}，所有已启用的规则都会被拦截。到 {night.End} 结束；能否临时继续由多轮 AI 协商或普通解锁券决定，批准的分钟数一到会再次拦截。";
+            NightHeroSubtitle.Text = $"每天 {night.Start}–{night.End}，{scopePhrase}都会被拦截。到 {night.End} 结束；能否临时继续由多轮 AI 协商或普通解锁券决定，批准的分钟数一到会再次拦截。";
         }
         else
         {
@@ -2173,7 +2308,7 @@ public partial class MainWindow : Window
             NightHeroBadgeText.Foreground = (Brush)FindResource("AccentSoftBrush");
             NightHeroBadgeText.Text = "NIGHT · 已就绪";
             NightHeroTitle.Text = $"每天 {night.Start}–{night.End}，一起休息。";
-            NightHeroSubtitle.Text = $"下一个夜间时段从 {night.Start} 开始：届时所有已启用的应用和网站规则都会被拦截，不管当天额度还剩多少。到 {night.End} 后恢复各规则自己的判断。";
+            NightHeroSubtitle.Text = $"下一个夜间时段从 {night.Start} 开始：届时{scopePhrase}都会被拦截，不管当天额度还剩多少。到 {night.End} 后恢复各规则自己的判断。";
         }
     }
 

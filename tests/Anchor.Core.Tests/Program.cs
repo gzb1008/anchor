@@ -1920,6 +1920,7 @@ Test("category rename migrates service assignments and daily limits", () =>
         ["app:a.exe"] = "娱乐", ["site:a.com"] = "娱乐", ["app:b.exe"] = "工作",
     };
     cfg.CategoryLimits = new Dictionary<string, int> { ["娱乐"] = 60, ["工作"] = 30 };
+    cfg.NightLock.ScopeCategories = new List<string> { "娱乐", "工作" };
     Eq(2, RuleEvaluator.CountCategoryServices(cfg, "娱乐"));
 
     True(RuleEvaluator.TryRenameCategory(cfg, " 娱乐 ", " 休闲 ", out var error));
@@ -1934,6 +1935,7 @@ Test("category rename migrates service assignments and daily limits", () =>
     Eq(0, RuleEvaluator.GetCategoryLimitMinutes(cfg, "娱乐"));
     Eq(30, RuleEvaluator.GetCategoryLimitMinutes(cfg, "工作"));
     False(cfg.CategoryLimits.Keys.Any(k => k == "娱乐"));
+    True(cfg.NightLock.ScopeCategories.SequenceEqual(new[] { "休闲", "工作" }));
 
     // Every validation failure leaves the config untouched.
     False(RuleEvaluator.TryRenameCategory(cfg, "休闲", "  ", out error));
@@ -1966,6 +1968,7 @@ Test("category delete moves assigned services to unclassified and protects the l
         ["app:a.exe"] = "娱乐", ["site:a.com"] = "娱乐", ["app:b.exe"] = "学习",
     };
     cfg.CategoryLimits = new Dictionary<string, int> { ["娱乐"] = 60, ["学习"] = 30 };
+    cfg.NightLock.ScopeCategories = new List<string> { "娱乐", "学习" };
 
     True(RuleEvaluator.TryDeleteCategory(cfg, "娱乐", out var affected, out var error));
     Eq("", error);
@@ -1977,6 +1980,7 @@ Test("category delete moves assigned services to unclassified and protects the l
     Eq("学习", cfg.ServiceCategories["app:b.exe"]);
     Eq(30, RuleEvaluator.GetCategoryLimitMinutes(cfg, "学习"));
     True(cfg.UsageCategories.SequenceEqual(new[] { "学习", "最后一个" }));
+    True(cfg.NightLock.ScopeCategories.SequenceEqual(new[] { "学习" }));
 
     False(RuleEvaluator.TryDeleteCategory(cfg, "不存在", out affected, out error));
     True(error.Contains("找不到"));
@@ -2373,6 +2377,155 @@ Test("authenticode verifier reports unsigned files and verifies a signed system 
     // Microsoft Edge has an embedded Authenticode signature; it must verify as Trusted when present.
     var edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
     if (File.Exists(edge)) Eq(UpdateSignatureState.Trusted, AuthenticodeVerifier.Verify(edge));
+});
+
+Test("night lock can cover only selected services or categories", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 2, 0, 0));
+    var svc = NewService(clock, "night-scope");
+    svc.UpdateConfig(c =>
+    {
+        c.UsageCategories = new List<string> { "学习", "游戏", "娱乐" };
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = false;
+        c.NightLock.ScopeCategories = new List<string> { "游戏" };
+        c.NightLock.ScopeTargets = new List<string>();
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true });
+        c.AppRules.Add(new AppRule { ProcessName = "game2.exe", DisplayName = "Game2", Enabled = true });
+        c.AppRules.Add(new AppRule { ProcessName = "game3.exe", DisplayName = "Game3", Enabled = false });
+        c.AppRules.Add(new AppRule { ProcessName = "notepad.exe", DisplayName = "Notepad", Enabled = true });
+        c.SiteRules.Add(new SiteRule { Domain = "youtube.com", DisplayName = "YouTube", Enabled = true });
+        c.SiteRules.Add(new SiteRule { Domain = "bilibili.com", DisplayName = "Bilibili", Enabled = true });
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["app:steam.exe"] = "游戏", ["app:game2.exe"] = "游戏", ["app:game3.exe"] = "游戏",
+            ["site:youtube.com"] = "学习", ["site:bilibili.com"] = "娱乐",
+        };
+    });
+
+    var steam = RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "steam.exe", clock.Now);
+    False(steam.Allowed);
+    Eq(DecisionCode.NightBlocked, steam.Code);
+    // A selected category covers its enabled rules, but not other categories or disabled rules.
+    False(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "game2.exe", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "game3.exe", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "notepad.exe", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "www.youtube.com", clock.Now).Allowed);
+    // Outside the night window the scope has no effect.
+    True(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "steam.exe", new DateTime(2026, 12, 27, 10, 0, 0)).Allowed);
+
+    // Individual targets work without any category selected; disabled rules stay unaffected.
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.ScopeCategories.Clear();
+        c.NightLock.ScopeTargets = new List<string> { "site:youtube.com", "app:game3.exe" };
+    });
+    False(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "www.youtube.com", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "bilibili.com", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "steam.exe", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "game3.exe", clock.Now).Allowed);
+
+    // Service groups are selected through their shared group id; selecting the group covers app + site.
+    svc.UpdateConfig(c =>
+    {
+        c.AppRules.Add(new AppRule { ProcessName = "bili.exe", DisplayName = "BilibiliApp", Enabled = true, ServiceGroup = "bili" });
+        c.SiteRules.RemoveAll(r => RuleEvaluator.NormalizeDomain(r.Domain) == "bilibili.com");
+        c.SiteRules.Add(new SiteRule { Domain = "bilibili.com", DisplayName = "Bilibili", Enabled = true, ServiceGroup = "bili" });
+        c.ServiceCategories.Remove("site:bilibili.com");
+        c.ServiceCategories["group:bili"] = "娱乐";
+        c.NightLock.ScopeCategories = new List<string> { "娱乐" };
+        c.NightLock.ScopeTargets.Clear();
+    });
+    False(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bili.exe", clock.Now).Allowed);
+    False(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "www.bilibili.com", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "youtube.com", clock.Now).Allowed);
+
+    // Group target selection, ScopeAll back to everything, then back to the custom scope.
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.ScopeCategories.Clear();
+        c.NightLock.ScopeTargets = new List<string> { "group:bili" };
+        c.NightLock.ScopeAll = true;
+    });
+    False(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "youtube.com", clock.Now).Allowed);
+    svc.UpdateConfig(c => c.NightLock.ScopeAll = false);
+    False(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bili.exe", clock.Now).Allowed);
+    False(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "bilibili.com", clock.Now).Allowed);
+    True(RuleEvaluator.EvaluateSite(svc.Config, svc.Usage, "youtube.com", clock.Now).Allowed);
+
+    // Scope entries are trimmed, de-duplicated and stripped of invalid prefixes/未分类.
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.ScopeCategories = new List<string> { " 娱乐 ", "娱乐", "", "未分类" };
+        c.NightLock.ScopeTargets = new List<string> { " group:bili ", "GROUP:BILI", "evil:thing", "site:youtube.com" };
+    });
+    True(svc.Config.NightLock.ScopeTargets.SequenceEqual(new[] { "group:bili", "site:youtube.com" }));
+    True(svc.Config.NightLock.ScopeCategories.SequenceEqual(new[] { "娱乐" }));
+    False(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bili.exe", clock.Now).Allowed);
+});
+
+Test("AI night-lock context only applies to targets inside the custom night scope", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 1, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(ApprovedVerdict("可以，5 分钟。", minutes: 5));
+    var svc = NewService(clock, "night-ai-scope", judge);
+    svc.UpdateConfig(c =>
+    {
+        c.UnlockWaitSeconds = 0;
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = false;
+        c.NightLock.ScopeTargets = new List<string> { "app:steam.exe" };
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true });
+        c.AppRules.Add(new AppRule { ProcessName = "notepad.exe", DisplayName = "Notepad", Enabled = true });
+    });
+    EnableAi(svc);
+
+    // Out-of-scope target: allowed, and its negotiation must not be told it is night lock.
+    True(svc.GetAppDecision("notepad.exe").Allowed);
+    True(svc.StartUnlock("app:notepad.exe").Success);
+    var dayReply = svc.NegotiateAsync("app:notepad.exe", "有一封紧急工作邮件要回，五分钟够。").GetAwaiter().GetResult();
+    True(dayReply.Success);
+    False(judge.Calls[^1].ContextNote.Contains("统一夜间禁用时段"));
+
+    // In-scope target: blocked by night lock and the AI sees the night context.
+    False(svc.GetAppDecision("steam.exe").Allowed);
+    True(svc.StartUnlock("app:steam.exe").Success);
+    var nightReply = svc.NegotiateAsync("app:steam.exe", "有一封紧急工作邮件要回，五分钟够。").GetAwaiter().GetResult();
+    True(nightReply.Success);
+    True(judge.Calls[^1].ContextNote.Contains("统一夜间禁用时段"));
+});
+
+Test("gamepad input keeps idle time from pausing the active app", () =>
+{
+    // Mouse/keyboard idle at or above the threshold pauses counting.
+    True(ActivityState.IsIdle(60, 60, false));
+    True(ActivityState.IsIdle(120, 60, false));
+    False(ActivityState.IsIdle(59, 60, false));
+    // Active gamepad input overrides mouse/keyboard idle.
+    False(ActivityState.IsIdle(120, 60, true));
+    False(ActivityState.IsIdle(60, 60, true));
+    False(ActivityState.IsIdle(0, 60, false));
+    False(ActivityState.IsIdle(0, 60, true));
+
+    // XInput state thresholds: buttons, triggers and sticks beyond the deadzone count; resting values do not.
+    False(GamepadInput.HasActivity(0, 0, 0, 0, 0, 0, 0));
+    False(GamepadInput.HasActivity(0, 29, 29, 9999, -9999, 9999, -9999));
+    True(GamepadInput.HasActivity(1, 0, 0, 0, 0, 0, 0));
+    True(GamepadInput.HasActivity(0, 30, 0, 0, 0, 0, 0));
+    True(GamepadInput.HasActivity(0, 0, 30, 0, 0, 0, 0));
+    True(GamepadInput.HasActivity(0, 0, 0, -10000, 0, 0, 0));
+    True(GamepadInput.HasActivity(0, 0, 0, 0, 10000, 0, 0));
+    True(GamepadInput.HasActivity(0, 0, 0, 0, 0, -10000, 0));
+    True(GamepadInput.HasActivity(0, 0, 0, 0, 0, 0, 10000));
 });
 
 // ---------- runner ----------

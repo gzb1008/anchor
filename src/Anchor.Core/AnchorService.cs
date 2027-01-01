@@ -654,7 +654,8 @@ public sealed class AnchorService
         if (cleaned.Length > 200) cleaned = cleaned[..200];
         gate.Reason = cleaned;
         gate.MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes);
-        if (_config.NightLock is not null && RuleEvaluator.IsNightLockActive(_config, now))
+        if (_config.NightLock is not null && RuleEvaluator.IsNightLockActive(_config, now)
+            && RuleEvaluator.IsNightLockInScope(_config, target))
         {
             gate.ContextNote = $"当前处于统一夜间禁用时段（{_config.NightLock.Start}–{_config.NightLock.End}）。" +
                                "请更严格：只对确实紧急且必要的事给出报价，并只给刚好够用的分钟数。";

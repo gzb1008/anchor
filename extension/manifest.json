@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "锚点 Anchor · 网站守护",
   "short_name": "锚点 Anchor",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "锚点的浏览器搭档：统计活跃网站时长，到点把页面换成一张需要等待的拦截页。",
   "permissions": ["tabs", "windows", "idle", "storage", "alarms"],
   "host_permissions": ["http://127.0.0.1:18731/*"],

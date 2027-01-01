@@ -59,19 +59,19 @@ internal static class UiTour
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
                     // The update card, shown in its conservative "downloaded but unsigned" state (synthetic; no network).
-                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.9.0.exe");
+                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.10.0.exe");
                     var fakeUpdate = new UpdateInfo
                     {
-                        LatestVersion = "0.9.0",
+                        LatestVersion = "0.10.0",
                         HasUpdate = true,
-                        ReleaseName = "锚点 Anchor v0.9.0（演示）",
+                        ReleaseName = "锚点 Anchor v0.10.0（演示）",
                         ReleaseUrl = UpdateChecker.ReleasesPageUrl,
                         PublishedAt = "2027-01-01T03:00:00Z",
                         Notes = "• 演示用更新说明：版本检查与安全下载。\n• 下载后自动校验 SHA-256，安装前备份本机配置与用量。\n• 安装包未签名或签名无效时不会自动运行。",
                         Installer = new UpdateAsset
                         {
-                            Name = "Anchor-Setup-0.9.0.exe",
-                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.9.0/Anchor-Setup-0.9.0.exe",
+                            Name = "Anchor-Setup-0.10.0.exe",
+                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.10.0/Anchor-Setup-0.10.0.exe",
                             Size = 56_000_000,
                             Digest = "sha256:" + new string('a', 64),
                         },
@@ -118,6 +118,16 @@ internal static class UiTour
                     await Task.Delay(250);
                     main.UnlockScopeToday.IsChecked = true;
                     await Task.Delay(200);
+                }
+                else if (section == "night")
+                {
+                    // The tour config uses a custom night scope (游戏 + Bilibili group); show the picker.
+                    main.NightScopePanel.BringIntoView();
+                    await Task.Delay(250);
+                    var scopeY = main.NightScopePanel.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + scopeY - 150);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "03c-night-scope.png"));
                 }
             }
 
@@ -253,6 +263,13 @@ internal static class UiTour
                 ["游戏"] = 50,
                 ["学习"] = 45,
             };
+            // Demo night scope: only the 游戏 category plus the Bilibili service group.
+            cfg.NightLock.Enabled = true;
+            cfg.NightLock.Start = "00:00";
+            cfg.NightLock.End = "07:00";
+            cfg.NightLock.ScopeAll = false;
+            cfg.NightLock.ScopeCategories = new List<string> { "游戏" };
+            cfg.NightLock.ScopeTargets = new List<string> { "group:bilibili" };
         });
 
         // Synthetic usage for the screenshots only (23/30 min Steam, 30/30 League, 12/30 Bilibili, …).
