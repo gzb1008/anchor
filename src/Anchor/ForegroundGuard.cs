@@ -17,6 +17,7 @@ public sealed class ForegroundGuard : IDisposable
     private readonly HashSet<string> _remindedQuota = new(StringComparer.Ordinal);
     private readonly HashSet<string> _remindedFinalQuota = new(StringComparer.Ordinal);
     private DateTime _lastTick;
+    private DateTime _lastWeeklyReviewCheckDay = DateTime.MinValue;
     private double _carry;
     private string? _blockedTarget;
     private bool _disposed;
@@ -47,6 +48,7 @@ public sealed class ForegroundGuard : IDisposable
             _lastTick = now;
             CheckUnlockExpiryReminders();
             CheckDailyQuotaReminders();
+            CheckWeeklyReviewReminder();
 
             var info = ForegroundInspector.Capture();
             if (info is null) return;
@@ -163,6 +165,33 @@ public sealed class ForegroundGuard : IDisposable
     }
 
     private string DisplayNameFor(string target) => RuleEvaluator.ServiceNameForGrant(_service.Config, target);
+
+    /// <summary>
+    /// Once per local day: if last week has usage records, AI review is enabled and no review was generated yet,
+    /// nudge the user to generate it themselves. This only posts a local tray reminder and never sends any data.
+    /// </summary>
+    private void CheckWeeklyReviewReminder()
+    {
+        var now = _service.Now;
+        var day = now.Date;
+        if (_lastWeeklyReviewCheckDay == day) return;
+        _lastWeeklyReviewCheckDay = day;
+        try
+        {
+            var pending = _service.PendingWeeklyReview(now);
+            if (pending is null) return;
+            var start = pending.Value.Date;
+            if (_service.WeeklyReviewReminderShown(start)) return;
+            _service.MarkWeeklyReviewReminderShown(start);
+            var end = start.AddDays(6);
+            _app.NotifyTray("锚点 · 上周复盘可以生成了",
+                $"上周（{start:M月d日}–{end:M月d日}）的用量与解锁记录已准备好。打开锚点「复盘」，由你决定是否生成；锚点不会自动把数据发给 AI。");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("weekly review reminder failed: " + ex.Message);
+        }
+    }
 
     /// <summary>
     /// Heads-up for finite quotas (merged per service group): once when reaching the configured percentage

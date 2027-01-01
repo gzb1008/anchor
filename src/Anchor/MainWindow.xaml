@@ -64,6 +64,8 @@
                                      Content="总览" Tag="&#xE80F;" IsChecked="True" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavHistory" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="历史用量" Tag="&#xE81C;" Checked="Nav_Checked"/>
+                        <RadioButton x:Name="NavReview" Style="{StaticResource NavStyle}" GroupName="MainNav"
+                                     Content="复盘" Tag="&#xE9D2;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavApps" Style="{StaticResource NavStyle}" GroupName="MainNav"
                                      Content="应用规则" Tag="&#xE71D;" Checked="Nav_Checked"/>
                         <RadioButton x:Name="NavSites" Style="{StaticResource NavStyle}" GroupName="MainNav"
@@ -86,7 +88,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.9.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.10.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -135,6 +137,22 @@
 
                         <!-- ================= OVERVIEW ================= -->
                         <StackPanel x:Name="OverviewPanel">
+                            <Border x:Name="ReviewReminderBanner" Visibility="Collapsed" Background="#123B38" CornerRadius="14"
+                                    Padding="18,13" Margin="0,0,0,14" BorderBrush="#1F554F" BorderThickness="1">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="ReviewReminderText" Text="" Foreground="#C9FFF8" FontSize="12.5" Margin="10,0,12,0"
+                                                   TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Style="{StaticResource SmallGhostButton}" Content="去复盘" Click="ReviewReminderGo_Click"
+                                            VerticalAlignment="Center" Margin="14,0,0,0"/>
+                                </Grid>
+                            </Border>
                             <Border CornerRadius="20" Padding="28,25" BorderBrush="#25504A" BorderThickness="1">
                                 <Border.Background>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
@@ -362,6 +380,13 @@
 
                         <!-- ================= HISTORY ================= -->
                         <StackPanel x:Name="HistoryPanel" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                <TextBlock Text="时间范围" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <RadioButton x:Name="HistoryMode7" Style="{StaticResource FilterChip}" GroupName="HistoryMode" Content="近 7 天"
+                                             IsChecked="True" Checked="HistoryMode_Changed"/>
+                                <RadioButton x:Name="HistoryModeMonth" Style="{StaticResource FilterChip}" GroupName="HistoryMode" Content="月度统计"
+                                             Checked="HistoryMode_Changed"/>
+                            </StackPanel>
                             <Grid Margin="0,0,0,14">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
@@ -373,7 +398,7 @@
                                     <StackPanel>
                                         <StackPanel Orientation="Horizontal">
                                             <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" VerticalAlignment="Center"/>
-                                            <TextBlock Text="近 7 天总用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
+                                            <TextBlock x:Name="HistoryTotalLabel" Text="近 7 天总用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
                                         </StackPanel>
                                         <TextBlock x:Name="HistoryTotalText" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
                                         <TextBlock Text="应用 + 网站 · 含未设限软件" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
@@ -386,7 +411,7 @@
                                             <TextBlock Text="日均用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
                                         </StackPanel>
                                         <TextBlock x:Name="HistoryAvgText" Text="0 分钟" FontSize="26" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,8,0,0"/>
-                                        <TextBlock Text="按 7 天平均" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                        <TextBlock x:Name="HistoryAvgSub" Text="按 7 天平均" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="2" Style="{StaticResource Card}" Padding="18,16" Margin="0,0,12,0">
@@ -406,11 +431,11 @@
                                             <TextBlock Text="最高一天" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="7,0,0,0"/>
                                         </StackPanel>
                                         <TextBlock x:Name="HistoryBestText" Text="—" FontSize="15.5" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="0,14,0,0" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="近 7 天中用时最多" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,6,0,0"/>
+                                        <TextBlock x:Name="HistoryBestSub" Text="近 7 天中用时最多" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,6,0,0"/>
                                     </StackPanel>
                                 </Border>
                             </Grid>
-                            <Border Style="{StaticResource Card}" Padding="22,18">
+                            <Border x:Name="HistoryWeekCard" Style="{StaticResource Card}" Padding="22,18">
                                 <StackPanel>
                                     <Grid>
                                         <StackPanel Orientation="Horizontal">
@@ -451,6 +476,118 @@
                                     </ItemsControl>
                                 </StackPanel>
                             </Border>
+                            <StackPanel x:Name="HistoryMonthPanel" Visibility="Collapsed">
+                                <Border Style="{StaticResource Card}" Padding="22,18">
+                                    <StackPanel>
+                                        <Grid>
+                                            <StackPanel>
+                                                <TextBlock Text="月度用量日历" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock Text="按周一到周日排列；颜色越深表示当天总用时越多。点某一天查看当天明细。" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                <Button x:Name="HistoryMonthPrevButton" Style="{StaticResource SmallGhostButton}" Content="‹" Click="HistoryMonthPrev_Click" ToolTip="上个月"/>
+                                                <TextBlock x:Name="HistoryMonthLabel" Text="" Foreground="{StaticResource TextBrush}" FontSize="15" FontWeight="SemiBold"
+                                                           VerticalAlignment="Center" TextAlignment="Center" MinWidth="96" Margin="8,0"/>
+                                                <Button x:Name="HistoryMonthNextButton" Style="{StaticResource SmallGhostButton}" Content="›" Click="HistoryMonthNext_Click" ToolTip="下个月"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <UniformGrid Columns="7" Margin="3,16,3,0">
+                                            <TextBlock Text="一" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="二" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="三" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="四" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="五" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="六" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                            <TextBlock Text="日" Foreground="{StaticResource MutedBrush}" FontSize="11" HorizontalAlignment="Center"/>
+                                        </UniformGrid>
+                                        <ItemsControl x:Name="HistoryMonthDaysList" Margin="0,8,0,0">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <UniformGrid Columns="7"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate DataType="{x:Type vm:HistoryMonthDayVm}">
+                                                    <Button Style="{StaticResource MonthDayButton}" Click="HistoryMonthDay_Click" Margin="3"
+                                                            Visibility="{Binding CellVisibility}" ToolTip="{Binding Tooltip}">
+                                                        <StackPanel>
+                                                            <Grid>
+                                                                <TextBlock Text="{Binding DayLabel}" Foreground="{Binding DayForeground}" FontSize="12.5" FontWeight="{Binding DayFontWeight}" HorizontalAlignment="Left"/>
+                                                                <TextBlock Text="{Binding NoteText}" Foreground="{StaticResource MutedBrush}" FontSize="9.5" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                                            </Grid>
+                                                            <TextBlock Text="{Binding TotalText}" Foreground="{Binding DayForeground}" FontSize="11" Margin="0,7,0,0"
+                                                                       TextAlignment="Left" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock x:Name="HistoryMonthFootNote" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,12,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,16,0,0">
+                                    <StackPanel>
+                                        <Grid>
+                                            <StackPanel>
+                                                <TextBlock Text="月度概览" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock x:Name="HistoryMonthOverviewSub" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,6,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="HistoryMonthTotalInline" Text="" Foreground="{StaticResource AccentSoftBrush}" FontSize="13" FontWeight="SemiBold"
+                                                       HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <Grid Margin="0,16,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="330"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="分类用时" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <ItemsControl x:Name="HistoryMonthCategoryList" Margin="0,10,0,0">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="{x:Type vm:HistoryCategoryVm}">
+                                                            <StackPanel Margin="0,0,12,12">
+                                                                <Grid>
+                                                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextSoftBrush}" FontSize="12"/>
+                                                                    <TextBlock Text="{Binding TimeText}" Foreground="{StaticResource TextBrush}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                                                </Grid>
+                                                                <ProgressBar Style="{StaticResource SlimProgress}" Height="5" Margin="0,6,0,0" Value="{Binding SharePercent}" Foreground="{Binding BarBrush}"/>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <TextBlock x:Name="HistoryMonthCategoryEmpty" Visibility="Collapsed" Text="这个月还没有分类用时。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Margin="28,0,0,0">
+                                                <TextBlock Text="用时最多的软件 / 网站" Foreground="{StaticResource MutedBrush}" FontSize="11.5" FontWeight="SemiBold"/>
+                                                <ItemsControl x:Name="HistoryMonthServiceList" Margin="0,8,0,0">
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate DataType="{x:Type vm:HistoryServiceVm}">
+                                                            <Border BorderBrush="#1E303B" BorderThickness="0,0,0,1" Padding="0,6">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="40"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <Border Width="32" Height="32" CornerRadius="9" Background="{Binding BadgeBackground}" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                                        <TextBlock Text="{Binding BadgeText}" Foreground="{Binding BadgeForeground}" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                    </Border>
+                                                                    <StackPanel Grid.Column="1" Margin="8,0,10,0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                                        <TextBlock Text="{Binding KindText}" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                                                    </StackPanel>
+                                                                    <TextBlock Grid.Column="2" Text="{Binding TimeText}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                                </Grid>
+                                                            </Border>
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                                <TextBlock x:Name="HistoryMonthServiceEmpty" Visibility="Collapsed" Text="这个月还没有记录到应用或网站用时。" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
                             <Border Style="{StaticResource Card}" Padding="22,18" Margin="0,16,0,0">
                                 <StackPanel>
                                     <Grid>
@@ -512,6 +649,169 @@
                                     </Grid>
                                     <TextBlock x:Name="HistoryEmptyText" Visibility="Collapsed" Text="这一天没有记录到使用时间。" Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,14,0,0"/>
                                     <TextBlock Text="历史数据来自数据目录 usage 文件夹里的每日文件；分类按当前分类设置统计，之后改规则或分类不会改旧文件。" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- ================= REVIEW ================= -->
+                        <StackPanel x:Name="ReviewPanel" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                <TextBlock Text="复盘周期" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <RadioButton x:Name="ReviewWeekMode" Style="{StaticResource FilterChip}" GroupName="ReviewMode" Content="每周复盘"
+                                             IsChecked="True" Checked="ReviewMode_Changed"/>
+                                <RadioButton x:Name="ReviewMonthMode" Style="{StaticResource FilterChip}" GroupName="ReviewMode" Content="月度复盘"
+                                             Checked="ReviewMode_Changed"/>
+                            </StackPanel>
+                            <Border Style="{StaticResource Card}" Padding="24,22">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock x:Name="ReviewPeriodTitle" Text="" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                            <TextBlock x:Name="ReviewPeriodRange" Text="" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,6,0,0"/>
+                                        </StackPanel>
+                                        <StackPanel x:Name="ReviewMonthNav" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Visibility="Collapsed">
+                                            <Button x:Name="ReviewPrevMonthButton" Style="{StaticResource SmallGhostButton}" Content="‹" Click="ReviewMonthPrev_Click" ToolTip="上个月"/>
+                                            <TextBlock x:Name="ReviewMonthLabel" Text="" Foreground="{StaticResource TextBrush}" FontSize="14" FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" TextAlignment="Center" MinWidth="96" Margin="8,0"/>
+                                            <Button x:Name="ReviewNextMonthButton" Style="{StaticResource SmallGhostButton}" Content="›" Click="ReviewMonthNext_Click" ToolTip="下个月"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock x:Name="ReviewIntroText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,12,0,0" TextWrapping="Wrap" LineHeight="20"/>
+                                    <Border Background="#111C24" CornerRadius="12" Padding="18,14" Margin="0,15,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock x:Name="ReviewTotalText" Text="—" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock x:Name="ReviewTotalLabel" Text="总用时" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock x:Name="ReviewAvgText" Text="—" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock x:Name="ReviewAvgLabel" Text="日均用时" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock x:Name="ReviewActiveText" Text="—" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock x:Name="ReviewActiveLabel" Text="有记录天数" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="3">
+                                                <TextBlock x:Name="ReviewUnlockText" Text="—" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}"/>
+                                                <TextBlock x:Name="ReviewUnlockLabel" Text="解锁次数" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <TextBlock x:Name="ReviewCompareText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12" Margin="0,12,0,0" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="ReviewAiDisabledText" Visibility="Collapsed" Foreground="#F3C98B" FontSize="12" Margin="0,12,0,0" TextWrapping="Wrap"
+                                               Text="AI 复盘尚未开启。请先在「设置 → AI 解锁审核（可选）」里打开「允许 AI 读取用量统计做复盘」，再回来生成。"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
+                                        <Button x:Name="ReviewGenerateButton" Style="{StaticResource PrimaryButton}" Content="生成复盘" Click="ReviewGenerate_Click"/>
+                                        <Button x:Name="ReviewOpenSettingsButton" Style="{StaticResource SmallGhostButton}" Content="去设置开启" Margin="10,0,0,0"
+                                                Visibility="Collapsed" VerticalAlignment="Center" Click="ReviewOpenSettings_Click"/>
+                                        <TextBlock x:Name="ReviewStatus" Text="" Foreground="{StaticResource AccentSoftBrush}" FontSize="12" Margin="14,0,0,0"
+                                                   VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,13,0,0" TextWrapping="Wrap" LineHeight="18"
+                                               Text="隐私说明：只有你点击「生成」后，锚点才会把所选周期的汇总统计、分类与当前限额、软件/网站用时和解锁记录/理由发送到设置里的 AI 服务。AI 只给建议，不会自己改规则；应用限额建议前会再次确认。数据不完整时会明确标出缺失日期。"/>
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="ReviewContentPanel" Style="{StaticResource Card}" Padding="24,22" Margin="0,16,0,0" Visibility="Collapsed">
+                                <StackPanel>
+                                    <Grid>
+                                        <StackPanel>
+                                            <TextBlock x:Name="ReviewContentTitle" Text="复盘结果" FontSize="19" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                            <TextBlock x:Name="ReviewMetaText" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,5,0,0"/>
+                                        </StackPanel>
+                                        <Border Background="#123B38" CornerRadius="7" Padding="9,4" HorizontalAlignment="Right" VerticalAlignment="Top" BorderBrush="#1F554F" BorderThickness="1">
+                                            <TextBlock Text="已保存到本机" Foreground="{StaticResource AccentSoftBrush}" FontSize="10.5"/>
+                                        </Border>
+                                    </Grid>
+                                    <TextBlock x:Name="ReviewSummaryText" Text="" Foreground="{StaticResource TextBrush}" FontSize="13.5" LineHeight="23" Margin="0,14,0,0" TextWrapping="Wrap"/>
+                                    <Border Height="1" Background="#1E303B" Margin="0,16,0,16"/>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Margin="0,0,18,0">
+                                            <TextBlock Text="做得好的" Foreground="{StaticResource AccentSoftBrush}" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <ItemsControl x:Name="ReviewHighlightsList" Margin="0,9,0,0">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Ellipse Width="5" Height="5" Fill="{StaticResource AccentBrush}" VerticalAlignment="Top" Margin="0,7,0,0"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="8,0,0,0" TextWrapping="Wrap" LineHeight="20"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1">
+                                            <TextBlock Text="可以改进的" Foreground="#FFD28A" FontSize="12.5" FontWeight="SemiBold"/>
+                                            <ItemsControl x:Name="ReviewImprovementsList" Margin="0,9,0,0">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Grid Margin="0,0,0,8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <Ellipse Width="5" Height="5" Fill="#FFD28A" VerticalAlignment="Top" Margin="0,7,0,0"/>
+                                                            <TextBlock Grid.Column="1" Text="{Binding}" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="8,0,0,0" TextWrapping="Wrap" LineHeight="20"/>
+                                                        </Grid>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </StackPanel>
+                                    </Grid>
+                                    <Border Background="#111C24" CornerRadius="12" Padding="16,13" Margin="0,16,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <StackPanel>
+                                            <TextBlock Text="解锁理由观察" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="ReviewUnlockReasonsText" Text="" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,8,0,0" TextWrapping="Wrap" LineHeight="21"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Grid Margin="0,18,0,0">
+                                        <TextBlock Text="限额建议" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
+                                        <TextBlock x:Name="ReviewNoSuggestionsText" Text="" Foreground="{StaticResource MutedBrush}" FontSize="11.5"
+                                                   HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <ItemsControl x:Name="ReviewSuggestionList" Margin="0,10,0,0">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate DataType="{x:Type vm:ReviewSuggestionVm}">
+                                                <Border Background="#111C24" CornerRadius="12" Padding="15,13" Margin="0,0,0,10"
+                                                        BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                                    <StackPanel>
+                                                        <Grid>
+                                                            <StackPanel>
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <Border Background="#123B38" CornerRadius="6" Padding="7,3">
+                                                                        <TextBlock Text="{Binding KindLabel}" Foreground="{StaticResource AccentSoftBrush}" FontSize="10.5"/>
+                                                                    </Border>
+                                                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="13.5" FontWeight="SemiBold" Margin="9,0,0,0" VerticalAlignment="Center"/>
+                                                                </StackPanel>
+                                                                <TextBlock Text="{Binding ChangeText}" Foreground="{StaticResource TextBrush}" FontSize="13" Margin="0,8,0,0"/>
+                                                            </StackPanel>
+                                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{Binding ActionsVisibility}">
+                                                                <Button Style="{StaticResource SmallGhostButton}" Content="应用建议" Click="ApplyReviewSuggestion_Click"/>
+                                                                <Button Style="{StaticResource SmallGhostButton}" Content="忽略" Click="IgnoreReviewSuggestion_Click" Margin="8,0,0,0"/>
+                                                            </StackPanel>
+                                                            <TextBlock Text="已应用" Foreground="{StaticResource SuccessBrush}" FontSize="12" FontWeight="SemiBold"
+                                                                       HorizontalAlignment="Right" VerticalAlignment="Top" Visibility="{Binding AppliedVisibility}"/>
+                                                        </Grid>
+                                                        <TextBlock Text="{Binding Reason}" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap" LineHeight="18"/>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <TextBlock Text="应用建议前会再次确认；只会修改当前对应的应用/网站每日限额或分类总限额，不会修改规则开关、夜间范围或禁用时段。已应用的限额不会再回退；重新生成复盘会覆盖这份文字结果。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="18"/>
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1046,9 +1346,25 @@
                                         <TextBlock Text="一个解锁流程里你最多能向 AI 发几条消息。达到上限后只能接受 AI 已有的报价或放弃；重新发起解锁会从第一轮开始。"
                                                    Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="14,0,0,7" VerticalAlignment="Bottom" TextWrapping="Wrap" MaxWidth="560"/>
                                     </StackPanel>
+                                    <Border Background="#111C24" CornerRadius="11" Padding="14,12" Margin="0,15,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <CheckBox x:Name="AiReviewCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Top" Margin="0,2,0,0"/>
+                                                <StackPanel Grid.Column="1" Margin="13,0,0,0">
+                                                    <TextBlock Text="允许 AI 读取用量统计做复盘" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
+                                                    <TextBlock Text="独立开关，默认关闭，不要求开启 AI 解锁审核。开启后也不会自动发送：只有你在「复盘」页点击生成时，才会发送所选周期的用量统计、当前限额、软件/网站用时、解锁记录与理由。结果和 AI 建议保存在本机 reviews 文件夹。"
+                                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="19"/>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
                                     <Border Background="#111C24" CornerRadius="11" Padding="13,11" Margin="0,15,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
                                         <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19">
-                                            隐私提醒：开启后，每次向 AI 提交协商消息都会把消息内容（理由、期望时长、还价说明）、之前的协商记录、受限对象名称、今日已用时长、当前时间和是否处于夜间禁用时段发送到上面填写的 AI 服务；解锁记录页会保存最终接受报价的结论与评语。请只使用你信任的服务，或改用本机 Ollama 以避免协商内容离开这台电脑。
+                                            隐私提醒：AI 解锁审核开启后，每次提交协商消息都会把消息内容（理由、期望时长、还价说明）、之前的协商记录、受限对象名称、今日已用时长、当前时间和是否处于夜间禁用时段发送到上面填写的 AI 服务；AI 复盘开启后，只有你在「复盘」页点击生成时才会发送所选周期的用量统计、当前限额与解锁记录/理由。请只使用你信任的服务，或改用本机 Ollama 以避免这些内容离开这台电脑。
                                         </TextBlock>
                                     </Border>
                                     <StackPanel Orientation="Horizontal" Margin="0,16,0,0">
@@ -1135,7 +1451,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.9.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.10.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

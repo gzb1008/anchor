@@ -32,16 +32,37 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<CategoryLimitVm> _categoryLimitVms = new();
     private readonly ObservableCollection<string> _categoryOptions = new();
     private readonly ObservableCollection<HistoryDayVm> _historyDays = new();
+    private readonly ObservableCollection<HistoryMonthDayVm> _historyMonthDays = new();
+    private readonly ObservableCollection<HistoryCategoryVm> _historyMonthCategories = new();
+    private readonly ObservableCollection<HistoryServiceVm> _historyMonthServices = new();
     private readonly ObservableCollection<HistoryServiceVm> _historyServices = new();
     private readonly ObservableCollection<HistoryCategoryVm> _historyCategories = new();
+    private readonly ObservableCollection<string> _reviewHighlights = new();
+    private readonly ObservableCollection<string> _reviewImprovements = new();
+    private readonly ObservableCollection<ReviewSuggestionVm> _reviewSuggestionVms = new();
     private readonly ObservableCollection<CategoryManagerVm> _categoryManagerVms = new();
     private readonly ObservableCollection<NightScopeOptionVm> _nightCategoryVms = new();
     private readonly ObservableCollection<NightScopeOptionVm> _nightRuleVms = new();
     private readonly Dictionary<DateTime, DailyUsage?> _historyPastCache = new();
+    private readonly Dictionary<DateTime, DailyUsage?> _reviewPastCache = new();
     private DateTime _historyCacheDay = DateTime.MinValue;
+    private DateTime _reviewCacheDay = DateTime.MinValue;
     private DateTime? _historySelectedDate;
+    private string _historyMode = "7d";
+    private DateTime _historyMonth;
+    private string _historyMonthSignature = "";
     private string _historySignature = "";
     private string _historyDetailSignature = "";
+    private string _reviewMode = "week";
+    private DateTime _reviewMonth;
+    private string _reviewLoadedKey = "";
+    private SavedReview? _reviewCachedReview;
+    private string _reviewContentSignature = "";
+    private bool _reviewBusy;
+    private string _reviewStatusMessage = "";
+    private bool _reviewStatusOk;
+    private DateTime _reviewReminderCacheDay = DateTime.MinValue;
+    private DateTime? _reviewReminderPending;
     private string _categoryTotalsSignature = "";
     private string _categoryManagerSignature = "";
     private bool _categoryLimitDirty;
@@ -64,6 +85,8 @@ public partial class MainWindow : Window
     {
         _service = service;
         _app = app;
+        _historyMonth = new DateTime(service.Now.Year, service.Now.Month, 1);
+        _reviewMonth = _historyMonth;
         InitializeComponent();
         AppRulesList.ItemsSource = _appVms;
         SiteRulesList.ItemsSource = _siteVms;
@@ -75,8 +98,14 @@ public partial class MainWindow : Window
         AppCategoryLimitsList.ItemsSource = _categoryLimitVms;
         SiteCategoryLimitsList.ItemsSource = _categoryLimitVms;
         HistoryDaysList.ItemsSource = _historyDays;
+        HistoryMonthDaysList.ItemsSource = _historyMonthDays;
+        HistoryMonthCategoryList.ItemsSource = _historyMonthCategories;
+        HistoryMonthServiceList.ItemsSource = _historyMonthServices;
         HistoryServiceList.ItemsSource = _historyServices;
         HistoryCategoryList.ItemsSource = _historyCategories;
+        ReviewHighlightsList.ItemsSource = _reviewHighlights;
+        ReviewImprovementsList.ItemsSource = _reviewImprovements;
+        ReviewSuggestionList.ItemsSource = _reviewSuggestionVms;
         CategoryManagerList.ItemsSource = _categoryManagerVms;
         NightCategoriesList.ItemsSource = _nightCategoryVms;
         NightRulesList.ItemsSource = _nightRuleVms;
@@ -99,11 +128,28 @@ public partial class MainWindow : Window
     /// <summary>Development diagnostics: switches section without activating the window.</summary>
     internal void NavigateForTour(string section) => SelectNav(section);
 
+    /// <summary>Development diagnostics: open the monthly history view for a specific month.</summary>
+    internal void ShowHistoryMonthForTour(DateTime month)
+    {
+        var first = new DateTime(month.Year, month.Month, 1);
+        _historyMode = "month";
+        _historyMonth = first;
+        _historySelectedDate = null;
+        if (HistoryModeMonth.IsChecked != true) HistoryModeMonth.IsChecked = true;
+        _historyMonth = first;
+        _historySelectedDate = null;
+        _historySignature = "";
+        _historyDetailSignature = "";
+        _historyMonthSignature = "";
+        RefreshDashboard();
+    }
+
     private void SelectNav(string section)
     {
         var target = section switch
         {
             "history" => NavHistory,
+            "review" => NavReview,
             "apps" => NavApps,
             "sites" => NavSites,
             "night" => NavNight,
@@ -111,7 +157,7 @@ public partial class MainWindow : Window
             "settings" => NavSettings,
             _ => NavOverview,
         };
-        section = section == "history" || section == "apps" || section == "sites" || section == "night" || section == "unlocks" || section == "settings" ? section : "overview";
+        section = section == "history" || section == "review" || section == "apps" || section == "sites" || section == "night" || section == "unlocks" || section == "settings" ? section : "overview";
         if (target.IsChecked == true) ApplySection(section);
         else target.IsChecked = true;
     }
@@ -121,6 +167,7 @@ public partial class MainWindow : Window
         if (!_loaded) return;
         if (ReferenceEquals(sender, NavApps)) ApplySection("apps");
         else if (ReferenceEquals(sender, NavHistory)) ApplySection("history");
+        else if (ReferenceEquals(sender, NavReview)) ApplySection("review");
         else if (ReferenceEquals(sender, NavSites)) ApplySection("sites");
         else if (ReferenceEquals(sender, NavNight)) ApplySection("night");
         else if (ReferenceEquals(sender, NavUnlocks)) ApplySection("unlocks");
@@ -133,6 +180,7 @@ public partial class MainWindow : Window
         _currentSection = section;
         OverviewPanel.Visibility = section == "overview" ? Visibility.Visible : Visibility.Collapsed;
         HistoryPanel.Visibility = section == "history" ? Visibility.Visible : Visibility.Collapsed;
+        ReviewPanel.Visibility = section == "review" ? Visibility.Visible : Visibility.Collapsed;
         AppRulesPanel.Visibility = section == "apps" ? Visibility.Visible : Visibility.Collapsed;
         SiteRulesPanel.Visibility = section == "sites" ? Visibility.Visible : Visibility.Collapsed;
         NightPanel.Visibility = section == "night" ? Visibility.Visible : Visibility.Collapsed;
@@ -142,7 +190,11 @@ public partial class MainWindow : Window
         {
             case "history":
                 PageTitle.Text = "历史用量";
-                PageSubtitle.Text = "最近 7 天的节奏，和每一天的细节。";
+                PageSubtitle.Text = "近 7 天与月度节奏，和每一天的细节。";
+                break;
+            case "review":
+                PageTitle.Text = "AI 复盘";
+                PageSubtitle.Text = "每周/每月，让 AI 帮你看清时间花在哪里。";
                 break;
             case "apps":
                 PageTitle.Text = "应用规则";
@@ -237,6 +289,8 @@ public partial class MainWindow : Window
             SyncActiveRules();
             SyncUsageReport(cfg, usage);
             if (_currentSection == "history") RefreshHistory(cfg, usage);
+            if (_currentSection == "review") RefreshReview(cfg, usage, now);
+            if (_currentSection == "overview") RefreshReviewReminder(now);
             if (_currentSection == "unlocks") RefreshUnlockRecords(usage, now);
 
             var appTotal = cfg.AppRules
@@ -368,15 +422,6 @@ public partial class MainWindow : Window
         ActiveRulesEmpty.Visibility = desired.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    // Windows shell/system helper processes are noise in a "how did I spend my time" list.
-    private static readonly HashSet<string> NoiseUsageProcesses = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "searchhost.exe", "searchapp.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
-        "textinputhost.exe", "lockapp.exe", "applicationframehost.exe", "shellhost.exe", "widgets.exe",
-        "widgetservice.exe", "widgetshost.exe", "runtimebroker.exe", "sihost.exe", "taskhostw.exe",
-        "dwm.exe", "ctfmon.exe",
-    };
-
     private static Brush FrozenBrush(byte r, byte g, byte b)
     {
         var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
@@ -417,45 +462,13 @@ public partial class MainWindow : Window
 
     /// <summary>Usage rows shown to the user: tracked time only, shell noise and Anchor's own time excluded.</summary>
     private static List<ServiceUsageInfo> DisplayUsageRows(AnchorConfig cfg, DailyUsage usage)
-    {
-        return RuleEvaluator.BuildServiceUsage(cfg, usage)
-            .Where(r => r.UsedSeconds > 0)
-            .Where(r => !(r.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
-                          && NoiseUsageProcesses.Contains(r.ServiceId[4..])))
-            .ToList();
-    }
+        => UsageDisplay.VisibleRows(cfg, usage);
 
     private static string DisplayUsageName(ServiceUsageInfo row)
-    {
-        if (row.HasAppRule || row.HasSiteRule) return row.Name;
-        if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)) return FriendlyUsageName(row.ServiceId[4..]);
-        if (row.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) return row.ServiceId[5..];
-        return row.Name;
-    }
+        => UsageDisplay.NameOf(row);
 
     private static string FriendlyUsageName(string processName)
-    {
-        var p = RuleEvaluator.NormalizeProcessName(processName);
-        return p switch
-        {
-            "msedge.exe" => "Microsoft Edge",
-            "chrome.exe" => "Google Chrome",
-            "firefox.exe" => "Mozilla Firefox",
-            "explorer.exe" => "文件资源管理器",
-            "bilibili.exe" => "哔哩哔哩",
-            "steam.exe" => "Steam",
-            "code.exe" => "Visual Studio Code",
-            "pycharm64.exe" => "PyCharm",
-            "idea64.exe" => "IntelliJ IDEA",
-            "wechat.exe" => "微信",
-            "weixin.exe" => "微信",
-            "qq.exe" => "QQ",
-            "windowsterminal.exe" => "Windows Terminal",
-            "snippingtool.exe" => "截图工具",
-            "devenv.exe" => "Visual Studio",
-            _ => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p[..^4] : p,
-        };
-    }
+        => UsageDisplay.FriendlyName(processName);
 
     private static string UsageKindText(ServiceUsageInfo row, int categoryLimitMinutes)
     {
@@ -803,10 +816,6 @@ public partial class MainWindow : Window
         RefreshDashboard();
     }
 
-    /// <summary>
-    /// Builds the 7-day trend and the selected day's detail. Past days come from their usage files (loaded once
-    /// and cached until the local day rolls over); today uses the live snapshot. Historical files are never written.
-    /// </summary>
     private void RefreshHistory(AnchorConfig cfg, DailyUsage todayUsage)
     {
         var today = _service.Now.Date;
@@ -816,24 +825,224 @@ public partial class MainWindow : Window
             _historyPastCache.Clear();
             _historySignature = "";
             _historyDetailSignature = "";
-            if (_historySelectedDate is null || _historySelectedDate > today || _historySelectedDate < today.AddDays(-6))
-                _historySelectedDate = today;
+            _historyMonthSignature = "";
         }
+        var currentMonth = new DateTime(today.Year, today.Month, 1);
+        if (_historyMonth == default || _historyMonth > currentMonth) _historyMonth = currentMonth;
+        else _historyMonth = new DateTime(_historyMonth.Year, _historyMonth.Month, 1);
+        // Keep the mode in sync even if a mode switch happened before the window was loaded.
+        if (HistoryModeMonth.IsChecked == true) _historyMode = "month";
+        else if (HistoryMode7.IsChecked == true) _historyMode = "7d";
+        if (_historyMode == "month") RefreshHistoryMonth(cfg, todayUsage, today);
+        else RefreshHistoryWeek(cfg, todayUsage, today);
+    }
+
+    private void HistoryMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        var mode = HistoryModeMonth.IsChecked == true ? "month" : "7d";
+        if (mode == _historyMode) return;
+        _historyMode = mode;
+        if (mode == "month")
+            _historyMonth = new DateTime(_service.Now.Year, _service.Now.Month, 1);
+        _historySelectedDate = null;
+        _historySignature = "";
+        _historyDetailSignature = "";
+        _historyMonthSignature = "";
+        RefreshDashboard();
+    }
+
+    private void HistoryMonthPrev_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        _historyMonth = new DateTime(_historyMonth.Year, _historyMonth.Month, 1).AddMonths(-1);
+        _historySelectedDate = null;
+        _historyMonthSignature = "";
+        _historyDetailSignature = "";
+        RefreshDashboard();
+    }
+
+    private void HistoryMonthNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        var currentMonth = new DateTime(_service.Now.Year, _service.Now.Month, 1);
+        var month = new DateTime(_historyMonth.Year, _historyMonth.Month, 1);
+        if (month >= currentMonth) return;
+        _historyMonth = month.AddMonths(1);
+        _historySelectedDate = null;
+        _historyMonthSignature = "";
+        _historyDetailSignature = "";
+        RefreshDashboard();
+    }
+
+    private void HistoryMonthDay_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not HistoryMonthDayVm vm || vm.Date == default) return;
+        _historySelectedDate = vm.Date.Date;
+        RefreshDashboard();
+    }
+
+    private DailyUsage? GetHistoryUsage(DateTime date, DateTime today, DailyUsage todayUsage)
+    {
+        if (date == today) return todayUsage;
+        if (!_historyPastCache.TryGetValue(date, out var usage))
+        {
+            usage = _service.GetUsageForDate(date);
+            _historyPastCache[date] = usage;
+        }
+        return usage;
+    }
+
+    private static Brush HistoryMonthCellBrush(int totalSeconds, int maxSeconds)
+    {
+        if (totalSeconds <= 0 || maxSeconds <= 0) return FrozenBrush(19, 31, 41);
+        var ratio = Math.Clamp(totalSeconds / (double)maxSeconds, 0, 1);
+        return FrozenBrush(
+            (byte)Math.Round(19 + 6 * ratio),
+            (byte)Math.Round(31 + 35 * ratio),
+            (byte)Math.Round(41 + 30 * ratio));
+    }
+
+    private void RefreshHistoryMonth(AnchorConfig cfg, DailyUsage todayUsage, DateTime today)
+    {
+        var month = new DateTime(_historyMonth.Year, _historyMonth.Month, 1);
+        var currentMonth = new DateTime(today.Year, today.Month, 1);
+        if (month > currentMonth) month = currentMonth;
+        _historyMonth = month;
+        var (start, end) = UsagePeriodBuilder.MonthRange(month, today);
+        if (end < start) end = start;
+        var partial = UsagePeriodBuilder.IsPartialMonth(month, today);
+        var byDate = new Dictionary<DateTime, DailyUsage?>();
+        for (var date = start; date <= end; date = date.AddDays(1))
+            byDate[date] = GetHistoryUsage(date, today, todayUsage);
+        var report = UsagePeriodBuilder.Build(cfg, start, end, byDate, partial);
+
+        HistoryWeekCard.Visibility = Visibility.Collapsed;
+        HistoryMonthPanel.Visibility = Visibility.Visible;
+        var monthLabel = UsagePeriodBuilder.MonthLabel(month);
+        HistoryMonthLabel.Text = monthLabel;
+        HistoryMonthNextButton.IsEnabled = month < currentMonth;
+        HistoryTotalLabel.Text = $"{monthLabel}总用时";
+        HistoryAvgSub.Text = $"按 {report.DayCount} 天平均";
+        HistoryBestSub.Text = "所选月份中用时最多";
+        HistoryTotalText.Text = RuleVm.FormatMinutes(report.TotalSeconds);
+        HistoryAvgText.Text = RuleVm.FormatMinutes(report.DailyAverageSeconds);
+        HistoryDaysText.Text = $"{report.ActiveDays} / {report.DayCount} 天";
+        var best = report.Days.OrderByDescending(d => d.TotalSeconds).ThenBy(d => d.Date).FirstOrDefault();
+        HistoryBestText.Text = best is not null && best.TotalSeconds > 0
+            ? $"{best.Date.ToString("M/d", CultureInfo.InvariantCulture)} · {RuleVm.FormatMinutes(best.TotalSeconds)}"
+            : "—";
+        HistoryTrendSummary.Text = "";
+
+        var selected = (_historySelectedDate ?? default).Date;
+        if (selected < start || selected > end) selected = month == currentMonth ? today : end;
+        _historySelectedDate = selected;
+
+        var maxTotal = report.Days.Count == 0 ? 0 : report.Days.Max(d => d.TotalSeconds);
+        var cells = new List<HistoryMonthDayVm>();
+        var offset = ((int)start.DayOfWeek + 6) % 7;
+        for (var i = 0; i < offset; i++)
+            cells.Add(new HistoryMonthDayVm { CellVisibility = Visibility.Collapsed, DayForeground = Brushes.Transparent });
+        foreach (var day in report.Days)
+        {
+            var hasFile = day.HasFile;
+            var totalText = !hasFile ? "—" : day.TotalSeconds > 0 ? RuleVm.FormatMinutes(day.TotalSeconds) : "0 分钟";
+            var note = day.Date == today ? "今天" : hasFile ? "" : "无记录";
+            var tooltip = !hasFile
+                ? $"{day.Date:M月d日}：没有记录到使用数据（没有记录不等于没有使用）"
+                : $"{day.Date:M月d日}：{RuleVm.FormatMinutes(day.TotalSeconds)}";
+            cells.Add(new HistoryMonthDayVm
+            {
+                Date = day.Date,
+                DayLabel = day.Date.Day.ToString(CultureInfo.InvariantCulture),
+                TotalText = totalText,
+                NoteText = note,
+                Tooltip = tooltip,
+                IsSelected = day.Date == selected,
+                CellBackground = HistoryMonthCellBrush(day.TotalSeconds, maxTotal),
+                CellBorder = FrozenBrush(32, 49, 61),
+                DayForeground = hasFile ? FrozenBrush(223, 235, 242) : FrozenBrush(116, 134, 148),
+                DayFontWeight = day.Date == today ? FontWeights.Bold : FontWeights.SemiBold,
+            });
+        }
+        var cellSignature = string.Join("|", cells.Select(c =>
+            $"{c.Date:yyyyMMdd}:{c.DayLabel}:{c.TotalText}:{c.NoteText}:{c.IsSelected}:{c.CellVisibility}:{c.DayFontWeight}"));
+        if (cellSignature != _historyMonthSignature)
+        {
+            _historyMonthSignature = cellSignature;
+            _historyMonthDays.Clear();
+            foreach (var cell in cells) _historyMonthDays.Add(cell);
+        }
+
+        var rangeNote = month == currentMonth
+            ? $"本月至今（{start:M月d日}–{end:M月d日}）"
+            : $"{monthLabel}（{start:M月d日}–{end:M月d日}）";
+        var missingNote = report.MissingDates.Count > 0
+            ? $" · 缺少 {report.MissingDates.Count} 天记录（没有记录不等于没有使用）"
+            : "";
+        var partialNote = partial ? " · 本月尚未结束，后续日期未计入" : "";
+        HistoryMonthFootNote.Text = $"{rangeNote} · 有记录 {report.RecordedDays} / {report.DayCount} 天{missingNote}{partialNote}";
+
+        _historyMonthCategories.Clear();
+        foreach (var category in report.Categories.Where(c => c.UsedSeconds > 0))
+        {
+            _historyMonthCategories.Add(new HistoryCategoryVm
+            {
+                Name = category.Name,
+                TimeText = RuleVm.FormatMinutes(category.UsedSeconds),
+                SharePercent = report.TotalSeconds > 0 ? Math.Min(100, category.UsedSeconds * 100.0 / report.TotalSeconds) : 0,
+                BarBrush = BadgeForCategory(category.Name).Foreground,
+            });
+        }
+        _historyMonthServices.Clear();
+        foreach (var service in report.Services.Where(s => s.UsedSeconds > 0).Take(10))
+        {
+            var name = service.Name;
+            var kind = service.KindLabel + (service.GroupKey.Length > 0 ? " · 同组已合并" : "") + $" · 本期 {service.DaysUsed} 天";
+            if (service.LimitHitDays > 0) kind += $" · 触顶 {service.LimitHitDays} 天";
+            var (badgeBackground, badgeForeground) = BadgeForCategory(service.Category);
+            _historyMonthServices.Add(new HistoryServiceVm
+            {
+                Name = name,
+                KindText = kind,
+                TimeText = RuleVm.FormatMinutes(service.UsedSeconds),
+                BadgeText = BadgeMonogram(name),
+                BadgeBackground = badgeBackground,
+                BadgeForeground = badgeForeground,
+            });
+        }
+        HistoryMonthCategoryEmpty.Visibility = _historyMonthCategories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryMonthServiceEmpty.Visibility = _historyMonthServices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        HistoryMonthOverviewSub.Text = $"{monthLabel}{(partial ? "（至今）" : "")} · 分类与用时排行";
+        HistoryMonthTotalInline.Text = report.TotalSeconds > 0 ? $"合计 {RuleVm.FormatMinutes(report.TotalSeconds)}" : "";
+
+        var selectedUsage = GetHistoryUsage(selected, today, todayUsage);
+        var rows = selectedUsage is null ? new List<ServiceUsageInfo>() : DisplayUsageRows(cfg, selectedUsage);
+        var app = rows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
+        var site = rows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
+        RefreshHistoryDetail(cfg, selected, selectedUsage, rows, app, site, app + site);
+    }
+
+    /// <summary>
+    /// Builds the 7-day trend and the selected day's detail. Past days come from their usage files (loaded once
+    /// and cached until the local day rolls over); today uses the live snapshot. Historical files are never written.
+    /// </summary>
+    private void RefreshHistoryWeek(AnchorConfig cfg, DailyUsage todayUsage, DateTime today)
+    {
         var selected = (_historySelectedDate ?? today).Date;
         if (selected > today || selected < today.AddDays(-6)) selected = today;
         _historySelectedDate = selected;
+        HistoryWeekCard.Visibility = Visibility.Visible;
+        HistoryMonthPanel.Visibility = Visibility.Collapsed;
+        HistoryTotalLabel.Text = "近 7 天总用时";
+        HistoryAvgSub.Text = "按 7 天平均";
+        HistoryBestSub.Text = "近 7 天中用时最多";
 
         var stats = new List<(DateTime Date, DailyUsage? Usage, List<ServiceUsageInfo> Rows, int App, int Site, int Total)>();
         for (var i = 6; i >= 0; i--)
         {
             var date = today.AddDays(-i);
-            DailyUsage? usage;
-            if (date == today) usage = todayUsage;
-            else if (!_historyPastCache.TryGetValue(date, out usage))
-            {
-                usage = _service.GetUsageForDate(date);
-                _historyPastCache[date] = usage;
-            }
+            var usage = GetHistoryUsage(date, today, todayUsage);
             var rows = usage is null ? new List<ServiceUsageInfo>() : DisplayUsageRows(cfg, usage);
             var app = rows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
             var site = rows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
@@ -924,6 +1133,480 @@ public partial class MainWindow : Window
         }
         HistoryCategoryEmpty.Visibility = _historyCategories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         HistoryServiceEmpty.Visibility = _historyServices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ------------------------------------------------------------------ AI review
+
+    private sealed class ReviewPeriodInfo
+    {
+        public DateTime Start { get; init; }
+        public DateTime End { get; init; }
+        public DateTime PreviousStart { get; init; }
+        public DateTime PreviousEnd { get; init; }
+        public bool Partial { get; init; }
+        public string Label { get; init; } = "";
+        public string PreviousLabel { get; init; } = "";
+        public string RangeText { get; init; } = "";
+        public string Title { get; init; } = "";
+        public string Intro { get; init; } = "";
+    }
+
+    private void InvalidateReviewCache()
+    {
+        _reviewReminderCacheDay = DateTime.MinValue;
+        _reviewReminderPending = null;
+        _reviewLoadedKey = "";
+        _reviewCachedReview = null;
+        _reviewContentSignature = "";
+    }
+
+    private DateTime? GetPendingWeeklyReview(DateTime now)
+    {
+        var cfg = _service.Config;
+        if (cfg.Ai?.ReviewEnabled != true) return null;
+        if (_reviewReminderCacheDay != now.Date)
+        {
+            _reviewReminderCacheDay = now.Date;
+            _reviewReminderPending = _service.PendingWeeklyReview(now);
+        }
+        return _reviewReminderPending;
+    }
+
+    private void RefreshReviewReminder(DateTime now)
+    {
+        var pending = GetPendingWeeklyReview(now);
+        if (pending is null)
+        {
+            ReviewReminderBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var start = pending.Value.Date;
+        var end = start.AddDays(6);
+        ReviewReminderText.Text = $"上周（{start:M月d日}–{end:M月d日}）的用量与解锁记录已准备好。打开「复盘」，由你决定是否生成。";
+        ReviewReminderBanner.Visibility = Visibility.Visible;
+    }
+
+    private void ReviewReminderGo_Click(object sender, RoutedEventArgs e) => SelectNav("review");
+
+    private void ReviewOpenSettings_Click(object sender, RoutedEventArgs e) => SelectNav("settings");
+
+    private void ReviewMode_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        var mode = ReviewMonthMode.IsChecked == true ? "month" : "week";
+        if (mode == _reviewMode) return;
+        _reviewMode = mode;
+        _reviewStatusMessage = "";
+        _reviewStatusOk = true;
+        _reviewLoadedKey = "";
+        _reviewCachedReview = null;
+        _reviewContentSignature = "";
+        RefreshDashboard();
+    }
+
+    private void ReviewMonthPrev_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        _reviewMonth = new DateTime(_reviewMonth.Year, _reviewMonth.Month, 1).AddMonths(-1);
+        _reviewStatusMessage = "";
+        _reviewLoadedKey = "";
+        _reviewCachedReview = null;
+        _reviewContentSignature = "";
+        RefreshDashboard();
+    }
+
+    private void ReviewMonthNext_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_loaded) return;
+        var currentMonth = new DateTime(_service.Now.Year, _service.Now.Month, 1);
+        var month = new DateTime(_reviewMonth.Year, _reviewMonth.Month, 1);
+        if (month >= currentMonth) return;
+        _reviewMonth = month.AddMonths(1);
+        _reviewStatusMessage = "";
+        _reviewLoadedKey = "";
+        _reviewCachedReview = null;
+        _reviewContentSignature = "";
+        RefreshDashboard();
+    }
+
+    private ReviewPeriodInfo GetReviewPeriod(DateTime now)
+    {
+        var today = now.Date;
+        if (_reviewMode == "week")
+        {
+            var (start, end) = UsagePeriodBuilder.LastCompletedWeek(today);
+            var (prevStart, prevEnd) = UsagePeriodBuilder.PreviousRange("week", start, end);
+            return new ReviewPeriodInfo
+            {
+                Start = start, End = end, PreviousStart = prevStart, PreviousEnd = prevEnd, Partial = false,
+                Label = UsagePeriodBuilder.RangeLabel(start, end),
+                PreviousLabel = $"上一周（{prevStart:M月d日}–{prevEnd:M月d日}）",
+                RangeText = $"{start:yyyy-MM-dd} 至 {end:yyyy-MM-dd} · 自然周（周一至周日）",
+                Title = $"上周复盘 · {start:M月d日}–{end:M月d日}",
+                Intro = "每周一之后，可以复盘上一个完整自然周（周一至周日）。由你点击生成；锚点不会自动把数据发给 AI。",
+            };
+        }
+
+        var currentMonth = new DateTime(today.Year, today.Month, 1);
+        var month = new DateTime(_reviewMonth.Year, _reviewMonth.Month, 1);
+        if (month > currentMonth) month = currentMonth;
+        _reviewMonth = month;
+        var (monthStart, monthEnd) = UsagePeriodBuilder.MonthRange(month, today);
+        var partial = UsagePeriodBuilder.IsPartialMonth(month, today);
+        var (prevMStart, prevMEnd) = UsagePeriodBuilder.PreviousRange("month", monthStart, monthEnd);
+        var label = $"{month:yyyy年M月}{(partial ? "（至今）" : "")}";
+        return new ReviewPeriodInfo
+        {
+            Start = monthStart, End = monthEnd, PreviousStart = prevMStart, PreviousEnd = prevMEnd, Partial = partial,
+            Label = label,
+            PreviousLabel = partial
+                ? $"上月同期（{prevMStart:M月d日}–{prevMEnd:M月d日}）"
+                : $"上月（{prevMStart:M月d日}–{prevMEnd:M月d日}）",
+            RangeText = $"{monthStart:yyyy-MM-dd} 至 {monthEnd:yyyy-MM-dd} · 自然月" + (partial ? "（本月尚未结束，统计到今日）" : ""),
+            Title = $"{month:yyyy年M月}复盘{(partial ? "（至今）" : "")}",
+            Intro = partial
+                ? "按自然月复盘；本月只统计到今天，不会把未来日期算作缺失。由你点击生成；锚点不会自动把数据发给 AI。"
+                : "按自然月复盘。由你点击生成；锚点不会自动把数据发给 AI。",
+        };
+    }
+
+    private DailyUsage? GetReviewUsage(DateTime date, DateTime today, DailyUsage todayUsage)
+    {
+        if (date == today) return todayUsage;
+        if (!_reviewPastCache.TryGetValue(date, out var usage))
+        {
+            usage = _service.GetUsageForDate(date);
+            _reviewPastCache[date] = usage;
+        }
+        return usage;
+    }
+
+    private UsagePeriodReport BuildReviewReport(AnchorConfig cfg, DateTime start, DateTime end, DateTime today,
+        DailyUsage todayUsage, bool partial)
+    {
+        var byDate = new Dictionary<DateTime, DailyUsage?>();
+        for (var date = start; date <= end; date = date.AddDays(1))
+            byDate[date] = GetReviewUsage(date, today, todayUsage);
+        return UsagePeriodBuilder.Build(cfg, start, end, byDate, partial);
+    }
+
+    private void RefreshReview(AnchorConfig cfg, DailyUsage todayUsage, DateTime now)
+    {
+        var today = now.Date;
+        if (_reviewCacheDay != today)
+        {
+            _reviewCacheDay = today;
+            _reviewPastCache.Clear();
+        }
+        if (ReviewMonthMode.IsChecked == true) _reviewMode = "month";
+        else if (ReviewWeekMode.IsChecked == true) _reviewMode = "week";
+        var period = GetReviewPeriod(now);
+        var current = BuildReviewReport(cfg, period.Start, period.End, today, todayUsage, period.Partial);
+        var previous = BuildReviewReport(cfg, period.PreviousStart, period.PreviousEnd, today, todayUsage, false);
+        var reviewEnabled = cfg.Ai?.ReviewEnabled == true;
+        var monthMode = _reviewMode == "month";
+
+        ReviewPeriodTitle.Text = period.Title;
+        ReviewPeriodRange.Text = period.RangeText;
+        ReviewIntroText.Text = period.Intro;
+        var monthLabel = monthMode ? UsagePeriodBuilder.MonthLabel(period.Start) : "";
+        ReviewMonthNav.Visibility = monthMode ? Visibility.Visible : Visibility.Collapsed;
+        if (monthMode)
+        {
+            ReviewMonthLabel.Text = monthLabel;
+            ReviewNextMonthButton.IsEnabled = period.Start < new DateTime(today.Year, today.Month, 1);
+        }
+        ReviewTotalText.Text = RuleVm.FormatMinutes(current.TotalSeconds);
+        ReviewTotalLabel.Text = monthMode ? $"{monthLabel}总用时" : "上周总用时";
+        ReviewAvgText.Text = RuleVm.FormatMinutes(current.DailyAverageSeconds);
+        ReviewAvgLabel.Text = $"日均 · 按 {current.DayCount} 天";
+        ReviewActiveText.Text = $"{current.ActiveDays} / {current.DayCount} 天";
+        ReviewActiveLabel.Text = current.MissingDates.Count > 0
+            ? $"有用时天数 · 缺 {current.MissingDates.Count} 天记录"
+            : "有用时天数";
+        ReviewUnlockText.Text = $"{current.UnlockCount} 次";
+        ReviewUnlockLabel.Text = $"解锁次数 · 拦截 {current.BlocksTotal} 次";
+        ReviewCompareText.Text = BuildReviewComparison(period, current, previous);
+
+        var key = $"{_reviewMode}|{period.Start:yyyy-MM-dd}";
+        if (key != _reviewLoadedKey)
+        {
+            _reviewLoadedKey = key;
+            _reviewCachedReview = _service.LoadReview(_reviewMode, period.Start);
+            _reviewContentSignature = "";
+        }
+        var saved = _reviewCachedReview;
+        ReviewAiDisabledText.Visibility = reviewEnabled ? Visibility.Collapsed : Visibility.Visible;
+        ReviewOpenSettingsButton.Visibility = reviewEnabled ? Visibility.Collapsed : Visibility.Visible;
+        ReviewGenerateButton.IsEnabled = reviewEnabled && !_reviewBusy;
+        ReviewGenerateButton.Content = _reviewBusy
+            ? "正在生成…"
+            : saved is not null
+                ? "重新生成复盘"
+                : monthMode
+                    ? (period.Partial ? "生成本月复盘（至今）" : "生成月度复盘")
+                    : "生成上周复盘";
+        if (!_reviewBusy && string.IsNullOrEmpty(_reviewStatusMessage) && saved is null && reviewEnabled)
+            _reviewStatusMessage = "准备好后点击生成；只会在你点击后请求 AI。";
+        ApplyReviewStatus();
+
+        if (saved is null)
+        {
+            ReviewContentPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ReviewContentPanel.Visibility = Visibility.Visible;
+        var snapshot = BuildReviewContentSignature(saved);
+        if (snapshot == _reviewContentSignature) return;
+        _reviewContentSignature = snapshot;
+        PopulateReviewContent(saved, monthMode);
+    }
+
+    private static string BuildReviewComparison(ReviewPeriodInfo period, UsagePeriodReport current, UsagePeriodReport previous)
+    {
+        if (previous.RecordedDays == 0)
+            return $"{period.PreviousLabel}没有可用的记录，暂时无法比较。请结合缺失日期谨慎看待这次结论。";
+        var delta = current.TotalSeconds - previous.TotalSeconds;
+        var deltaText = delta >= 0
+            ? $"+{RuleVm.FormatMinutes(delta)}"
+            : $"-{RuleVm.FormatMinutes(-delta)}";
+        var percent = previous.TotalSeconds > 0
+            ? (delta * 100.0 / previous.TotalSeconds).ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture) + "%"
+            : "上一周期总用时为 0";
+        return $"较{period.PreviousLabel}：总用时 {deltaText}（{percent}） · 解锁 {previous.UnlockCount} → {current.UnlockCount} 次 · " +
+               $"有记录 {current.RecordedDays}/{current.DayCount} 天" +
+               (current.MissingDates.Count > 0 ? "（缺失日期没有计入，不代表没使用）" : "");
+    }
+
+    private static string BuildReviewContentSignature(SavedReview review)
+    {
+        return string.Join("|", new[]
+        {
+            review.Kind, review.PeriodStart.ToString("yyyyMMdd"), review.PeriodLabel, review.GeneratedAt.Ticks.ToString(),
+            review.Model, review.Summary, string.Join("¦", review.Highlights), string.Join("¦", review.Improvements),
+            review.UnlockReasons,
+            string.Join("¦", review.Suggestions.Select(s => $"{s.Id}:{s.Kind}:{s.Target}:{s.CurrentMinutes}:{s.SuggestedMinutes}:{s.Applied}:{s.Ignored}:{s.Reason}")),
+        });
+    }
+
+    private static string ReviewLimitText(int minutes, bool suggested)
+    {
+        if (minutes > 0) return $"{minutes} 分钟";
+        return suggested ? "不限（取消限额）" : "不限（未设限）";
+    }
+
+    private void PopulateReviewContent(SavedReview review, bool monthMode)
+    {
+        ReviewContentTitle.Text = monthMode ? "月度复盘" : "上周复盘";
+        ReviewMetaText.Text = $"生成于 {review.GeneratedAt:yyyy-MM-dd HH:mm} · 模型 {review.Model}" +
+                              (review.PeriodLabel.Length > 0 ? $" · 周期 {review.PeriodLabel}" : "");
+        ReviewSummaryText.Text = review.Summary;
+        _reviewHighlights.Clear();
+        if (review.Highlights.Count == 0) _reviewHighlights.Add("（这份复盘没有特别指出做得好的地方。）");
+        else foreach (var item in review.Highlights) _reviewHighlights.Add(item);
+        _reviewImprovements.Clear();
+        if (review.Improvements.Count == 0) _reviewImprovements.Add("（这份复盘没有特别指出可以改进的地方。）");
+        else foreach (var item in review.Improvements) _reviewImprovements.Add(item);
+        ReviewUnlockReasonsText.Text = review.UnlockReasons;
+
+        _reviewSuggestionVms.Clear();
+        foreach (var suggestion in review.Suggestions.Where(s => !s.Ignored))
+        {
+            var kindLabel = suggestion.Kind switch
+            {
+                "app_limit" => "应用限额",
+                "site_limit" => "网站限额",
+                "category_limit" => "分类限额",
+                _ => "限额建议",
+            };
+            var prefix = suggestion.Kind == "category_limit" ? "分类每日总限额" : "每日限额";
+            var change = $"{prefix} {ReviewLimitText(suggestion.CurrentMinutes, false)} → {ReviewLimitText(suggestion.SuggestedMinutes, true)}";
+            _reviewSuggestionVms.Add(new ReviewSuggestionVm
+            {
+                Id = suggestion.Id,
+                KindLabel = kindLabel,
+                Name = suggestion.Name,
+                ChangeText = change,
+                Reason = suggestion.Reason,
+                Applied = suggestion.Applied,
+                ActionsVisibility = suggestion.Applied ? Visibility.Collapsed : Visibility.Visible,
+                AppliedVisibility = suggestion.Applied ? Visibility.Visible : Visibility.Collapsed,
+            });
+        }
+        var hasOriginalSuggestions = review.Suggestions.Count > 0;
+        ReviewNoSuggestionsText.Text = _reviewSuggestionVms.Count > 0
+            ? ""
+            : hasOriginalSuggestions
+                ? "建议都已处理。"
+                : "这份复盘没有提出限额建议。";
+        ReviewNoSuggestionsText.Visibility = _reviewSuggestionVms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ApplyReviewStatus()
+    {
+        ReviewStatus.Text = _reviewBusy ? "正在生成复盘，请稍候…" : _reviewStatusMessage;
+        var key = _reviewBusy ? "AccentSoftBrush" : _reviewStatusOk ? "SuccessBrush" : "DangerBrush";
+        try { ReviewStatus.Foreground = (Brush)FindResource(key); } catch { /* colors are cosmetic */ }
+    }
+
+    private async void ReviewGenerate_Click(object sender, RoutedEventArgs e) => await GenerateReviewAsync();
+
+    private async Task GenerateReviewAsync()
+    {
+        if (_reviewBusy) return;
+        var cfg = _service.Config;
+        if (cfg.Ai?.ReviewEnabled != true)
+        {
+            _reviewStatusMessage = "AI 复盘尚未开启，请先在设置里打开。";
+            _reviewStatusOk = false;
+            ApplyReviewStatus();
+            return;
+        }
+        var now = _service.Now;
+        var today = now.Date;
+        if (_reviewCacheDay != today)
+        {
+            _reviewCacheDay = today;
+            _reviewPastCache.Clear();
+        }
+        var mode = _reviewMode;
+        var period = GetReviewPeriod(now);
+        var todayUsage = _service.Usage;
+        var current = BuildReviewReport(cfg, period.Start, period.End, today, todayUsage, period.Partial);
+        if (current.RecordedDays == 0)
+        {
+            _reviewStatusMessage = "所选周期没有记录到任何用量文件，暂时没有可复盘的数据。";
+            _reviewStatusOk = false;
+            ApplyReviewStatus();
+            return;
+        }
+        var previous = BuildReviewReport(cfg, period.PreviousStart, period.PreviousEnd, today, todayUsage, false);
+        var existing = _service.LoadReview(mode, period.Start);
+        if (existing is not null)
+        {
+            var answer = MessageBox.Show(this,
+                "重新生成会覆盖这份已保存的复盘文字和其中的限额建议（已应用到设置里的限额不会回退）。\n\n要继续吗？",
+                "锚点 · 重新生成复盘", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes) return;
+        }
+
+        _reviewBusy = true;
+        _reviewStatusMessage = mode == "week"
+            ? "正在生成上一周复盘，请稍候。会发送该周期的用量与解锁记录/理由。"
+            : "正在生成月度复盘，请稍候。会发送该周期的用量与解锁记录/理由。";
+        _reviewStatusOk = true;
+        ApplyReviewStatus();
+        ReviewGenerateButton.IsEnabled = false;
+        ReviewGenerateButton.Content = "正在生成…";
+        try
+        {
+            var payload = ReviewPayloadBuilder.Build(cfg, current, previous, mode, period.Label, period.PreviousLabel, now);
+            var request = new AiReviewRequest
+            {
+                Kind = mode, PeriodLabel = period.Label, PreviousLabel = period.PreviousLabel, PayloadJson = payload,
+                Settings = cfg.Ai, Config = cfg, Now = now,
+            };
+            var result = await _service.ReviewUsageAsync(request);
+            if (!result.Available || result.Draft is null)
+            {
+                _reviewStatusOk = false;
+                _reviewStatusMessage = "AI 复盘失败：" + (string.IsNullOrWhiteSpace(result.Error) ? "未知错误" : result.Error) + "（没有改变任何限额，也没有覆盖之前的复盘）";
+                return;
+            }
+            var draft = result.Draft;
+            var saved = new SavedReview
+            {
+                Kind = mode, PeriodStart = period.Start, PeriodEnd = period.End, PeriodLabel = period.Label,
+                GeneratedAt = now, Model = result.Model, Summary = draft.Summary,
+                Highlights = draft.Highlights.ToList(), Improvements = draft.Improvements.ToList(),
+                UnlockReasons = draft.UnlockReasons, Suggestions = draft.Suggestions.ToList(),
+            };
+            _service.SaveReview(saved);
+            _reviewStatusOk = true;
+            _reviewStatusMessage = $"{(mode == "week" ? "上周" : "月度")}复盘已生成并保存在本机。限额建议需要你点击应用后才会生效。";
+            InvalidateReviewCache();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("generate review failed: " + ex);
+            _reviewStatusOk = false;
+            _reviewStatusMessage = "生成复盘出错：" + ex.Message + "（没有改变任何限额）";
+        }
+        finally
+        {
+            _reviewBusy = false;
+            if (_currentSection == "review") RefreshDashboard();
+            else ApplyReviewStatus();
+        }
+    }
+
+    private ReviewSuggestion? FindReviewSuggestion(ReviewSuggestionVm vm)
+        => _reviewCachedReview?.Suggestions.FirstOrDefault(s => s.Id == vm.Id);
+
+    private void ApplyReviewSuggestion_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ReviewSuggestionVm vm || _reviewCachedReview is null) return;
+        var suggestion = FindReviewSuggestion(vm);
+        if (suggestion is null || suggestion.Applied || suggestion.Ignored) return;
+        var answer = MessageBox.Show(this,
+            $"应用这条限额建议？\n\n{vm.KindLabel} · {vm.Name}\n{vm.ChangeText}\n\n依据：{suggestion.Reason}\n\n只会修改这一项每日限额，不会改动规则开关、禁用时段或夜间范围。",
+            "锚点 · 应用 AI 限额建议", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (answer != MessageBoxResult.Yes) return;
+
+        var error = "";
+        try
+        {
+            _service.UpdateConfig(config => ReviewSuggestionRules.TryApply(config, suggestion, out error));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("apply review suggestion failed: " + ex);
+            error = ex.Message;
+        }
+        if (!suggestion.Applied)
+        {
+            _reviewStatusOk = false;
+            _reviewStatusMessage = "无法应用这条建议：" + (string.IsNullOrWhiteSpace(error) ? "当前设置可能已变化，请重新生成复盘。" : error);
+            ApplyReviewStatus();
+            MessageBox.Show(this, _reviewStatusMessage, "锚点 · 应用限额建议失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var saveWarning = "";
+        try { _service.SaveReview(_reviewCachedReview); }
+        catch (Exception ex)
+        {
+            AppLog.Write("save applied review state failed: " + ex);
+            saveWarning = "（限额已生效，但复盘里的“已应用”状态保存失败：" + ex.Message + "）";
+        }
+        if (saveWarning.Length == 0) InvalidateReviewCache();
+        _reviewStatusOk = saveWarning.Length == 0;
+        _reviewStatusMessage = "已应用限额建议：" + vm.Name + " · " + vm.ChangeText + saveWarning;
+        if (_currentSection == "review") RefreshDashboard();
+        else ApplyReviewStatus();
+    }
+
+    private void IgnoreReviewSuggestion_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is not ReviewSuggestionVm vm || _reviewCachedReview is null) return;
+        var suggestion = FindReviewSuggestion(vm);
+        if (suggestion is null || suggestion.Applied || suggestion.Ignored) return;
+        suggestion.Ignored = true;
+        try
+        {
+            _service.SaveReview(_reviewCachedReview);
+            _reviewStatusOk = true;
+            _reviewStatusMessage = "已忽略这条建议；它不会自动生效。";
+            InvalidateReviewCache();
+        }
+        catch (Exception ex)
+        {
+            suggestion.Ignored = false;
+            AppLog.Write("ignore review suggestion failed: " + ex);
+            _reviewStatusOk = false;
+            _reviewStatusMessage = "保存忽略状态失败：" + ex.Message;
+        }
+        RefreshDashboard();
     }
 
     private void UsageCategory_Click(object sender, RoutedEventArgs e)
@@ -1702,6 +2385,7 @@ public partial class MainWindow : Window
             UnlockMinutesBox.Text = latest.UnlockDurationMinutes.ToString();
             var ai = latest.Ai ?? new AiJudgeConfig();
             AiEnabledCheck.IsChecked = ai.Enabled;
+            AiReviewCheck.IsChecked = ai.ReviewEnabled;
             AiEndpointBox.Text = ai.Endpoint;
             AiModelBox.Text = ai.Model;
             AiKeyBox.Password = ai.ApiKey ?? "";
@@ -2073,6 +2757,7 @@ public partial class MainWindow : Window
         ai = new AiJudgeConfig
         {
             Enabled = AiEnabledCheck.IsChecked == true,
+            ReviewEnabled = AiReviewCheck.IsChecked == true,
             Endpoint = endpoint,
             Model = model,
             ApiKey = AiKeyBox.Password.Trim(),
@@ -2096,14 +2781,16 @@ public partial class MainWindow : Window
             {
                 cfg.Ai ??= new AiJudgeConfig();
                 cfg.Ai.Enabled = ai.Enabled;
+                cfg.Ai.ReviewEnabled = ai.ReviewEnabled;
                 cfg.Ai.Endpoint = ai.Endpoint;
                 cfg.Ai.Model = ai.Model;
                 cfg.Ai.ApiKey = ai.ApiKey;
                 cfg.Ai.AllowWhenUnavailable = ai.AllowWhenUnavailable;
                 cfg.Ai.MaxRounds = ai.MaxRounds;
             });
-            ShowAiResult(ai.Enabled ? "已保存并开启 AI 审核" : "已保存（AI 审核关闭）", true);
+            ShowAiResult($"已保存（AI 解锁审核{(ai.Enabled ? "开启" : "关闭")} · AI 复盘{(ai.ReviewEnabled ? "开启" : "关闭")}）", true);
             AiTestText.Text = "";
+            InvalidateReviewCache();
             RefreshDashboard();
         }
         catch (Exception ex)

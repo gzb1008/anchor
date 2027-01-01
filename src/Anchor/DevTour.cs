@@ -35,11 +35,39 @@ internal static class UiTour
                          ("night", "03b-night-lock.png"),
                          ("unlocks", "04-unlock-records.png"),
                          ("settings", "05-settings.png"),
+                         ("review", "01e-review.png"),
                      })
             {
                 main.NavigateForTour(section);
                 await Task.Delay(500);
                 Capture((FrameworkElement)main.Content, Path.Combine(outDir, file));
+                if (section == "history")
+                {
+                    var month = new DateTime(app.Service.Now.Year, app.Service.Now.Month, 1).AddMonths(-1);
+                    main.ShowHistoryMonthForTour(month);
+                    await Task.Delay(500);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01d-history-month.png"));
+                }
+                else if (section == "review")
+                {
+                    main.ReviewContentPanel.BringIntoView();
+                    await Task.Delay(350);
+                    var reviewY = main.ReviewContentPanel.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + reviewY - 100);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01f-review-content.png"));
+                    main.ReviewSuggestionList.BringIntoView();
+                    await Task.Delay(300);
+                    var suggestionY = main.ReviewSuggestionList.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + suggestionY - 190);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01g-review-suggestions.png"));
+                    main.ReviewMonthMode.IsChecked = true;
+                    await Task.Delay(500);
+                    main.ContentScroll.ScrollToTop();
+                    await Task.Delay(350);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "01h-review-month.png"));
+                }
                 if (section == "settings")
                 {
                     var host = main.TicketCountBox.Template.FindName("PART_ContentHost", main.TicketCountBox);
@@ -84,6 +112,13 @@ internal static class UiTour
                     main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + updateY - 120);
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05d-settings-update.png"));
+                    // The AI summary review switch lives in the AI card below the first viewport.
+                    main.AiReviewCheck.BringIntoView();
+                    await Task.Delay(250);
+                    var aiReviewY = main.AiReviewCheck.TransformToAncestor((Visual)main.Content).Transform(new Point(0, 0)).Y;
+                    main.ContentScroll.ScrollToVerticalOffset(main.ContentScroll.VerticalOffset + aiReviewY - 360);
+                    await Task.Delay(400);
+                    Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05e-settings-ai-review.png"));
                 }
                 else if (section == "unlocks")
                 {
@@ -270,6 +305,8 @@ internal static class UiTour
             cfg.NightLock.ScopeAll = false;
             cfg.NightLock.ScopeCategories = new List<string> { "游戏" };
             cfg.NightLock.ScopeTargets = new List<string> { "group:bilibili" };
+            // Demo AI review page. Nothing is sent anywhere during the tour.
+            cfg.Ai.ReviewEnabled = true;
         });
 
         // Synthetic usage for the screenshots only (23/30 min Steam, 30/30 League, 12/30 Bilibili, …).
@@ -350,6 +387,81 @@ internal static class UiTour
                 BlocksToday = i % 3,
             });
         }
+
+        // Older synthetic days so the last completed week / previous month have a realistic month view.
+        for (var i = 6; i < 40; i++)
+        {
+            var day = today.AddDays(-(i + 1));
+            var unlocks = new List<UnlockRecord>();
+            if (i % 4 == 2)
+            {
+                unlocks.Add(new UnlockRecord
+                {
+                    At = day.AddHours(21).AddMinutes(15), Target = "app:steam.exe", TargetName = "Steam",
+                    Reason = "和朋友打完这一局，大约十分钟，结束后就去洗漱。", DurationMinutes = 10,
+                });
+            }
+            store.SaveUsage(new DailyUsage
+            {
+                Date = day.ToString("yyyy-MM-dd"),
+                AppSeconds = new Dictionary<string, int>
+                {
+                    ["steam.exe"] = (12 + (i * 7) % 22) * 60,
+                    ["leagueclientux.exe"] = (8 + (i * 5) % 18) * 60,
+                    ["bilibili.exe"] = (5 + (i * 3) % 10) * 60,
+                    ["msedge.exe"] = (10 + (i * 2) % 9) * 60,
+                    ["notepad.exe"] = (4 + i % 4) * 60,
+                    ["wechat.exe"] = (2 + i % 3) * 60,
+                },
+                SiteSeconds = new Dictionary<string, int>
+                {
+                    ["bilibili.com"] = (5 + (i * 2) % 9) * 60,
+                    ["douyin.com"] = (8 + (i * 4) % 12) * 60,
+                    ["youtube.com"] = (8 + (i * 3) % 12) * 60,
+                },
+                Unlocks = unlocks,
+                BlocksToday = i % 3,
+            });
+        }
+
+        // A synthetic saved review (never generated by a network call) so the review page has a real layout to inspect.
+        var (weekStart, weekEnd) = UsagePeriodBuilder.LastCompletedWeek(today);
+        service.SaveReview(new SavedReview
+        {
+            Kind = "week", PeriodStart = weekStart, PeriodEnd = weekEnd,
+            PeriodLabel = UsagePeriodBuilder.RangeLabel(weekStart, weekEnd), GeneratedAt = service.Now.AddMinutes(-5),
+            Model = "deepseek-chat",
+            Summary = "整体节奏比上一周更稳：游戏与视频的日均用时都有回落，说明限额在起作用。不过周末仍有两个晚上触顶，深夜解锁值得留意。下一步可以先把 Steam 的每日限额收紧 10 分钟，再观察一周；YouTube 和游戏分类的调整可以根据你的学习安排二选一，不必一次全改。",
+            Highlights = new()
+            {
+                "Steam 日均用时比上一周下降，说明你开始按计划收尾。",
+                "解锁理由开始写清具体要做什么，比“再玩一会儿”更有效。",
+            },
+            Improvements = new()
+            {
+                "游戏分类有几天超过 50 分钟，周末更容易触顶。",
+                "深夜仍有解锁，建议把需要做的事情提前到白天完成。",
+            },
+            UnlockReasons = "本周解锁主要集中在游戏与视频；理由里有具体的课程与朋友对局，也有一次比较笼统。周五、周六晚上更容易发生解锁；如果只是想“再看看”，可以改成一次只解锁最需要的十分钟，并在理由里写清结束条件。",
+            Suggestions = new()
+            {
+                new ReviewSuggestion
+                {
+                    Kind = "app_limit", Target = "app:steam.exe", Name = "Steam", CurrentMinutes = 30, SuggestedMinutes = 20,
+                    Reason = "本周多天在 30 分钟附近触顶，先收紧 10 分钟，观察一周是否仍够用。",
+                },
+                new ReviewSuggestion
+                {
+                    Kind = "site_limit", Target = "site:youtube.com", Name = "YouTube", CurrentMinutes = 30, SuggestedMinutes = 20,
+                    Reason = "视频用时集中在晚间，先把每日限额降到 20 分钟，减少无意识续看。",
+                },
+                new ReviewSuggestion
+                {
+                    Kind = "category_limit", Target = "游戏", Name = "游戏", CurrentMinutes = 50, SuggestedMinutes = 45,
+                    Reason = "游戏分类有几天触顶，先小幅收紧 5 分钟，不必一次改太多。",
+                },
+            },
+        });
     }
 
     private static void Accumulate(Action tick, int count)

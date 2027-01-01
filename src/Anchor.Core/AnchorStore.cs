@@ -16,6 +16,7 @@ public sealed class AnchorPaths
     public string ConfigFile => Path.Combine(RootDir, "config.json");
     public string UsageDir => Path.Combine(RootDir, "usage");
     public string UsageFile(string date) => Path.Combine(UsageDir, $"usage-{date}.json");
+    public string ReviewsDir => Path.Combine(RootDir, "reviews");
 
     /// <summary>ANCHOR_DATA_DIR overrides the location (used by development and tests). Default: %LOCALAPPDATA%\Anchor.</summary>
     public static string DefaultRootDir()
@@ -148,6 +149,72 @@ public sealed class AnchorStore
         }
         dates.Sort();
         return dates;
+    }
+
+    /// <summary>Saved weekly/monthly AI review for a period start, or null when missing/unreadable.</summary>
+    public SavedReview? LoadReview(string kind, DateTime periodStart)
+    {
+        var normalizedKind = NormalizeReviewKind(kind);
+        if (normalizedKind is null) return null;
+        var file = ReviewFile(normalizedKind, periodStart);
+        if (!File.Exists(file)) return null;
+        try
+        {
+            var review = JsonSerializer.Deserialize<SavedReview>(File.ReadAllText(file), JsonOptions);
+            if (review is null) return null;
+            review.Kind = normalizedKind;
+            review.PeriodStart = periodStart.Date;
+            review.Summary ??= "";
+            review.UnlockReasons ??= "";
+            review.Highlights ??= new();
+            review.Improvements ??= new();
+            review.Suggestions ??= new();
+            foreach (var suggestion in review.Suggestions)
+            {
+                if (string.IsNullOrWhiteSpace(suggestion.Id)) suggestion.Id = Guid.NewGuid().ToString("N");
+                suggestion.Kind ??= "";
+                suggestion.Target ??= "";
+                suggestion.Name ??= "";
+                suggestion.Reason ??= "";
+            }
+            return review;
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public void SaveReview(SavedReview review)
+    {
+        var normalizedKind = NormalizeReviewKind(review.Kind)
+            ?? throw new ArgumentException("Review kind must be week or month.", nameof(review));
+        review.Kind = normalizedKind;
+        review.PeriodStart = review.PeriodStart.Date;
+        review.PeriodEnd = review.PeriodEnd.Date;
+        review.Summary ??= "";
+        review.UnlockReasons ??= "";
+        review.Highlights ??= new();
+        review.Improvements ??= new();
+        review.Suggestions ??= new();
+        WriteAtomic(ReviewFile(normalizedKind, review.PeriodStart), JsonSerializer.Serialize(review, JsonOptions));
+    }
+
+    public bool ReviewReminderShown(DateTime weekStart) => File.Exists(ReminderMarker(weekStart));
+
+    public void MarkReviewReminderShown(DateTime weekStart)
+        => WriteAtomic(ReminderMarker(weekStart), weekStart.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+
+    private string ReviewFile(string kind, DateTime periodStart)
+        => Path.Combine(Paths.ReviewsDir, $"review-{kind}-{periodStart.Date:yyyy-MM-dd}.json");
+
+    private string ReminderMarker(DateTime weekStart)
+        => Path.Combine(Paths.ReviewsDir, $"reminded-week-{weekStart.Date:yyyy-MM-dd}.marker");
+
+    private static string? NormalizeReviewKind(string? kind)
+    {
+        var value = (kind ?? "").Trim().ToLowerInvariant();
+        return value is "week" or "month" ? value : null;
     }
 
     private static void WriteAtomic(string path, string content)

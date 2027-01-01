@@ -34,3 +34,19 @@ public sealed class HistoryCategoryVm
     public double SharePercent { get; init; }
     public Brush BarBrush { get; init; } = Brushes.Transparent;
 }
+
+/// <summary>One cell of the month calendar. Placeholder cells keep the Monday-first grid aligned.</summary>
+public sealed class HistoryMonthDayVm
+{
+    public DateTime Date { get; init; }
+    public string DayLabel { get; init; } = "";
+    public string TotalText { get; init; } = "";
+    public string NoteText { get; init; } = "";
+    public string Tooltip { get; init; } = "";
+    public bool IsSelected { get; init; }
+    public Visibility CellVisibility { get; init; } = Visibility.Visible;
+    public Brush CellBackground { get; init; } = Brushes.Transparent;
+    public Brush CellBorder { get; init; } = Brushes.Transparent;
+    public Brush DayForeground { get; init; } = Brushes.White;
+    public FontWeight DayFontWeight { get; init; } = FontWeights.SemiBold;
+}

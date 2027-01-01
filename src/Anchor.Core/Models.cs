@@ -40,6 +40,8 @@ public sealed class AiJudgeConfig
     public const string DefaultModel = "deepseek-chat";
 
     public bool Enabled { get; set; }
+    /// <summary>Independent switch for weekly/monthly usage reviews. Sending data still requires a click in the app.</summary>
+    public bool ReviewEnabled { get; set; }
     /// <summary>OpenAI-compatible chat completions endpoint (DeepSeek, Ollama, etc.).</summary>
     public string Endpoint { get; set; } = DefaultEndpoint;
     public string Model { get; set; } = DefaultModel;

@@ -2528,6 +2528,430 @@ Test("gamepad input keeps idle time from pausing the active app", () =>
     True(GamepadInput.HasActivity(0, 0, 0, 0, 0, 0, 10000));
 });
 
+// ---------- usage periods & AI review ----------
+Test("usage period builder aggregates a natural week, gaps, limits and unlock reasons", () =>
+{
+    // 2026-12-27 is a Sunday; the Monday-based week is 12-21 .. 12-27.
+    Eq(new DateTime(2026, 12, 21), UsagePeriodBuilder.WeekStart(new DateTime(2026, 12, 27, 15, 0, 0)));
+    var lastWeek = UsagePeriodBuilder.LastCompletedWeek(new DateTime(2026, 12, 28, 9, 0, 0));
+    Eq(new DateTime(2026, 12, 21), lastWeek.Start);
+    Eq(new DateTime(2026, 12, 27), lastWeek.End);
+    var monthNow = UsagePeriodBuilder.MonthRange(new DateTime(2026, 12, 5), new DateTime(2026, 12, 15, 12, 0, 0));
+    Eq(new DateTime(2026, 12, 1), monthNow.Start);
+    Eq(new DateTime(2026, 12, 15), monthNow.End);
+    True(UsagePeriodBuilder.IsPartialMonth(new DateTime(2026, 12, 1), new DateTime(2026, 12, 15)));
+    var monthLast = UsagePeriodBuilder.MonthRange(new DateTime(2026, 12, 5), new DateTime(2027, 1, 2));
+    Eq(new DateTime(2026, 12, 31), monthLast.End);
+    False(UsagePeriodBuilder.IsPartialMonth(new DateTime(2026, 12, 1), new DateTime(2027, 1, 2)));
+    var previous = UsagePeriodBuilder.PreviousRange("week", lastWeek.Start, lastWeek.End);
+    Eq(new DateTime(2026, 12, 14), previous.Start);
+    Eq(new DateTime(2026, 12, 20), previous.End);
+    var previousMonth = UsagePeriodBuilder.PreviousRange("month", new DateTime(2026, 12, 1), new DateTime(2026, 12, 15));
+    Eq(new DateTime(2026, 11, 1), previousMonth.Start);
+    Eq(new DateTime(2026, 11, 15), previousMonth.End);
+    var fullMonthPrevious = UsagePeriodBuilder.PreviousRange("month", new DateTime(2026, 12, 1), new DateTime(2026, 12, 31));
+    Eq(new DateTime(2026, 11, 1), fullMonthPrevious.Start);
+    Eq(new DateTime(2026, 11, 30), fullMonthPrevious.End);
+
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "学习", "游戏", "娱乐" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["游戏"] = 30 };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["app:steam.exe"] = "游戏", ["group:bili"] = "娱乐", ["site:youtube.com"] = "学习",
+    };
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 30 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "unused.exe", DisplayName = "备用程序", Enabled = true, DailyLimitMinutes = 15 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "disabled.exe", DisplayName = "停用程序", Enabled = false, DailyLimitMinutes = 10 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 10, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "bilibili.com", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 20, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "youtube.com", DisplayName = "YouTube", Enabled = true, DailyLimitMinutes = 20 });
+
+    var byDate = new Dictionary<DateTime, DailyUsage?>
+    {
+        [new DateTime(2026, 12, 21)] = new DailyUsage
+        {
+            Date = "2026-12-21",
+            AppSeconds = new() { ["steam.exe"] = 1700, ["bilibili.exe"] = 600, ["notepad.exe"] = 120, ["searchhost.exe"] = 500 },
+            SiteSeconds = new() { ["bilibili.com"] = 600, ["youtube.com"] = 300 },
+            Unlocks = new()
+            {
+                new UnlockRecord { At = new DateTime(2026, 12, 21, 21, 0, 0), Target = "app:steam.exe", TargetName = "Steam", Reason = "查教程", DurationMinutes = 10 },
+                new UnlockRecord { At = new DateTime(2026, 12, 21, 9, 0, 0), Target = "site:youtube.com", TargetName = "YouTube", Reason = "补课", DurationMinutes = 5 },
+            },
+            BlocksToday = 2,
+        },
+        [new DateTime(2026, 12, 23)] = new DailyUsage
+        {
+            Date = "2026-12-23",
+            AppSeconds = new() { ["steam.exe"] = 2000, ["shellhost.exe"] = 300 },
+            SiteSeconds = new() { ["youtube.com"] = 1300 },
+            Unlocks = new()
+            {
+                new UnlockRecord { At = new DateTime(2026, 12, 23, 22, 0, 0), Target = "site:youtube.com", TargetName = "YouTube", Reason = "看课程", DurationMinutes = 10, AiChecked = true, AiApproved = true, AiComment = "具体。" },
+            },
+            BlocksToday = 1,
+        },
+    };
+    var report = UsagePeriodBuilder.Build(cfg, new DateTime(2026, 12, 21), new DateTime(2026, 12, 27), byDate);
+    Eq(7, report.DayCount);
+    Eq(2, report.RecordedDays);
+    Eq(2, report.ActiveDays);
+    Eq(5, report.MissingDates.Count);
+    True(report.MissingDates.Contains(new DateTime(2026, 12, 22)));
+    Eq(3020, report.Days[0].AppSeconds); // merged group row counts as app; unruled notepad counts; shell noise does not
+    Eq(300, report.Days[0].SiteSeconds);
+    Eq(2, report.Days[0].Unlocks);
+    Eq(3320, report.Days[0].TotalSeconds);
+    Eq(3300, report.Days[2].TotalSeconds);
+    Eq(6620, report.TotalSeconds);
+    Eq(3, report.BlocksTotal);
+    Eq(3, report.UnlockCount);
+    Eq("补课", report.Unlocks[0].Reason); // oldest first (same day: 09:00 before 21:00)
+    Eq("查教程", report.Unlocks[1].Reason);
+    Eq("看课程", report.Unlocks[2].Reason);
+    Eq("网站", report.Unlocks[2].TargetKind);
+    Eq(6620, report.AppSeconds + report.SiteSeconds);
+    Eq(5020, report.AppSeconds);
+    Eq(1600, report.SiteSeconds);
+
+    var steam = report.Services.Single(s => s.ServiceId == "app:steam.exe");
+    Eq(3700, steam.UsedSeconds);
+    Eq(2, steam.DaysUsed);
+    Eq(30, steam.LimitMinutes);
+    Eq(1, steam.LimitHitDays); // only 12-23 reaches 30 minutes
+    Eq("app_limit", steam.AdjustableKind);
+    Eq("游戏", steam.Category);
+
+    var unused = report.Services.Single(s => s.ServiceId == "app:unused.exe");
+    Eq(0, unused.UsedSeconds);
+    True(unused.Adjustable);
+    False(report.Services.Any(s => s.ServiceId == "app:disabled.exe")); // disabled and unused is not reportable
+    False(report.Services.Any(s => s.ServiceId == "app:searchhost.exe")); // unruled shell noise
+    True(report.Services.Any(s => s.ServiceId == "app:notepad.exe"));
+
+    var bili = report.Services.Single(s => s.ServiceId == "group:bili");
+    Eq(1200, bili.UsedSeconds);
+    Eq("group:bili", bili.ServiceId);
+    Eq("娱乐", bili.Category);
+    False(bili.Adjustable);
+    Eq(null, bili.AdjustableKind);
+    Eq("应用 + 网站", bili.KindLabel);
+
+    var game = report.Categories.Single(c => c.Name == "游戏");
+    Eq(3700, game.UsedSeconds);
+    Eq(30, game.LimitMinutes);
+    Eq(1, game.LimitHitDays);
+    Eq("category_limit", game.AdjustableKind);
+    Eq(6620, report.Categories.Sum(c => c.UsedSeconds)); // every used category, no noise double counting
+    True(report.Categories.Any(c => c.Name == "学习" && c.UsedSeconds == 1600));
+    Eq("未分类", report.Categories.Single(c => c.Adjustable == false && c.Name == "未分类").Name);
+});
+
+Test("review payload includes unlock reasons, comparisons, gaps and only adjustable targets", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "学习", "游戏" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["游戏"] = 50 };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["app:steam.exe"] = "游戏", ["group:bili"] = "学习",
+    };
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 30 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "disabled.exe", DisplayName = "停用程序", Enabled = false, DailyLimitMinutes = 10 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 10, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "bilibili.com", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 20, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "youtube.com", DisplayName = "YouTube", Enabled = true, DailyLimitMinutes = 30 });
+    var byDate = new Dictionary<DateTime, DailyUsage?>
+    {
+        [new DateTime(2026, 12, 21)] = new DailyUsage
+        {
+            Date = "2026-12-21",
+            AppSeconds = new() { ["steam.exe"] = 1800, ["bilibili.exe"] = 600 },
+            SiteSeconds = new() { ["bilibili.com"] = 600, ["youtube.com"] = 1800 },
+            Unlocks = new()
+            {
+                new UnlockRecord { At = new DateTime(2026, 12, 21, 23, 10, 0), Target = "site:youtube.com", TargetName = "YouTube", Reason = "只看一个教程，十分钟就关。", DurationMinutes = 10, AiChecked = true, AiApproved = true, AiComment = "理由具体。" },
+            },
+        },
+        [new DateTime(2026, 12, 23)] = new DailyUsage { Date = "2026-12-23", AppSeconds = new() { ["steam.exe"] = 1800 } },
+    };
+    var current = UsagePeriodBuilder.Build(cfg, new DateTime(2026, 12, 21), new DateTime(2026, 12, 27), byDate);
+    var prevDate = new Dictionary<DateTime, DailyUsage?>
+    {
+        [new DateTime(2026, 12, 14)] = new DailyUsage
+        {
+            Date = "2026-12-14", AppSeconds = new() { ["steam.exe"] = 900 },
+            Unlocks = new() { new UnlockRecord { At = new DateTime(2026, 12, 14, 10, 0, 0), Target = "app:steam.exe", Reason = "上一周期的理由" } },
+        },
+    };
+    var previous = UsagePeriodBuilder.Build(cfg, new DateTime(2026, 12, 14), new DateTime(2026, 12, 20), prevDate);
+    var json = ReviewPayloadBuilder.Build(cfg, current, previous, "week", "2026-12-21 至 2026-12-27", "上一周", new DateTime(2026, 12, 28, 9, 0, 0));
+    True(json.Contains("只看一个教程，十分钟就关。"));
+    True(json.Contains("理由具体。"));
+    True(json.Contains("上一周期的理由"));
+    True(json.Contains("2026-12-22"));
+    True(json.Contains("本周期缺少 5 天"));
+    using var doc = JsonDocument.Parse(json);
+    var root = doc.RootElement;
+    Eq("week", root.GetProperty("review_kind").GetString());
+    Eq(7, root.GetProperty("days_in_period").GetInt32());
+    Eq(5, root.GetProperty("missing_dates").GetArrayLength());
+    Eq(900, root.GetProperty("previous").GetProperty("totals").GetProperty("total_seconds").GetInt32());
+    Eq("只看一个教程，十分钟就关。", root.GetProperty("unlocks").EnumerateArray().First().GetProperty("reason").GetString());
+    True(root.GetProperty("unlocks").EnumerateArray().First().GetProperty("ai_checked").GetBoolean());
+    var adjustable = root.GetProperty("adjustable_targets");
+    var adjustableJson = adjustable.GetRawText();
+    True(adjustableJson.Contains("app:steam.exe"));
+    True(adjustableJson.Contains("site:youtube.com"));
+    True(adjustableJson.Contains("category_limit"));
+    False(adjustableJson.Contains("group:bili"));
+    False(adjustableJson.Contains("disabled.exe"));
+    var steam = root.GetProperty("services").EnumerateArray().Single(s => s.GetProperty("target").GetString() == "app:steam.exe");
+    Eq("app_limit", steam.GetProperty("adjustable_kind").GetString());
+    Eq(2, steam.GetProperty("limit_hit_days").GetInt32());
+    var grouped = root.GetProperty("services").EnumerateArray().Single(s => s.GetProperty("target").GetString() == "group:bili");
+    True(grouped.GetProperty("grouped").GetBoolean());
+    Eq(JsonValueKind.Null, grouped.GetProperty("adjustable_kind").ValueKind);
+    False(root.GetRawText().Contains("上一周期的理由") == false);
+});
+
+Test("review parser keeps valid suggestions, filters unsafe ones and fills current limits from config", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "学习", "游戏" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["游戏"] = 50 };
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 30 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 10, ServiceGroup = "bili" });
+    cfg.AppRules.Add(new AppRule { ProcessName = "off.exe", DisplayName = "停用", Enabled = false, DailyLimitMinutes = 10 });
+    cfg.SiteRules.Add(new SiteRule { Domain = "youtube.com", DisplayName = "YouTube", Enabled = true, DailyLimitMinutes = 30 });
+    var longText = new string('长', 400);
+    var content =
+        "```json\n" +
+        "{\"summary\":\"总体不错。\",\"highlights\":[\"Steam 有所下降\",\"\",\"Steam 有所下降\",\"" + longText + "\"]," +
+        "\"improvements\":[\"解锁次数偏多\"],\"unlock_reasons\":[\"理由较具体\",\"集中在夜间\"]," +
+        "\"suggestions\":[" +
+        "{\"kind\":\"app_limit\",\"target\":\"app:steam.exe\",\"name\":\"AI 乱写名字\",\"current_minutes\":999,\"suggested_minutes\":20,\"reason\":\"减少 5 分钟\"}," +
+        "{\"kind\":\"app_limit\",\"target\":\"app:steam.exe\",\"current_minutes\":30,\"suggested_minutes\":30,\"reason\":\"不变\"}," +
+        "{\"kind\":\"app_limit\",\"target\":\"app:bilibili.exe\",\"current_minutes\":10,\"suggested_minutes\":5,\"reason\":\"分组不能单独改\"}," +
+        "{\"kind\":\"app_limit\",\"target\":\"app:off.exe\",\"current_minutes\":10,\"suggested_minutes\":5,\"reason\":\"停用\"}," +
+        "{\"kind\":\"site_limit\",\"target\":\"site:youtube.com\",\"current_minutes\":30,\"suggested_minutes\":0,\"reason\":\"取消限额\"}," +
+        "{\"kind\":\"category_limit\",\"target\":\"游戏\",\"current_minutes\":50,\"suggested_minutes\":45,\"reason\":\"整周偏多\"}," +
+        "{\"kind\":\"category_limit\",\"target\":\"不存在的分类\",\"suggested_minutes\":10,\"reason\":\"没有这个分类\"}," +
+        "{\"kind\":\"app_limit\",\"target\":\"app:ghost.exe\",\"suggested_minutes\":10,\"reason\":\"没有规则\"}," +
+        "{\"kind\":\"app_limit\",\"target\":\"app:steam.exe\",\"suggested_minutes\":5000,\"reason\":\"越界\"}," +
+        "{\"kind\":\"limit_off\",\"target\":\"app:steam.exe\",\"suggested_minutes\":5,\"reason\":\"未知类型\"}" +
+        "]}\n```";
+    var parsed = ReviewParser.Parse(content, cfg, "demo-model");
+    True(parsed.Available);
+    Eq("demo-model", parsed.Model);
+    Eq("总体不错。", parsed.Draft!.Summary);
+    Eq(2, parsed.Draft.Highlights.Count);
+    Eq(160 + 1, parsed.Draft.Highlights[1].Length);
+    Eq("理由较具体；集中在夜间", parsed.Draft.UnlockReasons);
+    Eq(3, parsed.Draft.Suggestions.Count);
+    var steam = parsed.Draft.Suggestions.Single(s => s.Target == "app:steam.exe");
+    Eq("Steam", steam.Name); // AI-provided name is ignored
+    Eq(30, steam.CurrentMinutes); // AI-provided current is ignored
+    Eq(20, steam.SuggestedMinutes);
+    False(steam.Applied);
+    var youtube = parsed.Draft.Suggestions.Single(s => s.Target == "site:youtube.com");
+    Eq(0, youtube.SuggestedMinutes);
+    var game = parsed.Draft.Suggestions.Single(s => s.Kind == "category_limit");
+    Eq("游戏", game.Target);
+    Eq(50, game.CurrentMinutes);
+    Eq(45, game.SuggestedMinutes);
+
+    False(ReviewParser.Parse("这不是 JSON", cfg, "m").Available);
+    False(ReviewParser.Parse("{\"highlights\":[\"x\"]}", cfg, "m").Available); // summary is required
+});
+
+Test("applying a review suggestion validates the live limit and can clear app, site or category quotas", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "学习", "游戏" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["游戏"] = 50 };
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 30 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "free.exe", DisplayName = "无限", Enabled = true, DailyLimitMinutes = 0 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "off.exe", DisplayName = "停用", Enabled = false, DailyLimitMinutes = 10 });
+    cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", DisplayName = "哔哩哔哩", Enabled = true, DailyLimitMinutes = 10, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "youtube.com", DisplayName = "YouTube", Enabled = true, DailyLimitMinutes = 30 });
+
+    True(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:steam.exe", 20, "少一点", out var steam, out _));
+    True(ReviewSuggestionRules.TryApply(cfg, steam!, out var error));
+    Eq("", error);
+    Eq(20, RuleEvaluator.FindAppRule(cfg, "steam.exe")!.DailyLimitMinutes);
+    True(steam!.Applied);
+    False(ReviewSuggestionRules.TryApply(cfg, steam, out error)); // reused/stale suggestion is rejected
+    True(error.Contains("已经变化") || error.Contains("当前限额"));
+    Eq(20, RuleEvaluator.FindAppRule(cfg, "steam.exe")!.DailyLimitMinutes);
+
+    // An enabled unlimited rule can receive a new limit; 0 removes a category limit.
+    True(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:free.exe", 15, "", out var free, out _));
+    Eq("AI 建议调整每日限额。", free!.Reason);
+    True(ReviewSuggestionRules.TryApply(cfg, free, out _));
+    Eq(15, RuleEvaluator.FindAppRule(cfg, "free.exe")!.DailyLimitMinutes);
+    True(ReviewSuggestionRules.TryNormalize(cfg, "category_limit", "游戏", 0, "取消", out var game, out _));
+    True(ReviewSuggestionRules.TryApply(cfg, game!, out _));
+    Eq(0, RuleEvaluator.GetCategoryLimitMinutes(cfg, "游戏"));
+    False(cfg.CategoryLimits.ContainsKey("游戏"));
+    True(ReviewSuggestionRules.TryNormalize(cfg, "site_limit", "site:youtube.com", 0, "取消", out var youtube, out _));
+    True(ReviewSuggestionRules.TryApply(cfg, youtube!, out _));
+    Eq(0, RuleEvaluator.FindSiteRule(cfg, "youtube.com")!.DailyLimitMinutes);
+
+    // Grouped, disabled, missing and out-of-range targets never become applicable.
+    False(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:bilibili.exe", 5, "分组", out _, out error));
+    True(error.Contains("分组") || error.Contains("找不到"));
+    False(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:off.exe", 5, "停用", out _, out _));
+    False(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:ghost.exe", 5, "不存在", out _, out _));
+    False(ReviewSuggestionRules.TryNormalize(cfg, "category_limit", "未分类", 5, "未分类", out _, out _));
+    False(ReviewSuggestionRules.TryNormalize(cfg, "app_limit", "app:steam.exe", 1441, "越界", out _, out _));
+
+    var stale = new ReviewSuggestion
+    {
+        Kind = "category_limit", Target = "游戏", CurrentMinutes = 50, SuggestedMinutes = 40, Reason = "旧数据",
+    };
+    False(ReviewSuggestionRules.TryApply(cfg, stale, out error));
+    True(error.Contains("变化"));
+    Eq(0, RuleEvaluator.GetCategoryLimitMinutes(cfg, "游戏"));
+    var bad = new ReviewSuggestion
+    {
+        Kind = "app_limit", Target = "app:bilibili.exe", CurrentMinutes = 10, SuggestedMinutes = 5, Reason = "分组",
+    };
+    False(ReviewSuggestionRules.TryApply(cfg, bad, out error));
+    Eq(10, RuleEvaluator.FindAppRule(cfg, "bilibili.exe")!.DailyLimitMinutes);
+    Eq(4, cfg.AppRules.Count); // rules themselves are never added/removed
+});
+
+Test("review HTTP client sends usage and unlock reasons and normalises service errors", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 30 });
+    var report = UsagePeriodBuilder.Build(cfg, new DateTime(2026, 12, 21), new DateTime(2026, 12, 27),
+        new Dictionary<DateTime, DailyUsage?>
+        {
+            [new DateTime(2026, 12, 21)] = new DailyUsage
+            {
+                Date = "2026-12-21", AppSeconds = new() { ["steam.exe"] = 1800 },
+                Unlocks = new() { new UnlockRecord { At = new DateTime(2026, 12, 21, 20, 0, 0), Target = "app:steam.exe", Reason = "私密的解锁理由" } },
+            },
+        });
+    var payload = ReviewPayloadBuilder.Build(cfg, report, null, "week", "2026-12-21 至 2026-12-27", "无", new DateTime(2026, 12, 28, 9, 0, 0));
+    var request = new AiReviewRequest
+    {
+        Kind = "week", PeriodLabel = "2026-12-21 至 2026-12-27", PreviousLabel = "无", PayloadJson = payload,
+        Config = cfg, Now = new DateTime(2026, 12, 28, 9, 0, 0),
+        Settings = new AiJudgeConfig
+        {
+            Endpoint = "https://ai.example.test/v1/chat/completions", Model = "demo-model", ApiKey = "sk-secret", TimeoutSeconds = 20,
+        },
+    };
+    var replyContent = "{\"summary\":\"这周不错。\",\"highlights\":[\"Steam 下降\"],\"improvements\":[\"少在深夜解锁\"],\"unlock_reasons\":\"理由具体但次数偏多。\",\"suggestions\":[]}";
+    var stub = new StubHttpHandler(_ => ChatCompletionResponse(replyContent));
+    var client = new OpenAiCompatibleReviewer(new HttpClient(stub));
+    var result = client.ReviewAsync(request).GetAwaiter().GetResult();
+    True(result.Available);
+    Eq("这周不错。", result.Draft!.Summary);
+    Eq(0, result.Draft.Suggestions.Count);
+    Eq(HttpMethod.Post, stub.LastRequest!.Method);
+    Eq("https://ai.example.test/v1/chat/completions", stub.LastRequest.RequestUri!.ToString());
+    Eq("Bearer sk-secret", stub.LastAuthorization);
+    using var doc = JsonDocument.Parse(stub.LastBody!);
+    var root = doc.RootElement;
+    Eq("demo-model", root.GetProperty("model").GetString());
+    True(root.GetProperty("max_tokens").GetInt32() >= 1200);
+    var messages = root.GetProperty("messages");
+    Eq(2, messages.GetArrayLength());
+    var system = messages[0].GetProperty("content").GetString()!;
+    True(system.Contains("adjustable_targets"));
+    True(system.Contains("不可信"));
+    True(system.Contains("解锁"));
+    var user = messages[1].GetProperty("content").GetString()!;
+    True(user.Contains("私密的解锁理由"));
+    True(user.Contains("app:steam.exe"));
+    True(user.Contains("2026-12-21 至 2026-12-27"));
+
+    var unauthorized = new OpenAiCompatibleReviewer(new HttpClient(new StubHttpHandler((_, _, _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized)
+        {
+            Content = new StringContent("{\"error\":{\"message\":\"invalid api key\"}}", Encoding.UTF8, "application/json"),
+        }))));
+    var badAuth = unauthorized.ReviewAsync(request).GetAwaiter().GetResult();
+    False(badAuth.Available);
+    True(badAuth.Error.Contains("HTTP 401"));
+    True(badAuth.Error.Contains("invalid api key"));
+
+    var malformed = new OpenAiCompatibleReviewer(new HttpClient(new StubHttpHandler(_ => ChatCompletionResponse("这不是 JSON"))));
+    var noJson = malformed.ReviewAsync(request).GetAwaiter().GetResult();
+    False(noJson.Available);
+    True(noJson.Error.Contains("JSON"));
+
+    var network = new OpenAiCompatibleReviewer(new HttpClient(new StubHttpHandler((_, _, _) =>
+        Task.FromException<HttpResponseMessage>(new HttpRequestException("boom")))));
+    var noNetwork = network.ReviewAsync(request).GetAwaiter().GetResult();
+    False(noNetwork.Available);
+    True(noNetwork.Error.Contains("无法连接 AI 服务"));
+});
+
+Test("review storage, weekly pending state and reminders only trigger when enabled with data", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 28, 9, 0, 0)); // Monday
+    var store = new AnchorStore(new AnchorPaths(NewRoot("review-store")));
+    var svc = new AnchorService(store, () => clock.Now);
+    Eq(null, svc.PendingWeeklyReview(clock.Now)); // review switch off by default
+    svc.UpdateConfig(c => c.Ai.ReviewEnabled = true);
+    Eq(null, svc.PendingWeeklyReview(clock.Now)); // enabled but no usage file last week
+
+    store.SaveUsage(new DailyUsage { Date = "2026-12-21", AppSeconds = new() { ["steam.exe"] = 300 } });
+    var weekStart = svc.PendingWeeklyReview(clock.Now);
+    True(weekStart == new DateTime(2026, 12, 21));
+    False(svc.WeeklyReviewReminderShown(weekStart!.Value));
+    svc.MarkWeeklyReviewReminderShown(weekStart.Value);
+    True(svc.WeeklyReviewReminderShown(weekStart.Value));
+    Eq(weekStart, svc.PendingWeeklyReview(clock.Now)); // marker suppresses tray toast, not the banner
+
+    var review = new SavedReview
+    {
+        Kind = "week", PeriodStart = weekStart.Value, PeriodEnd = weekStart.Value.AddDays(6), PeriodLabel = "2026-12-21 至 2026-12-27",
+        GeneratedAt = clock.Now, Model = "demo", Summary = "总体不错。", Highlights = new() { "Steam 下降" },
+        Improvements = new() { "夜间解锁偏多" }, UnlockReasons = "理由具体。",
+        Suggestions = new()
+        {
+            new ReviewSuggestion { Kind = "app_limit", Target = "app:steam.exe", Name = "Steam", CurrentMinutes = 30, SuggestedMinutes = 20, Reason = "少一点" },
+        },
+    };
+    svc.SaveReview(review);
+    var loaded = svc.LoadReview("week", weekStart.Value);
+    True(loaded is not null);
+    Eq("总体不错。", loaded!.Summary);
+    Eq("Steam 下降", loaded.Highlights[0]);
+    Eq(20, loaded.Suggestions[0].SuggestedMinutes);
+    False(loaded.Suggestions[0].Applied);
+    Eq(null, svc.PendingWeeklyReview(clock.Now)); // a saved review clears the pending state
+
+    review.Suggestions[0].Applied = true;
+    svc.SaveReview(review);
+    True(svc.LoadReview("week", weekStart.Value)!.Suggestions[0].Applied);
+    Eq(null, svc.LoadReview("week", new DateTime(2026, 12, 28)));
+    Eq(null, svc.LoadReview("bad-kind", weekStart.Value));
+    Eq(null, svc.LoadReview("month", weekStart.Value));
+
+    // The independent switch survives a restart and does not depend on the unlock judge switch.
+    var reopened = new AnchorService(new AnchorStore(new AnchorPaths(store.Paths.RootDir)), () => clock.Now);
+    True(reopened.Config.Ai.ReviewEnabled);
+    False(reopened.Config.Ai.Enabled);
+});
+
 // ---------- runner ----------
 foreach (var (name, run) in tests)
 {

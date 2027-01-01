@@ -17,6 +17,7 @@ public sealed class AnchorService
     private readonly AnchorStore _store;
     private readonly Func<DateTime> _clock;
     private readonly IAiJudge _aiJudge;
+    private readonly IAiReviewer _aiReviewer;
     private readonly object _sync = new();
     private readonly Dictionary<string, DateTime> _pendingUnlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _blockStates = new(StringComparer.Ordinal);
@@ -24,11 +25,12 @@ public sealed class AnchorService
     private AnchorConfig _config;
     private DailyUsage _usage;
 
-    public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null)
+    public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null)
     {
         _store = store;
         _clock = clock ?? (() => DateTime.Now);
         _aiJudge = aiJudge ?? new OpenAiCompatibleJudge();
+        _aiReviewer = aiReviewer ?? new OpenAiCompatibleReviewer();
         lock (_sync)
         {
             _config = _store.LoadConfig();
@@ -184,6 +186,46 @@ public sealed class AnchorService
     {
         if (_aiJudge is OpenAiCompatibleJudge judge) return judge.TestConnectionAsync(settings, cancellationToken);
         return Task.FromResult(new AiTestResult { Success = false, Error = "当前注入的 AI 裁判不支持连接测试。" });
+    }
+
+    /// <summary>Runs a user-triggered usage review. The caller builds and stores the resulting SavedReview.</summary>
+    public Task<AiReviewResult> ReviewUsageAsync(AiReviewRequest request, CancellationToken cancellationToken = default)
+        => _aiReviewer.ReviewAsync(request, cancellationToken);
+
+    public SavedReview? LoadReview(string kind, DateTime periodStart)
+    {
+        lock (_sync) return _store.LoadReview(kind, periodStart);
+    }
+
+    public void SaveReview(SavedReview review)
+    {
+        lock (_sync) _store.SaveReview(review);
+    }
+
+    public bool WeeklyReviewReminderShown(DateTime weekStart)
+    {
+        lock (_sync) return _store.ReviewReminderShown(weekStart);
+    }
+
+    public void MarkWeeklyReviewReminderShown(DateTime weekStart)
+    {
+        lock (_sync) _store.MarkReviewReminderShown(weekStart);
+    }
+
+    /// <summary>
+    /// Start date of last week's review that can still be generated, or null when review is off, there was no recorded
+    /// usage that week, or a review already exists. This is read-only and never sends anything.
+    /// </summary>
+    public DateTime? PendingWeeklyReview(DateTime now)
+    {
+        lock (_sync)
+        {
+            if (_config.Ai is not { ReviewEnabled: true }) return null;
+            var (start, end) = UsagePeriodBuilder.LastCompletedWeek(now);
+            var hasData = _store.ListUsageDates().Any(d => d >= start && d <= end);
+            if (!hasData) return null;
+            return _store.LoadReview("week", start) is null ? start : null;
+        }
     }
 
     /// <summary>Snapshot of unlock grants that are still in force (target key + local expiry), for reminders/diagnostics.</summary>
