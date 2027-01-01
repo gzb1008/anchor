@@ -221,15 +221,26 @@ public partial class OverlayWindow : Window
         _flowActive = true;
         _eligibleAt = result.EligibleAt;
         _flowAiEnabled = result.AiEnabled;
-        _roundsUsed = 0;
+        _roundsUsed = result.Round;
         _flowMaxRounds = Math.Max(1, result.AiMaxRounds);
-        _currentOfferMinutes = null;
+        _currentOfferMinutes = result.HasOffer ? result.OfferedMinutes : null;
         UnlockButtonPanel.Visibility = Visibility.Collapsed;
         UnlockFlowPanel.Visibility = Visibility.Visible;
         ReasonBox.Text = "";
         FlowErrorText.Text = "";
         AiReplyPanel.Visibility = Visibility.Collapsed;
         AiReplyText.Text = "";
+        if (result.Round > 0 || result.HasOffer || result.AiChecked)
+        {
+            ShowAiReply(new NegotiationReply
+            {
+                Success = true, Target = result.Target, AiEnabled = result.AiEnabled,
+                Round = result.Round, MaxRounds = Math.Max(1, result.AiMaxRounds),
+                RoundLimitReached = result.Round >= Math.Max(1, result.AiMaxRounds),
+                HasOffer = result.HasOffer, OfferedMinutes = result.OfferedMinutes,
+                AiComment = result.AiComment, AiChecked = result.AiChecked,
+            });
+        }
         HintText.Text = result.AiEnabled
             ? $"先等完倒计时，再写理由和期望时长与 AI 协商（最多 {_flowMaxRounds} 轮，本次最多 {result.MaxGrantMinutes} 分钟）。每条消息都要有期望时长，还没说明理由时也要写清理由，否则不会发给 AI，也不消耗轮数；只有你接受 AI 的报价后才会扣券并开始计时，到点重新拦截。协商内容会发送给所配置的 AI 服务。"
             : "解锁券每天只有几张。写清理由，是对明天的自己负责。";
@@ -277,15 +288,12 @@ public partial class OverlayWindow : Window
             {
                 var reply = await _service.NegotiateAsync(target, ReasonBox.Text);
                 if (_decision?.Target != target) return;
+                ApplyNegotiationState(reply);
                 if (!reply.Success)
                 {
                     FlowErrorText.Text = reply.Error ?? "这次没有成功发送给 AI。";
                     return;
                 }
-                _roundsUsed = reply.Round;
-                _flowMaxRounds = Math.Max(1, reply.MaxRounds);
-                _currentOfferMinutes = reply.HasOffer ? reply.OfferedMinutes : (int?)null;
-                ShowAiReply(reply);
                 ReasonBox.Text = "";
                 FlowErrorText.Text = "";
                 ReasonBox.Focus();
@@ -351,6 +359,15 @@ public partial class OverlayWindow : Window
             AiReplyTitleText.Text = $"AI 没有同意 · 第 {reply.Round}/{reply.MaxRounds} 轮";
             AiReplyText.Text = reply.AiComment;
         }
+    }
+
+    private void ApplyNegotiationState(NegotiationReply reply)
+    {
+        _roundsUsed = reply.Round;
+        _flowMaxRounds = Math.Max(1, reply.MaxRounds);
+        _currentOfferMinutes = reply.HasOffer ? reply.OfferedMinutes : (int?)null;
+        // Failed replies (round limit, invalid follow-up, etc.) also carry the retained state.
+        if (reply.Round > 0 || reply.HasOffer || reply.AiChecked) ShowAiReply(reply);
     }
 
     private void AcceptOffer_Click(object sender, RoutedEventArgs e)

@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
@@ -345,10 +346,56 @@ public partial class MainWindow : Window
                 ApiStatusText.Text = "未启动 · " + (_app.ServerError ?? "未知原因");
                 ApiStatusText.Foreground = (Brush)FindResource("DangerBrush");
             }
+            UpdateExtensionConnectionStatus();
         }
         catch (Exception ex)
         {
             AppLog.Write("RefreshDashboard failed: " + ex);
+        }
+    }
+
+    private void UpdateExtensionConnectionStatus()
+    {
+        try
+        {
+            if (_app.IsTourMode)
+            {
+                ExtensionStatusCard.Visibility = Visibility.Collapsed;
+                return;
+            }
+            if (!_app.ServerRunning)
+            {
+                ExtensionStatusDot.Fill = (Brush)FindResource("DangerBrush");
+                ExtensionStatusText.Text = "本机接口未运行，浏览器扩展无法连接：" + (_app.ServerError ?? "未知原因") +
+                                          "。网站规则当前不会生效；请关闭占用 127.0.0.1:18731 的程序后重启锚点。";
+                ExtensionStatusCard.Visibility = Visibility.Visible;
+                return;
+            }
+            var seen = _app.ExtensionLastSeenUtc;
+            if (seen is null)
+            {
+                ExtensionStatusDot.Fill = (Brush)FindResource("AmberBrush");
+                ExtensionStatusText.Text = "尚未收到浏览器扩展的连接。请确认「锚点 Anchor · 网站守护」已安装并在浏览器中启用；否则网站规则不会生效。";
+                ExtensionStatusCard.Visibility = Visibility.Visible;
+                return;
+            }
+            var age = DateTime.UtcNow - seen.Value;
+            if (age < TimeSpan.Zero) age = TimeSpan.Zero;
+            if (age.TotalMinutes >= 5)
+            {
+                var ageText = age.TotalMinutes < 60
+                    ? $"{(int)age.TotalMinutes} 分钟"
+                    : $"{(int)age.TotalHours} 小时";
+                ExtensionStatusDot.Fill = (Brush)FindResource("AmberBrush");
+                ExtensionStatusText.Text = $"已经 {ageText}没有收到浏览器扩展的请求。如果浏览器未运行、扩展被停用或当前在未适配的无痕窗口里，网站规则当前不会生效。";
+                ExtensionStatusCard.Visibility = Visibility.Visible;
+                return;
+            }
+            ExtensionStatusCard.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("update extension status failed: " + ex.Message);
         }
     }
 
@@ -922,8 +969,8 @@ public partial class MainWindow : Window
         var monthLabel = UsagePeriodBuilder.MonthLabel(month);
         HistoryMonthLabel.Text = monthLabel;
         HistoryMonthNextButton.IsEnabled = month < currentMonth;
-        HistoryTotalLabel.Text = $"{monthLabel}总用时";
-        HistoryAvgSub.Text = $"按 {report.DayCount} 天平均";
+        HistoryTotalLabel.Text = $"{monthLabel}前台用时";
+        HistoryAvgSub.Text = $"按有记录 {report.RecordedDays} 天平均";
         HistoryBestSub.Text = "所选月份中用时最多";
         HistoryTotalText.Text = RuleVm.FormatMinutes(report.TotalSeconds);
         HistoryAvgText.Text = RuleVm.FormatMinutes(report.DailyAverageSeconds);
@@ -950,7 +997,8 @@ public partial class MainWindow : Window
             var note = day.Date == today ? "今天" : hasFile ? "" : "无记录";
             var tooltip = !hasFile
                 ? $"{day.Date:M月d日}：没有记录到使用数据（没有记录不等于没有使用）"
-                : $"{day.Date:M月d日}：{RuleVm.FormatMinutes(day.TotalSeconds)}";
+                : $"{day.Date:M月d日}：前台 {RuleVm.FormatMinutes(day.TotalSeconds)}" +
+                  (day.SiteSeconds > 0 ? $"（网站计时 {RuleVm.FormatMinutes(day.SiteSeconds)}，不另加）" : "");
             cells.Add(new HistoryMonthDayVm
             {
                 Date = day.Date,
@@ -1013,14 +1061,14 @@ public partial class MainWindow : Window
         }
         HistoryMonthCategoryEmpty.Visibility = _historyMonthCategories.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         HistoryMonthServiceEmpty.Visibility = _historyMonthServices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        HistoryMonthOverviewSub.Text = $"{monthLabel}{(partial ? "（至今）" : "")} · 分类与用时排行";
-        HistoryMonthTotalInline.Text = report.TotalSeconds > 0 ? $"合计 {RuleVm.FormatMinutes(report.TotalSeconds)}" : "";
+        HistoryMonthOverviewSub.Text = $"{monthLabel}{(partial ? "（至今）" : "")} · 分类与前台用时排行";
+        HistoryMonthTotalInline.Text = report.TotalSeconds > 0 ? $"前台合计 {RuleVm.FormatMinutes(report.TotalSeconds)}" : "";
 
         var selectedUsage = GetHistoryUsage(selected, today, todayUsage);
         var rows = selectedUsage is null ? new List<ServiceUsageInfo>() : DisplayUsageRows(cfg, selectedUsage);
-        var app = rows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-        var site = rows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-        RefreshHistoryDetail(cfg, selected, selectedUsage, rows, app, site, app + site);
+        var site = rows.Sum(r => r.SiteUsedSeconds);
+        var app = rows.Sum(r => r.AppUsedSeconds);
+        RefreshHistoryDetail(cfg, selected, selectedUsage, rows, app, site, app);
     }
 
     /// <summary>
@@ -1034,8 +1082,7 @@ public partial class MainWindow : Window
         _historySelectedDate = selected;
         HistoryWeekCard.Visibility = Visibility.Visible;
         HistoryMonthPanel.Visibility = Visibility.Collapsed;
-        HistoryTotalLabel.Text = "近 7 天总用时";
-        HistoryAvgSub.Text = "按 7 天平均";
+        HistoryTotalLabel.Text = "近 7 天前台用时";
         HistoryBestSub.Text = "近 7 天中用时最多";
 
         var stats = new List<(DateTime Date, DailyUsage? Usage, List<ServiceUsageInfo> Rows, int App, int Site, int Total)>();
@@ -1044,9 +1091,9 @@ public partial class MainWindow : Window
             var date = today.AddDays(-i);
             var usage = GetHistoryUsage(date, today, todayUsage);
             var rows = usage is null ? new List<ServiceUsageInfo>() : DisplayUsageRows(cfg, usage);
-            var app = rows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-            var site = rows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-            stats.Add((date, usage, rows, app, site, app + site));
+            var app = rows.Sum(r => r.AppUsedSeconds);
+            var site = rows.Sum(r => r.SiteUsedSeconds);
+            stats.Add((date, usage, rows, app, site, app));
         }
 
         var maxTotal = stats.Count == 0 ? 0 : stats.Max(s => s.Total);
@@ -1057,10 +1104,16 @@ public partial class MainWindow : Window
             DateLabel = s.Date.ToString("M/d", CultureInfo.InvariantCulture),
             WeekLabel = s.Date == today ? "今天" : s.Date.ToString("ddd", CultureInfo.GetCultureInfo("zh-CN")),
             TotalText = s.Total > 0 ? RuleVm.FormatMinutes(s.Total) : "—",
-            AppBarHeight = maxTotal > 0 && s.App > 0 ? Math.Max(3, s.App * chartHeight / maxTotal) : 0,
-            SiteBarHeight = maxTotal > 0 && s.Site > 0 ? Math.Max(3, s.Site * chartHeight / maxTotal) : 0,
-            AppBarVisibility = s.App > 0 ? Visibility.Visible : Visibility.Collapsed,
-            SiteBarVisibility = s.Site > 0 ? Visibility.Visible : Visibility.Collapsed,
+            // Website seconds are a subset of foreground browser time. Stack an app-only remainder plus
+            // the site portion so the bar height equals the foreground total instead of double-counting it.
+            AppBarHeight = maxTotal > 0 && s.App > 0
+                ? Math.Max(3, Math.Max(0, s.App - Math.Min(s.Site, s.App)) * chartHeight / maxTotal)
+                : 0,
+            SiteBarHeight = maxTotal > 0 && s.App > 0
+                ? Math.Max(3, Math.Min(s.Site, s.App) * chartHeight / maxTotal)
+                : 0,
+            AppBarVisibility = s.App - Math.Min(s.Site, s.App) > 0 ? Visibility.Visible : Visibility.Collapsed,
+            SiteBarVisibility = s.App > 0 && Math.Min(s.Site, s.App) > 0 ? Visibility.Visible : Visibility.Collapsed,
             IsSelected = s.Date == selected,
         }).ToList();
         var signature = string.Join("|", dayVms.Select(v => $"{v.Date:yyyyMMdd}:{v.TotalText}:{v.AppBarHeight:0.#}:{v.SiteBarHeight:0.#}:{v.IsSelected}"));
@@ -1072,15 +1125,20 @@ public partial class MainWindow : Window
         }
 
         var total7 = stats.Sum(s => s.Total);
-        var recorded = stats.Count(s => s.Total > 0);
+        var site7 = stats.Sum(s => s.Site);
+        var recordedWithFile = stats.Count(s => s.Usage is not null);
+        var usedDays = stats.Count(s => s.Total > 0);
         var best = stats.OrderByDescending(s => s.Total).ThenBy(s => s.Date).FirstOrDefault();
         HistoryTotalText.Text = RuleVm.FormatMinutes(total7);
-        HistoryAvgText.Text = RuleVm.FormatMinutes(total7 / 7);
-        HistoryDaysText.Text = $"{recorded} / 7 天";
+        HistoryAvgSub.Text = $"按有记录 {recordedWithFile} 天平均";
+        HistoryAvgText.Text = RuleVm.FormatMinutes(recordedWithFile > 0 ? total7 / recordedWithFile : 0);
+        HistoryDaysText.Text = $"{usedDays} / 7 天";
         HistoryBestText.Text = best.Total > 0
             ? $"{best.Date.ToString("M/d", CultureInfo.InvariantCulture)} · {RuleVm.FormatMinutes(best.Total)}"
             : "—";
-        HistoryTrendSummary.Text = total7 > 0 ? $"7 天合计 {RuleVm.FormatMinutes(total7)}" : "";
+        HistoryTrendSummary.Text = total7 > 0 || site7 > 0
+            ? $"前台 {RuleVm.FormatMinutes(total7)} · 网站计时 {RuleVm.FormatMinutes(site7)}"
+            : "";
 
         var sel = stats.FirstOrDefault(s => s.Date == selected);
         if (sel.Date == default) sel = stats[^1];
@@ -1093,13 +1151,14 @@ public partial class MainWindow : Window
         HistoryDetailDate.Text = date.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
         var blocks = usage?.BlocksToday ?? 0;
         var unlocks = usage?.Unlocks.Count ?? 0;
-        HistoryDetailSub.Text = $"应用 {RuleVm.FormatMinutes(appSeconds)} · 网站 {RuleVm.FormatMinutes(siteSeconds)} · 拦截 {blocks} 次 · 解锁 {unlocks} 次";
-        HistoryDetailSummary.Text = totalSeconds > 0 ? $"合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
+        HistoryDetailSub.Text = $"前台 {RuleVm.FormatMinutes(appSeconds)} · 网站计时 {RuleVm.FormatMinutes(siteSeconds)} · 拦截 {blocks} 次 · 解锁 {unlocks} 次";
+        HistoryDetailSummary.Text = totalSeconds > 0 ? $"前台合计 {RuleVm.FormatMinutes(totalSeconds)}" : "";
         var hasData = rows.Count > 0;
         HistoryDetailBody.Visibility = hasData ? Visibility.Visible : Visibility.Collapsed;
         HistoryEmptyText.Visibility = hasData ? Visibility.Collapsed : Visibility.Visible;
 
-        var detailSignature = $"{date:yyyyMMdd}|{blocks}|{unlocks}|" + string.Join("|", rows.Select(r => $"{r.ServiceId}:{r.UsedSeconds}:{r.Category}"));
+        var detailSignature = $"{date:yyyyMMdd}|{blocks}|{unlocks}|" + string.Join("|", rows.Select(r =>
+            $"{r.ServiceId}:{r.UsedSeconds}:{r.AppUsedSeconds}:{r.SiteUsedSeconds}:{r.Category}"));
         if (detailSignature == _historyDetailSignature) return;
         _historyDetailSignature = detailSignature;
         _historyServices.Clear();
@@ -1317,9 +1376,9 @@ public partial class MainWindow : Window
             ReviewNextMonthButton.IsEnabled = period.Start < new DateTime(today.Year, today.Month, 1);
         }
         ReviewTotalText.Text = RuleVm.FormatMinutes(current.TotalSeconds);
-        ReviewTotalLabel.Text = monthMode ? $"{monthLabel}总用时" : "上周总用时";
+        ReviewTotalLabel.Text = monthMode ? $"{monthLabel}前台用时" : "上周前台用时";
         ReviewAvgText.Text = RuleVm.FormatMinutes(current.DailyAverageSeconds);
-        ReviewAvgLabel.Text = $"日均 · 按 {current.DayCount} 天";
+        ReviewAvgLabel.Text = $"有记录日均 · 按 {current.RecordedDays} 天";
         ReviewActiveText.Text = $"{current.ActiveDays} / {current.DayCount} 天";
         ReviewActiveLabel.Text = current.MissingDates.Count > 0
             ? $"有用时天数 · 缺 {current.MissingDates.Count} 天记录"
@@ -1366,16 +1425,16 @@ public partial class MainWindow : Window
     {
         if (previous.RecordedDays == 0)
             return $"{period.PreviousLabel}没有可用的记录，暂时无法比较。请结合缺失日期谨慎看待这次结论。";
-        var delta = current.TotalSeconds - previous.TotalSeconds;
-        var deltaText = delta >= 0
-            ? $"+{RuleVm.FormatMinutes(delta)}"
-            : $"-{RuleVm.FormatMinutes(-delta)}";
-        var percent = previous.TotalSeconds > 0
-            ? (delta * 100.0 / previous.TotalSeconds).ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture) + "%"
-            : "上一周期总用时为 0";
-        return $"较{period.PreviousLabel}：总用时 {deltaText}（{percent}） · 解锁 {previous.UnlockCount} → {current.UnlockCount} 次 · " +
-               $"有记录 {current.RecordedDays}/{current.DayCount} 天" +
-               (current.MissingDates.Count > 0 ? "（缺失日期没有计入，不代表没使用）" : "");
+        var previousAverage = previous.DailyAverageSeconds;
+        var currentAverage = current.DailyAverageSeconds;
+        var delta = currentAverage - previousAverage;
+        var percent = previousAverage > 0
+            ? (delta * 100.0 / previousAverage).ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture) + "%"
+            : "上一周期日均为 0";
+        return $"较{period.PreviousLabel}：有记录日均 {RuleVm.FormatMinutes(previousAverage)} → {RuleVm.FormatMinutes(currentAverage)}（{percent}） · " +
+               $"前台总用时 {RuleVm.FormatMinutes(previous.TotalSeconds)} → {RuleVm.FormatMinutes(current.TotalSeconds)} · " +
+               $"解锁 {previous.UnlockCount} → {current.UnlockCount} 次 · 有记录 {previous.RecordedDays}/{previous.DayCount} 天 → {current.RecordedDays}/{current.DayCount} 天" +
+               (current.MissingDates.Count > 0 ? "（缺失日期没有计入日均，不代表没使用）" : "");
     }
 
     private static string BuildReviewContentSignature(SavedReview review)
@@ -1903,7 +1962,7 @@ public partial class MainWindow : Window
             ExportUnlocksToFile(dialog.FileName, filtered);
             UnlockExportStatus.Foreground = (Brush)FindResource("SuccessBrush");
             UnlockExportStatus.Text = $"已导出筛选后的 {filtered.Count} 条记录：{dialog.FileName}";
-            AppLog.Write($"unlock records exported: {filtered.Count} rows -> {dialog.FileName}");
+            AppLog.Write($"unlock records exported: {filtered.Count} rows");
         }
         catch (Exception ex)
         {
@@ -2291,6 +2350,41 @@ public partial class MainWindow : Window
         }
     }
 
+    private bool RecheckInstallerBeforeInstall(out string error)
+    {
+        error = "";
+        try
+        {
+            if (_downloadedInstallerPath is null || string.IsNullOrEmpty(_downloadedInstallerHash))
+            {
+                error = "没有可核验的下载记录，请重新下载更新。";
+                return false;
+            }
+            using (var stream = File.OpenRead(_downloadedInstallerPath))
+            using (var sha = SHA256.Create())
+            {
+                var actual = Convert.ToHexString(sha.ComputeHash(stream)).ToLowerInvariant();
+                if (!string.Equals(actual, _downloadedInstallerHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    error = "安装包内容与下载时不一致，可能已被改动；已取消安装，请重新下载。";
+                    return false;
+                }
+            }
+            _installerSignature = AuthenticodeVerifier.Verify(_downloadedInstallerPath);
+            if (_installerSignature != UpdateSignatureState.Trusted)
+            {
+                error = "安装包数字签名复核未通过，已取消自动安装。";
+                return false;
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "复核安装包失败：" + ex.Message;
+            return false;
+        }
+    }
+
     private void UpdateInstall_Click(object sender, RoutedEventArgs e)
     {
         if (_updateBusy || _availableUpdate is not { HasUpdate: true } info || _downloadedInstallerPath is null || _installerSignature != UpdateSignatureState.Trusted) return;
@@ -2300,6 +2394,13 @@ public partial class MainWindow : Window
             UpdateStatusText.Text = "安装包文件不存在，请点「重新下载」。";
             return;
         }
+        if (!RecheckInstallerBeforeInstall(out var verifyError))
+        {
+            UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+            UpdateStatusText.Text = verifyError;
+            RefreshUpdateUi();
+            return;
+        }
         var answer = MessageBox.Show(this,
             $"即将安装 v{info.LatestVersion}。\n\n安装前会把本机配置和用量备份到数据目录的 updates\\backup-v{CurrentAppVersion()}-<时间> 子文件夹。\n\n随后安装程序会关闭当前锚点、静默安装并重新启动。\n\n确定继续吗？",
             "锚点 · 安装更新", MessageBoxButton.YesNo, MessageBoxImage.Question);
@@ -2307,6 +2408,15 @@ public partial class MainWindow : Window
         try
         {
             var backupDirectory = BackupBeforeUpdate();
+            // Re-check after the confirmation/backup steps too: the file must still be byte-identical
+            // and validly signed immediately before it is executed.
+            if (!RecheckInstallerBeforeInstall(out var finalVerifyError))
+            {
+                UpdateStatusText.Foreground = (Brush)FindResource("DangerBrush");
+                UpdateStatusText.Text = finalVerifyError;
+                RefreshUpdateUi();
+                return;
+            }
             var startInfo = new ProcessStartInfo(_downloadedInstallerPath) { UseShellExecute = false };
             startInfo.ArgumentList.Add("/VERYSILENT");
             startInfo.ArgumentList.Add("/SUPPRESSMSGBOXES");

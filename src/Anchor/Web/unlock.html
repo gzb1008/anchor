@@ -289,6 +289,16 @@
     }
   }
 
+  function applyNegotiationState(reply) {
+    if (!reply) return;
+    if (typeof reply.round === 'number') roundsUsed = reply.round;
+    if (reply.maxRounds) maxRounds = reply.maxRounds;
+    currentOffer = reply.hasOffer ? reply.offeredMinutes : 0;
+    // Failure responses (round limit, invalid request, etc.) also carry the retained offer/round
+    // state so reopening or a rejected extra message never hides an acceptable existing offer.
+    if (roundsUsed > 0 || reply.hasOffer || reply.aiChecked) showAiReply(reply);
+  }
+
   function showSuccess(result) {
     if (timer) { clearInterval(timer); timer = null; }
     $('formView').hidden = true;
@@ -391,14 +401,11 @@
         return;
       }
       var reply = await postJson('/api/unlock/negotiate', { target: TARGET, message: reason });
+      applyNegotiationState(reply);
       if (!reply.success) {
         $('error').textContent = reply.error || '这次没有成功发送给 AI。';
         return;
       }
-      roundsUsed = reply.round;
-      maxRounds = reply.maxRounds || maxRounds;
-      currentOffer = reply.hasOffer ? reply.offeredMinutes : 0;
-      showAiReply(reply);
       $('reason').value = '';
       $('count').textContent = '0';
       $('error').textContent = '';
@@ -453,8 +460,7 @@
       aiEnabled = !!start.aiEnabled;
       maxGrant = start.maxGrantMinutes || 0;
       maxRounds = start.maxRounds || 5;
-      roundsUsed = 0;
-      currentOffer = 0;
+      applyNegotiationState(start);
       if (aiEnabled) {
         $('aiNote').hidden = false;
         $('aiNote').textContent = 'AI 协商已开启：先等完倒计时，再写理由和期望时长与 AI 多轮协商（最多 ' + maxRounds + ' 轮，本次最多 ' + maxGrant + ' 分钟）。每条消息都必须有期望时长；还没说过理由时，也要同时写清正当理由，否则不会发送给 AI，也不消耗轮数。AI 可以给出报价、还价或拒绝；只有你点“接受报价并解锁”后才会扣券并开始计时，到点后会重新拦截。每条协商消息和之前的协商记录都会发送给锚点里配置的 AI 服务。';

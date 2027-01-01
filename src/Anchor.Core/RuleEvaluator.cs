@@ -168,9 +168,34 @@ public static class RuleEvaluator
     {
         var serviceId = ServiceId(config, target);
         if (serviceId.Length == 0 || config.ServiceCategories is null) return "";
-        if (!config.ServiceCategories.TryGetValue(serviceId, out var category)) return "";
-        var name = (category ?? "").Trim();
-        return name == "未分类" ? "" : name;
+        if (config.ServiceCategories.TryGetValue(serviceId, out var category))
+        {
+            var exact = (category ?? "").Trim();
+            return exact == "未分类" ? "" : exact;
+        }
+        // A site category may be assigned to a parent domain (site:example.com) while the
+        // current host is a subdomain (live.example.com). Use the longest matching site key.
+        if (serviceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase))
+        {
+            var host = NormalizeDomain(serviceId[5..]);
+            string? bestCategory = null;
+            var bestLength = -1;
+            foreach (var pair in config.ServiceCategories)
+            {
+                var key = (pair.Key ?? "").Trim();
+                if (!key.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) continue;
+                var domain = NormalizeDomain(key[5..]);
+                if (domain.Length == 0) continue;
+                if (host != domain && !host.EndsWith("." + domain, StringComparison.Ordinal)) continue;
+                if (domain.Length <= bestLength) continue;
+                var candidate = (pair.Value ?? "").Trim();
+                if (candidate.Length == 0 || candidate == "未分类") continue;
+                bestLength = domain.Length;
+                bestCategory = candidate;
+            }
+            if (!string.IsNullOrEmpty(bestCategory)) return bestCategory;
+        }
+        return "";
     }
 
     /// <summary>Shared daily total limit (minutes) for a category; 0 = no category limit. "未分类" never has a limit.</summary>
@@ -188,9 +213,8 @@ public static class RuleEvaluator
     {
         var name = (category ?? "").Trim();
         if (name.Length == 0 || name == "未分类") return 0;
-        return BuildServiceUsage(config, usage)
-            .Where(r => string.Equals((r.Category ?? "").Trim(), name, StringComparison.OrdinalIgnoreCase))
-            .Sum(r => r.UsedSeconds);
+        return BuildCategoryAttributedSeconds(config, usage)
+            .TryGetValue(name, out var used) ? used : 0;
     }
 
     private static bool SameCategoryName(string? a, string? b)
@@ -302,18 +326,75 @@ public static class RuleEvaluator
     /// <summary>Today's usage per category (including 未分类) with shared limits, largest usage first — for totals and quota reminders.</summary>
     public static List<CategoryUsageInfo> BuildCategoryUsage(AnchorConfig config, DailyUsage usage)
     {
-        return BuildServiceUsage(config, usage)
-            .GroupBy(r => string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Select(g => new CategoryUsageInfo
+        return BuildCategoryAttributedSeconds(config, usage)
+            .Select(pair => new CategoryUsageInfo
             {
-                Name = g.Key,
-                UsedSeconds = g.Sum(x => x.UsedSeconds),
-                LimitMinutes = GetCategoryLimitMinutes(config, g.Key),
+                Name = pair.Key,
+                UsedSeconds = pair.Value,
+                LimitMinutes = GetCategoryLimitMinutes(config, pair.Key),
             })
             .Where(c => c.UsedSeconds > 0)
             .OrderByDescending(c => c.UsedSeconds)
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>
+    /// Category seconds with browser/website overlap removed. Site seconds reported by the extension are a
+    /// subset of browser foreground time, so when both a browser process and site records exist we subtract
+    /// the reported site portion from browser rows. This keeps one physical minute from consuming two category
+    /// quotas while still crediting the site's own category. Unruled shell noise is excluded from the ledger.
+    /// </summary>
+    private static Dictionary<string, int> BuildCategoryAttributedSeconds(AnchorConfig config, DailyUsage usage)
+    {
+        var rows = BuildServiceUsage(config, usage).Where(UsageDisplay.IsDisplayRow).ToList();
+        // Only a named category takes over the website portion from the browser's category.
+        // "未分类" has no quota; its website seconds stay with the browser foreground entry instead
+        // of being moved into 未分类 (which would under-count a named browser category).
+        var siteTotal = rows
+            .Where(r => !string.IsNullOrWhiteSpace(r.Category) && r.Category.Trim() != "未分类")
+            .Sum(r => r.SiteUsedSeconds);
+        var browserRows = rows
+            .Where(r => r.AppUsedSeconds > 0 && HasBrowserAppPortion(config, r))
+            .OrderBy(r => r.AppUsedSeconds)
+            .ToList();
+        var browserTotal = browserRows.Sum(r => r.AppUsedSeconds);
+        var reduce = Math.Min(siteTotal, browserTotal);
+        var deduction = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var remaining = reduce;
+        for (var i = 0; i < browserRows.Count && remaining > 0; i++)
+        {
+            var row = browserRows[i];
+            var cut = i == browserRows.Count - 1
+                ? remaining
+                : (int)Math.Floor(row.AppUsedSeconds * (double)reduce / browserTotal);
+            cut = Math.Min(cut, Math.Min(row.AppUsedSeconds, remaining));
+            if (cut <= 0) continue;
+            deduction[row.ServiceId] = deduction.TryGetValue(row.ServiceId, out var prior) ? prior + cut : cut;
+            remaining -= cut;
+        }
+
+        var totals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            var category = string.IsNullOrWhiteSpace(row.Category) ? "未分类" : row.Category.Trim();
+            var cut = deduction.TryGetValue(row.ServiceId, out var value) ? value : 0;
+            var effective = category == "未分类"
+                ? Math.Max(0, row.AppUsedSeconds - cut)
+                : Math.Max(0, row.UsedSeconds - cut);
+            if (effective <= 0) continue;
+            totals[category] = totals.TryGetValue(category, out var prior) ? prior + effective : effective;
+        }
+        return totals;
+    }
+
+    private static bool HasBrowserAppPortion(AnchorConfig config, ServiceUsageInfo row)
+    {
+        if (UsageDisplay.IsBrowserProcess(row.ServiceId)) return true;
+        if (row.GroupKey.Length == 0) return false;
+        return config.AppRules.Any(r =>
+            string.Equals(NormalizeServiceGroup(r.ServiceGroup), row.GroupKey, StringComparison.OrdinalIgnoreCase)
+            && UsageDisplay.IsBrowserProcess("app:" + NormalizeProcessName(r.ProcessName)));
     }
 
     public static bool TryParseClock(string? hhmm, out TimeSpan value)
@@ -354,8 +435,10 @@ public static class RuleEvaluator
                 var d = NormalizeDomain(r.Domain);
                 return d.Length > 0 && (host == d || host.EndsWith("." + d, StringComparison.Ordinal));
             })
-            .OrderByDescending(r => NormalizeDomain(r.Domain).Length)
-            .ThenByDescending(r => r.Enabled)
+            // An enabled parent rule must never be shadowed by a longer disabled child rule.
+            // (The extension uses the same "enabled rules only, longest suffix wins" semantics.)
+            .OrderByDescending(r => r.Enabled)
+            .ThenByDescending(r => NormalizeDomain(r.Domain).Length)
             .FirstOrDefault();
     }
 
@@ -382,20 +465,22 @@ public static class RuleEvaluator
     {
         var rule = FindSiteRule(config, hostOrDomain);
         var host = NormalizeDomain(hostOrDomain);
+        // A disabled rule still names the service bucket the user assigned a category to.
+        // Use that effective bucket for category/grant checks instead of the raw subdomain.
+        var domain = rule is not null ? NormalizeDomain(rule.Domain) : host;
+        var target = "site:" + domain;
         RuleDecision own;
         if (rule is null || !rule.Enabled)
         {
-            own = Allowed("site:" + host, rule?.DisplayName ?? "", 0, 0);
+            own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
         }
         else
         {
-            var domain = NormalizeDomain(rule.Domain);
-            var target = "site:" + domain;
             var used = GetCombinedUsedSeconds(config, usage, target);
             var limitMinutes = GetEffectiveLimitMinutes(config, target);
             own = Evaluate(target, rule.DisplayName, limitMinutes, rule.BlockedWindows, used, usage, now, NightLockFor(config, target), GrantKey(config, target));
         }
-        return ApplyCategoryLimit(config, usage, own.Target, own, now);
+        return ApplyCategoryLimit(config, usage, target, own, now);
     }
 
     private static DateTime? ActiveGrantUntil(DailyUsage usage, string grantKey, string target, DateTime now)
@@ -562,7 +647,9 @@ public static class RuleEvaluator
             a.Enabled |= r.Enabled;
             if (r.Enabled && r.DailyLimitMinutes > 0) a.EnabledLimits.Add(r.DailyLimitMinutes);
             if (!string.IsNullOrWhiteSpace(r.DisplayName)) a.Names.Add(r.DisplayName.Trim());
-            a.UsedSeconds += LookupSeconds(usage.AppSeconds, p);
+            var appSeconds = LookupSeconds(usage.AppSeconds, p);
+            a.UsedSeconds += appSeconds;
+            a.AppUsedSeconds += appSeconds;
         }
         foreach (var r in config.SiteRules)
         {
@@ -577,7 +664,9 @@ public static class RuleEvaluator
             a.Enabled |= r.Enabled;
             if (r.Enabled && r.DailyLimitMinutes > 0) a.EnabledLimits.Add(r.DailyLimitMinutes);
             if (!string.IsNullOrWhiteSpace(r.DisplayName)) a.Names.Add(r.DisplayName.Trim());
-            a.UsedSeconds += LookupSeconds(usage.SiteSeconds, d);
+            var siteSeconds = LookupSeconds(usage.SiteSeconds, d);
+            a.UsedSeconds += siteSeconds;
+            a.SiteUsedSeconds += siteSeconds;
         }
 
         foreach (var pair in usage.AppSeconds)
@@ -586,6 +675,7 @@ public static class RuleEvaluator
             if (p.Length == 0 || p == "anchor.exe" || ruledApps.Contains(p)) continue;
             var a = Get("app:" + p);
             a.UsedSeconds += pair.Value;
+            a.AppUsedSeconds += pair.Value;
             if (string.IsNullOrWhiteSpace(a.FallbackName)) a.FallbackName = p;
         }
         foreach (var pair in usage.SiteSeconds)
@@ -596,6 +686,7 @@ public static class RuleEvaluator
             if (config.SiteRules.Any(r => NormalizeServiceGroup(r.ServiceGroup).Length == 0 && NormalizeDomain(r.Domain) == d)) continue;
             var a = Get("site:" + d);
             a.UsedSeconds += pair.Value;
+            a.SiteUsedSeconds += pair.Value;
             if (string.IsNullOrWhiteSpace(a.FallbackName)) a.FallbackName = d;
         }
 
@@ -613,8 +704,10 @@ public static class RuleEvaluator
                 HasSiteRule = a.HasSiteRule,
                 Enabled = a.Enabled,
                 UsedSeconds = a.UsedSeconds,
+                AppUsedSeconds = a.AppUsedSeconds,
+                SiteUsedSeconds = a.SiteUsedSeconds,
                 LimitMinutes = a.EnabledLimits.Count > 0 ? a.EnabledLimits.Min() : 0,
-                Category = config.ServiceCategories is not null && config.ServiceCategories.TryGetValue(a.ServiceId, out var c) ? c : "",
+                Category = GetCategoryForService(config, a.ServiceId),
             })
             .OrderByDescending(a => a.UsedSeconds)
             .ThenBy(a => a.Name, StringComparer.OrdinalIgnoreCase)
@@ -640,6 +733,8 @@ public static class RuleEvaluator
         public List<string> Names { get; } = new();
         public List<int> EnabledLimits { get; } = new();
         public int UsedSeconds { get; set; }
+        public int AppUsedSeconds { get; set; }
+        public int SiteUsedSeconds { get; set; }
     }
 
     /// <summary>

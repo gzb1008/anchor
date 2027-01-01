@@ -19,7 +19,7 @@ public static class AutoStartManager
                 var exe = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
                 if (string.IsNullOrEmpty(exe)) throw new InvalidOperationException("找不到当前程序路径。");
                 // Start straight into the tray at login instead of popping the dashboard in the user's face.
-                key.SetValue(ValueName, $"\"{exe}\" --minimized");
+                key.SetValue(ValueName, BuildStartupCommand(exe, Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR")));
             }
             else
             {
@@ -47,5 +47,18 @@ public static class AutoStartManager
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Autostart must re-open the same data directory the user explicitly chose. Without carrying
+    /// --data-dir forward, a portable/custom-data installation would silently switch to the default folder.
+    /// </summary>
+    public static string BuildStartupCommand(string exe, string? dataDir)
+    {
+        var command = $"\"{exe}\" --minimized";
+        if (string.IsNullOrWhiteSpace(dataDir)) return command;
+        var full = Path.GetFullPath(dataDir.Trim()).Replace("\"", "");
+        if (full.EndsWith("\\", StringComparison.Ordinal)) full += "\\";
+        return command + $" --data-dir \"{full}\"";
     }
 }

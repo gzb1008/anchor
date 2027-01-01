@@ -22,8 +22,15 @@ public sealed class AnchorService
     private readonly Dictionary<string, DateTime> _pendingUnlocks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> _blockStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, NegotiationState> _negotiations = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _negotiating = new(StringComparer.Ordinal);
+    private const int MaxConcurrentNegotiations = 2;
+    private readonly object _usageWriteGate = new();
     private AnchorConfig _config;
     private DailyUsage _usage;
+    private long _usageRevision;
+    private long _usageSavedRevision;
+    private int _usageDirty;
+    private DateTime _lastUsageFlushAttemptUtc = DateTime.MinValue;
 
     public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null)
     {
@@ -41,10 +48,11 @@ public sealed class AnchorService
 
     /// <summary>
     /// Resolves where the app keeps its data. An explicit --data-dir / ANCHOR_DATA_DIR is used strictly.
-    /// Otherwise: if a portable data folder was already created next to the exe, keep using it (so the
-    /// location stays stable across launches); else prefer %LOCALAPPDATA%\Anchor; if that folder is not
-    /// writable (locked-down or sandboxed environments), fall back to the portable "data" folder next to
-    /// the executable. The chosen folder is verified with a real write before the app starts using it.
+    /// Otherwise a true portable data folder next to the exe keeps priority. If the "portable" folder is
+    /// actually under the user's LocalAppData (the old low-integrity fallback for the installed app), its
+    /// data is copied once to %LOCALAPPDATA%\Anchor and the default location is preferred from then on.
+    /// If the default folder is not writable, fall back to the portable folder. The chosen folder is
+    /// verified with a real write before the app starts using it.
     /// </summary>
     public static AnchorService CreateDefault(Func<DateTime>? clock = null)
     {
@@ -54,10 +62,35 @@ public sealed class AnchorService
 
         var portable = AnchorPaths.PortableRoot;
         var local = AnchorPaths.LocalAppDataRoot;
+        var localBase = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var installedPortable = IsPathUnder(portable, localBase);
+        var portableHasConfig = File.Exists(Path.Combine(portable, "config.json"));
+        var localHasConfig = File.Exists(Path.Combine(local, "config.json"));
+        if (installedPortable && portableHasConfig && !localHasConfig)
+        {
+            if (TryMigrateDataDirectory(portable, local)) localHasConfig = true;
+        }
         var candidates = new List<string>();
-        if (File.Exists(Path.Combine(portable, "config.json"))) candidates.Add(portable);
-        if (!string.Equals(local, portable, StringComparison.OrdinalIgnoreCase)) candidates.Add(local);
-        if (!candidates.Contains(portable, StringComparer.OrdinalIgnoreCase)) candidates.Add(portable);
+        if (installedPortable)
+        {
+            if (localHasConfig || !portableHasConfig)
+            {
+                candidates.Add(local);
+                if (!string.Equals(local, portable, StringComparison.OrdinalIgnoreCase)) candidates.Add(portable);
+            }
+            else
+            {
+                // Migration was not possible; never silently start a new empty config in the default folder.
+                candidates.Add(portable);
+                candidates.Add(local);
+            }
+        }
+        else
+        {
+            if (portableHasConfig) candidates.Add(portable);
+            if (!string.Equals(local, portable, StringComparison.OrdinalIgnoreCase)) candidates.Add(local);
+            if (!candidates.Contains(portable, StringComparer.OrdinalIgnoreCase)) candidates.Add(portable);
+        }
 
         Exception? lastError = null;
         var tried = new List<string>();
@@ -88,6 +121,83 @@ public sealed class AnchorService
         var probe = Path.Combine(directory, ".write-test-" + Guid.NewGuid().ToString("N")[..8]);
         File.WriteAllText(probe, "ok");
         try { File.Delete(probe); } catch { /* a leftover probe file is harmless */ }
+    }
+
+    /// <summary>Copies an installed app's old fallback data folder to the default LocalAppData location.</summary>
+    public static bool TryMigrateDataDirectory(string source, string target)
+    {
+        try
+        {
+            var sourceFull = Path.GetFullPath(source).TrimEnd(Path.DirectorySeparatorChar);
+            var targetFull = Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar);
+            if (string.Equals(sourceFull, targetFull, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!File.Exists(Path.Combine(sourceFull, "config.json"))) return false;
+            if (File.Exists(Path.Combine(targetFull, "config.json"))) return false;
+            if (Directory.Exists(targetFull) && Directory.EnumerateFileSystemEntries(targetFull).Any()) return false;
+            var targetExisted = Directory.Exists(targetFull);
+            try
+            {
+                Directory.CreateDirectory(targetFull);
+                CopyDataFolder(sourceFull, targetFull);
+                return File.Exists(Path.Combine(targetFull, "config.json"));
+            }
+            catch
+            {
+                try
+                {
+                    if (!targetExisted)
+                    {
+                        if (Directory.Exists(targetFull)) Directory.Delete(targetFull, recursive: true);
+                    }
+                    else if (Directory.Exists(targetFull))
+                    {
+                        foreach (var entry in Directory.EnumerateFileSystemEntries(targetFull))
+                        {
+                            if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
+                            else File.Delete(entry);
+                        }
+                    }
+                }
+                catch { /* best effort cleanup */ }
+                return false;
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CopyDataFolder(string source, string target)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(source))
+        {
+            var name = Path.GetFileName(dir);
+            if (string.Equals(name, "updates", StringComparison.OrdinalIgnoreCase)) continue;
+            CopyDataFolder(dir, Path.Combine(target, name));
+        }
+        Directory.CreateDirectory(target);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            var name = Path.GetFileName(file);
+            if (name.StartsWith(".write-test-", StringComparison.OrdinalIgnoreCase)
+                || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) continue;
+            File.Copy(file, Path.Combine(target, name), overwrite: true);
+        }
+    }
+
+    private static bool IsPathUnder(string path, string root)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public AnchorConfig Config { get { lock (_sync) return _config; } }
@@ -246,23 +356,29 @@ public sealed class AnchorService
     {
         lock (_sync)
         {
-            mutate(_config);
-            _config.UnlockTicketsPerDay = Math.Clamp(_config.UnlockTicketsPerDay, 0, 20);
-            _config.UnlockWaitSeconds = Math.Clamp(_config.UnlockWaitSeconds, 0, 3600);
-            _config.UnlockDurationMinutes = Math.Clamp(_config.UnlockDurationMinutes, 1, 480);
-            _config.IdleThresholdSeconds = Math.Clamp(_config.IdleThresholdSeconds, 10, 3600);
-            _config.QuotaReminderPercent = Math.Clamp(_config.QuotaReminderPercent, 0, 99);
-            _config.UnlockReminderSeconds = Math.Clamp(_config.UnlockReminderSeconds, 0, 600);
-            _config.Ai ??= new AiJudgeConfig();
-            if (string.IsNullOrWhiteSpace(_config.Ai.Endpoint)) _config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
-            if (string.IsNullOrWhiteSpace(_config.Ai.Model)) _config.Ai.Model = AiJudgeConfig.DefaultModel;
-            _config.Ai.ApiKey ??= "";
-            _config.Ai.TimeoutSeconds = Math.Clamp(_config.Ai.TimeoutSeconds, 1, 120);
-            _config.Ai.MaxRounds = Math.Clamp(_config.Ai.MaxRounds, 1, 10);
-            _config.NightLock ??= new NightLockConfig();
-            RuleEvaluator.SanitizeNightLock(_config.NightLock);
-            RuleEvaluator.SanitizeServiceConfig(_config);
-            _store.SaveConfig(_config);
+            // Mutate a copy, persist it first, and only then swap the live config. A failed disk write
+            // must not leave the running app silently different from what is saved on disk.
+            var candidate = JsonSerializer.Deserialize<AnchorConfig>(
+                JsonSerializer.Serialize(_config, AiHistoryJson), AiHistoryJson);
+            if (candidate is null) throw new InvalidOperationException("Unable to clone config.");
+            mutate(candidate);
+            candidate.UnlockTicketsPerDay = Math.Clamp(candidate.UnlockTicketsPerDay, 0, 20);
+            candidate.UnlockWaitSeconds = Math.Clamp(candidate.UnlockWaitSeconds, 0, 3600);
+            candidate.UnlockDurationMinutes = Math.Clamp(candidate.UnlockDurationMinutes, 1, 480);
+            candidate.IdleThresholdSeconds = Math.Clamp(candidate.IdleThresholdSeconds, 10, 3600);
+            candidate.QuotaReminderPercent = Math.Clamp(candidate.QuotaReminderPercent, 0, 99);
+            candidate.UnlockReminderSeconds = Math.Clamp(candidate.UnlockReminderSeconds, 0, 600);
+            candidate.Ai ??= new AiJudgeConfig();
+            if (string.IsNullOrWhiteSpace(candidate.Ai.Endpoint)) candidate.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
+            if (string.IsNullOrWhiteSpace(candidate.Ai.Model)) candidate.Ai.Model = AiJudgeConfig.DefaultModel;
+            candidate.Ai.ApiKey ??= "";
+            candidate.Ai.TimeoutSeconds = Math.Clamp(candidate.Ai.TimeoutSeconds, 1, 120);
+            candidate.Ai.MaxRounds = Math.Clamp(candidate.Ai.MaxRounds, 1, 10);
+            candidate.NightLock ??= new NightLockConfig();
+            RuleEvaluator.SanitizeNightLock(candidate.NightLock);
+            RuleEvaluator.SanitizeServiceConfig(candidate);
+            _store.SaveConfig(candidate);
+            _config = candidate;
         }
     }
 
@@ -279,7 +395,7 @@ public sealed class AnchorService
             {
                 var add = Math.Clamp(seconds, 0, 5);
                 _usage.AppSeconds[p] = GetSeconds(_usage.AppSeconds, p) + add;
-                _store.SaveUsage(_usage);
+                MarkUsageDirtyLocked();
             }
             return RuleEvaluator.EvaluateApp(_config, _usage, p, now);
         }
@@ -325,7 +441,7 @@ public sealed class AnchorService
             {
                 var add = Math.Clamp(seconds, 0, 30);
                 _usage.SiteSeconds[bucket] = GetSeconds(_usage.SiteSeconds, bucket) + add;
-                _store.SaveUsage(_usage);
+                MarkUsageDirtyLocked();
             }
 
             var decision = RuleEvaluator.EvaluateSite(_config, _usage, host, now);
@@ -360,19 +476,27 @@ public sealed class AnchorService
             if (tickets <= 0)
                 return new UnlockStartResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0, AiEnabled = aiEnabled };
 
+            // Reopening/refreshing the unlock page within the same attempt must not grant a fresh
+            // round budget or wipe the history/offer. Only a new waiting window starts a new attempt.
             if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || eligibleAt <= now.AddMinutes(-10))
             {
                 eligibleAt = now.AddSeconds(_config.UnlockWaitSeconds);
-            _pendingUnlocks[target] = eligibleAt;
+                _pendingUnlocks[target] = eligibleAt;
+                _negotiations.Remove(target);
             }
+            _negotiations.TryGetValue(target, out var existingNegotiation);
 
-            _negotiations.Remove(target);
             return new UnlockStartResult
             {
                 Success = true, Target = target, EligibleAt = eligibleAt,
                 WaitSeconds = _config.UnlockWaitSeconds, TicketsRemaining = tickets, AiEnabled = aiEnabled,
                 MaxGrantMinutes = Math.Max(1, _config.UnlockDurationMinutes),
                 AiMaxRounds = Math.Clamp(_config.Ai?.MaxRounds ?? 5, 1, 10),
+                Round = existingNegotiation?.Rounds ?? 0,
+                HasOffer = existingNegotiation?.OfferMinutes is > 0,
+                OfferedMinutes = existingNegotiation?.OfferMinutes ?? 0,
+                AiComment = existingNegotiation?.OfferComment ?? "",
+                AiChecked = existingNegotiation?.OfferAiChecked ?? false,
             };
         }
     }
@@ -459,6 +583,7 @@ public sealed class AnchorService
         UnlockGate gate;
         NegotiationState? existing;
         List<AiChatTurn> history;
+        var reserved = false;
         lock (_sync)
         {
             var now = _clock();
@@ -512,25 +637,44 @@ public sealed class AnchorService
                 ? new List<AiChatTurn>()
                 : existing.History.Select(t => new AiChatTurn { Role = t.Role, Content = t.Content }).ToList();
             history.Add(new AiChatTurn { Role = "user", Content = gate.Reason });
+            var sameTarget = _negotiating.Contains(gate.Target);
+            if (sameTarget || _negotiating.Count >= MaxConcurrentNegotiations)
+            {
+                return new NegotiationReply
+                {
+                    Success = false,
+                    Error = sameTarget
+                        ? "上一条 AI 协商还在等待回复，请稍候再试。"
+                        : "当前同时进行的 AI 协商太多，请稍候再试。",
+                    Target = gate.Target, AiEnabled = true, Round = existing?.Rounds ?? 0, MaxRounds = gate.Ai.MaxRounds,
+                    HasOffer = existing?.OfferMinutes is > 0, OfferedMinutes = existing?.OfferMinutes ?? 0,
+                    AiComment = existing?.OfferComment ?? "", AiChecked = existing?.OfferAiChecked ?? false,
+                    TicketsRemaining = gate.TicketsRemaining,
+                };
+            }
+            _negotiating.Add(gate.Target);
+            reserved = true;
         }
 
-        AiVerdict verdict;
         try
         {
-            verdict = await _aiJudge.JudgeAsync(new AiJudgeRequest
+            AiVerdict verdict;
+            try
             {
-                TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
-                History = history, ContextNote = gate.ContextNote, UsedSeconds = gate.UsedSeconds,
-                LimitMinutes = gate.LimitMinutes, MaxGrantMinutes = gate.MaxGrantMinutes, Now = gate.Now, Settings = gate.Ai,
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            verdict = new AiVerdict { Available = false, Error = "AI 审核出错：" + ex.Message };
-        }
+                verdict = await _aiJudge.JudgeAsync(new AiJudgeRequest
+                {
+                    TargetKind = gate.TargetKind, TargetName = gate.RuleName, TargetKey = gate.Target,
+                    History = history, ContextNote = gate.ContextNote, UsedSeconds = gate.UsedSeconds,
+                    LimitMinutes = gate.LimitMinutes, MaxGrantMinutes = gate.MaxGrantMinutes, Now = gate.Now, Settings = gate.Ai,
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                verdict = new AiVerdict { Available = false, Error = "AI 审核出错：" + ex.Message };
+            }
 
-        lock (_sync)
-        {
+            lock (_sync)
+            {
             var now = _clock();
             Rollover(now);
             var tickets = TicketsRemainingAt(now);
@@ -543,6 +687,8 @@ public sealed class AnchorService
                 {
                     Success = false, Error = "规则或解锁状态已经变化，本次协商未生效，请重新发起解锁。",
                     Target = gate.Target, AiEnabled = true, Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds,
+                    HasOffer = stateBefore?.OfferMinutes is > 0, OfferedMinutes = stateBefore?.OfferMinutes ?? 0,
+                    AiComment = stateBefore?.OfferComment ?? "", AiChecked = stateBefore?.OfferAiChecked ?? false,
                     TicketsRemaining = tickets,
                 };
             }
@@ -608,13 +754,21 @@ public sealed class AnchorService
                     AiComment = state.OfferComment, AiChecked = false, TicketsRemaining = tickets,
                 };
             }
-            return new NegotiationReply
+                return new NegotiationReply
+                {
+                    Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target, AiEnabled = true,
+                    Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds, HasOffer = stateBefore?.OfferMinutes is > 0,
+                    OfferedMinutes = stateBefore?.OfferMinutes ?? 0, AiComment = stateBefore?.OfferComment ?? "",
+                    AiChecked = stateBefore?.OfferAiChecked ?? false, TicketsRemaining = tickets,
+                };
+            }
+        }
+        finally
+        {
+            if (reserved)
             {
-                Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target, AiEnabled = true,
-                Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds, HasOffer = stateBefore?.OfferMinutes is > 0,
-                OfferedMinutes = stateBefore?.OfferMinutes ?? 0, AiComment = stateBefore?.OfferComment ?? "",
-                AiChecked = stateBefore?.OfferAiChecked ?? false, TicketsRemaining = tickets,
-            };
+                lock (_sync) _negotiating.Remove(gate.Target);
+            }
         }
     }
 
@@ -684,6 +838,19 @@ public sealed class AnchorService
         {
             var wait = (int)Math.Ceiling((eligibleAt - now).TotalSeconds);
             gate.Failure = new UnlockCompleteResult { Success = false, Error = $"还差 {wait} 秒，先等倒计时走完。", Target = target, TicketsRemaining = gate.TicketsRemaining };
+            return gate;
+        }
+        if (eligibleAt <= now.AddMinutes(-10))
+        {
+            // A started unlock is valid for ten minutes after its countdown. Without this, a local
+            // API caller (or a tab left open all day) could skip the pause much later with stale state.
+            _pendingUnlocks.Remove(target);
+            _negotiations.Remove(target);
+            gate.Failure = new UnlockCompleteResult
+            {
+                Success = false, Error = "解锁流程已过期，请重新点「使用解锁券」并等待倒计时。", Target = target,
+                TicketsRemaining = gate.TicketsRemaining,
+            };
             return gate;
         }
 
@@ -762,8 +929,18 @@ public sealed class AnchorService
 
         // Re-clamp against the current configuration: the cap may have been lowered while the AI was answering.
         var grantedMinutes = Math.Clamp(requestedDurationMinutes, 1, Math.Max(1, _config.UnlockDurationMinutes));
-        var until = now.AddMinutes(grantedMinutes);
-        _usage.UnlockGrants[RuleEvaluator.GrantKey(_config, target)] = until;
+        var grantKey = RuleEvaluator.GrantKey(_config, target);
+        var baseUntil = now;
+        if (_usage.UnlockGrants.TryGetValue(grantKey, out var existingUntil) && existingUntil > baseUntil)
+            baseUntil = existingUntil;
+        if (!string.Equals(grantKey, target, StringComparison.OrdinalIgnoreCase)
+            && _usage.UnlockGrants.TryGetValue(target, out var existingTargetUntil)
+            && existingTargetUntil > baseUntil)
+            baseUntil = existingTargetUntil;
+        // New time extends the existing active grant instead of shrinking it. A shorter second offer
+        // must never cost a ticket and reduce the remaining time.
+        var until = baseUntil.AddMinutes(grantedMinutes);
+        _usage.UnlockGrants[grantKey] = until;
         var record = new UnlockRecord
         {
             At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,
@@ -772,7 +949,8 @@ public sealed class AnchorService
         };
         _usage.Unlocks.Add(record);
         _pendingUnlocks.Remove(target);
-        _store.SaveUsage(_usage);
+        _negotiations.Remove(target);
+        SaveUsageImmediateLocked();
 
         return new UnlockCompleteResult
         {
@@ -855,7 +1033,7 @@ public sealed class AnchorService
         if (blocked && !wasBlocked)
         {
             _usage.BlocksToday++;
-            _store.SaveUsage(_usage);
+            SaveUsageImmediateLocked();
         }
         _blockStates[target] = blocked;
     }
@@ -864,6 +1042,9 @@ public sealed class AnchorService
     {
         var date = DateKey(now);
         if (_usage.Date == date) return;
+        // The last seconds of the old day may still be in the debounced background queue; write them
+        // synchronously before replacing _usage, otherwise the midnight rollover would drop them.
+        if (_usageSavedRevision < _usageRevision) SaveUsageImmediateLocked();
         // A ticket approved just before midnight must still run for its granted minutes after 00:00.
         // Only still-active grants carry over to the new day's file; tickets, unlock history, block counts
         // and any unfinished negotiation reset with the new day.
@@ -874,7 +1055,7 @@ public sealed class AnchorService
         if (carryGrants.Count > 0)
         {
             foreach (var kv in carryGrants) _usage.UnlockGrants[kv.Key] = kv.Value;
-            _store.SaveUsage(_usage);
+            SaveUsageImmediateLocked();
         }
         _blockStates.Clear();
         _pendingUnlocks.Clear();
@@ -886,8 +1067,93 @@ public sealed class AnchorService
         var existing = _store.LoadUsage(date);
         if (existing is not null) return existing;
         var fresh = new DailyUsage { Date = date };
-        _store.SaveUsage(fresh);
-        return fresh;
+        _usage = fresh;
+        SaveUsageImmediateLocked();
+        return _usage;
+    }
+
+    /// <summary>
+    /// Queues a debounced background snapshot if usage changed and at least <paramref name="minimumInterval"/>
+    /// elapsed since the last attempt. UI/guard code never blocks on the disk write.
+    /// </summary>
+    public void FlushUsageIfDue(TimeSpan minimumInterval)
+    {
+        DailyUsage snapshot;
+        long revision;
+        lock (_sync)
+        {
+            if (_usageSavedRevision >= _usageRevision) return;
+            var nowUtc = DateTime.UtcNow;
+            if (nowUtc - _lastUsageFlushAttemptUtc < minimumInterval) return;
+            _lastUsageFlushAttemptUtc = nowUtc;
+            snapshot = CloneUsage(_usage);
+            revision = _usageRevision;
+        }
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try { WriteUsageSnapshot(snapshot, revision); }
+            catch { /* keep dirty state; the next flush attempt retries */ }
+        });
+    }
+
+    /// <summary>Synchronously writes the latest in-memory usage. Call on app exit (and in tests that inspect the file).</summary>
+    public void FlushUsage()
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            DailyUsage snapshot;
+            long revision;
+            lock (_sync)
+            {
+                if (_usageSavedRevision >= _usageRevision) return;
+                snapshot = CloneUsage(_usage);
+                revision = _usageRevision;
+            }
+            WriteUsageSnapshot(snapshot, revision);
+            if (Volatile.Read(ref _usageRevision) == revision) return;
+        }
+    }
+
+    private void MarkUsageDirtyLocked()
+    {
+        _usageRevision++;
+        Interlocked.Exchange(ref _usageDirty, 1);
+    }
+
+    /// <summary>Critical state (unlock grant, block count, rollover, a fresh day) is persisted immediately.</summary>
+    private void SaveUsageImmediateLocked()
+    {
+        var revision = ++_usageRevision;
+        var snapshot = CloneUsage(_usage);
+        lock (_usageWriteGate)
+        {
+            _store.SaveUsage(snapshot);
+            Volatile.Write(ref _usageSavedRevision, revision);
+            if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+        }
+    }
+
+    private void WriteUsageSnapshot(DailyUsage snapshot, long revision)
+    {
+        lock (_usageWriteGate)
+        {
+            if (revision <= Volatile.Read(ref _usageSavedRevision)) return;
+            _store.SaveUsage(snapshot);
+            Volatile.Write(ref _usageSavedRevision, revision);
+            if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+        }
+    }
+
+    private static DailyUsage CloneUsage(DailyUsage usage)
+    {
+        var clone = JsonSerializer.Deserialize<DailyUsage>(JsonSerializer.Serialize(usage, AiHistoryJson), AiHistoryJson);
+        if (clone is null) throw new InvalidOperationException("Unable to snapshot usage.");
+        clone.Date = usage.Date;
+        clone.AppSeconds ??= new();
+        clone.SiteSeconds ??= new();
+        clone.UnlockGrants ??= new();
+        clone.Unlocks ??= new();
+        return clone;
     }
 
     private static int GetSeconds(Dictionary<string, int> map, string key)

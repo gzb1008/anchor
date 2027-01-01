@@ -27,6 +27,8 @@ public partial class App : Application
     public bool IsExiting { get; private set; }
     public bool ServerRunning => _tourDir is not null || _server?.IsRunning == true;
     public string? ServerError => _tourDir is not null ? null : _server?.LastError;
+    public bool IsTourMode => _tourDir is not null;
+    public DateTime? ExtensionLastSeenUtc => _tourDir is not null ? null : _server?.LastExtensionSeenUtc;
     public string? ExtensionDir { get; private set; }
     public bool StartMinimized { get; private set; }
 
@@ -41,10 +43,62 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        // One tracker per desktop session; a second copy would only fight over the same files and port.
-        // The offscreen UI tour is the exception: it never starts protection or the API, and uses its own
-        // isolated data directory, so it can run for documentation even while the real app is open.
         var tourRequested = e.Args.Any(a => a.Equals("--ui-tour", StringComparison.OrdinalIgnoreCase));
+        string? dataDirArg = null;
+        string? tourDirArg = null;
+        var allowDemoData = false;
+        for (var i = 0; i < e.Args.Length; i++)
+        {
+            if (e.Args[i].Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length && !string.IsNullOrWhiteSpace(e.Args[i + 1]))
+            {
+                try { dataDirArg = Path.GetFullPath(e.Args[i + 1]); } catch { dataDirArg = null; }
+            }
+            else if (e.Args[i].Equals("--ui-tour", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length && !string.IsNullOrWhiteSpace(e.Args[i + 1]))
+            {
+                try { tourDirArg = Path.GetFullPath(e.Args[i + 1]); } catch { tourDirArg = null; }
+            }
+            else if (e.Args[i].Equals("--allow-demo-data", StringComparison.OrdinalIgnoreCase))
+            {
+                allowDemoData = true;
+            }
+        }
+
+        // The offscreen UI tour seeds synthetic config/usage and has no protection guard. It must never
+        // run against real data or an accidentally omitted output directory.
+        if (tourRequested)
+        {
+            var problems = new List<string>();
+            if (dataDirArg is null) problems.Add("缺少 --data-dir <空的临时数据目录>");
+            if (tourDirArg is null) problems.Add("缺少 --ui-tour <截图输出目录>");
+            if (!allowDemoData) problems.Add("缺少 --allow-demo-data（确认写入合成演示数据）");
+            if (dataDirArg is not null)
+            {
+                if (SamePath(dataDirArg, AnchorPaths.LocalAppDataRoot) || SamePath(dataDirArg, AnchorPaths.PortableRoot))
+                    problems.Add("--data-dir 不能指向默认数据目录或真实的便携数据目录");
+                try
+                {
+                    if (Directory.Exists(dataDirArg) && Directory.EnumerateFileSystemEntries(dataDirArg).Any())
+                        problems.Add("--data-dir 必须是空目录或尚不存在的目录");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    problems.Add("无法检查 --data-dir：" + ex.Message);
+                }
+            }
+            if (problems.Count > 0)
+            {
+                MessageBox.Show(
+                    "UI 巡检会写入合成演示数据，只能在隔离的数据目录中运行：\n\n- " + string.Join("\n- ", problems) +
+                    "\n\n示例：Anchor.exe --data-dir D:\\temp\\anchor-demo --allow-demo-data --ui-tour D:\\temp\\anchor-shots",
+                    "锚点 · UI 巡检已阻止", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Shutdown(1);
+                return;
+            }
+        }
+
+        // One tracker per desktop session; a second copy would only fight over the same files and port.
+        // The tour uses its own mutex and isolated validated data directory, so it can run for documentation
+        // even while the real app is open.
         _instanceMutex = new Mutex(true, tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton", out var createdNew);
         if (!createdNew)
         {
@@ -63,28 +117,14 @@ public partial class App : Application
         try
         {
             // Optional portable/dev mode: Anchor.exe --data-dir <folder>
-            for (var i = 0; i + 1 < e.Args.Length; i++)
-            {
-                if (e.Args[i].Equals("--data-dir", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Args[i + 1]))
-                {
-                    Environment.SetEnvironmentVariable("ANCHOR_DATA_DIR", Path.GetFullPath(e.Args[i + 1]));
-                    break;
-                }
-            }
+            if (dataDirArg is not null) Environment.SetEnvironmentVariable("ANCHOR_DATA_DIR", dataDirArg);
             foreach (var arg in e.Args)
                 if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase)) StartMinimized = true;
-            for (var i = 0; i + 1 < e.Args.Length; i++)
-            {
-                if (e.Args[i].Equals("--ui-tour", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(e.Args[i + 1]))
-                {
-                    _tourDir = Path.GetFullPath(e.Args[i + 1]);
-                    break;
-                }
-            }
+            _tourDir = tourRequested ? tourDirArg : null;
 
             Service = AnchorService.CreateDefault();
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.10.0 starting ----");
+            AppLog.Write("---- Anchor 0.11.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)
@@ -108,6 +148,18 @@ public partial class App : Application
             MainWindow = _main;
             if (StartMinimized && _tourDir is null) _main.Opacity = 0;
             _main.Show();
+            if (_tourDir is null && _server is not null && !_server.IsRunning)
+            {
+                var apiError = _server.LastError ?? "未知原因";
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (IsExiting) return;
+                    MessageBox.Show(_main,
+                        "锚点无法启动本机接口，浏览器扩展将无法与锚点通信，网站规则当前不会生效。\n\n原因：" + apiError +
+                        "\n\n请关闭占用 127.0.0.1:18731 的程序后重启锚点；在修复前，应用规则仍可正常工作。",
+                        "锚点 · 浏览器扩展连接失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }));
+            }
             if (_tourDir is not null)
             {
                 AppLog.Write("ui tour mode -> " + _tourDir);
@@ -126,6 +178,21 @@ public partial class App : Application
             MessageBox.Show("锚点启动失败：\n\n" + ex.Message, "锚点", MessageBoxButton.OK, MessageBoxImage.Error);
             IsExiting = true;
             Shutdown(1);
+        }
+    }
+
+    private static bool SamePath(string a, string b)
+    {
+        try
+        {
+            return string.Equals(
+                Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -275,6 +342,7 @@ public partial class App : Application
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
         IsExiting = true;
+        try { Service?.FlushUsage(); } catch (Exception ex) { AppLog.Write("flush usage on session end failed: " + ex); }
         base.OnSessionEnding(e);
     }
 
@@ -286,6 +354,7 @@ public partial class App : Application
         _reminderToast = null;
         _reminderQueue.Clear();
         try { _server?.Dispose(); } catch { /* ignore */ }
+        try { Service?.FlushUsage(); } catch (Exception ex) { AppLog.Write("final usage flush failed: " + ex); }
         try { _tray?.Dispose(); } catch { /* ignore */ }
         _stopShowListener = true;
         try { _showEvent?.Set(); } catch { /* ignore */ }

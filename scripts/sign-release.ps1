@@ -73,3 +73,27 @@ foreach ($file in $targets) {
     Write-Host "  Valid: signer=$($check.SignerCertificate.Subject) timestamp=$($check.TimeStamperCertificate.NotBefore)"
 }
 Write-Host 'All requested files signed and verified.'
+
+# Signing changes the bytes of the signed files. Refresh the hashes of the already-listed release assets so
+# SHA256SUMS.txt does not describe the pre-signing binaries. (The zip still contains the pre-signing app
+# files unless it is rebuilt from signed inputs; the signed installer is the supported signed delivery.)
+$sums = Join-Path $root 'dist\SHA256SUMS.txt'
+if (Test-Path -LiteralPath $sums) {
+    $dist = Join-Path $root 'dist'
+    $updated = foreach ($line in (Get-Content -LiteralPath $sums)) {
+        if ($line -match '^([0-9a-fA-F]{64})  (.+)$') {
+            $relative = $Matches[2]
+            $full = Join-Path $dist $relative
+            if (Test-Path -LiteralPath $full) {
+                $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $full).Hash.ToLowerInvariant()
+                "$hash  $relative"
+            } else {
+                $line
+            }
+        } else {
+            $line
+        }
+    }
+    Set-Content -LiteralPath $sums -Value $updated -Encoding ASCII
+    Write-Host "Updated checksums: $sums"
+}

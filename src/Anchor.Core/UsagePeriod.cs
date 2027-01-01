@@ -3,6 +3,13 @@ namespace Anchor.Core;
 /// <summary>Shared presentation rules for usage rows: which rows are shown and what to call them.</summary>
 public static class UsageDisplay
 {
+    private static readonly IReadOnlySet<string> BrowserProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "chromium.exe",
+        "360se.exe", "qqbrowser.exe", "sogouexplorer.exe", "2345explorer.exe", "arc.exe", "waterfox.exe",
+        "librewolf.exe", "iexplore.exe",
+    };
+
     // Windows shell/system helper processes are noise in a "how did I spend my time" list.
     public static readonly IReadOnlySet<string> NoiseProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -15,6 +22,10 @@ public static class UsageDisplay
     public static bool IsNoiseApp(string serviceId)
         => serviceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
            && NoiseProcesses.Contains(serviceId[4..]);
+
+    public static bool IsBrowserProcess(string serviceId)
+        => serviceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+           && BrowserProcesses.Contains(serviceId[4..]);
 
     /// <summary>True for a row the dashboard/history should display: positive time and not an unruled shell helper.</summary>
     public static bool IsDisplayRow(ServiceUsageInfo row)
@@ -68,8 +79,11 @@ public sealed class PeriodDayInfo
     public DateTime Date { get; init; }
     /// <summary>True when a usage file (or today's live snapshot) existed for this date.</summary>
     public bool HasFile { get; init; }
+    /// <summary>Foreground desktop process seconds. This is the primary total for the day.</summary>
     public int AppSeconds { get; init; }
+    /// <summary>Browser-extension website seconds (a subset of browser foreground time; never added to AppSeconds).</summary>
     public int SiteSeconds { get; init; }
+    /// <summary>Primary total = foreground desktop process time. SiteSeconds is reported separately.</summary>
     public int TotalSeconds { get; init; }
     public int Blocks { get; init; }
     public int Unlocks { get; init; }
@@ -85,7 +99,12 @@ public sealed class PeriodServiceTotal
     public string GroupKey { get; init; } = "";
     public bool HasRule { get; init; }
     public bool Enabled { get; init; }
+    /// <summary>Total used seconds for rule limits/display (app + site for merged groups).</summary>
     public int UsedSeconds { get; init; }
+    /// <summary>Foreground app portion (desktop process time).</summary>
+    public int AppSeconds { get; init; }
+    /// <summary>Website portion reported by the browser extension (not additive to AppSeconds overall).</summary>
+    public int SiteSeconds { get; init; }
     public int DaysUsed { get; init; }
     /// <summary>Effective daily limit, 0 = unlimited / not configured.</summary>
     public int LimitMinutes { get; init; }
@@ -141,7 +160,10 @@ public sealed class UsagePeriodReport
     public List<PeriodServiceTotal> Services { get; init; } = new();
     public List<PeriodCategoryTotal> Categories { get; init; } = new();
     public List<PeriodUnlockRecord> Unlocks { get; init; } = new();
-    public int DailyAverageSeconds => DayCount <= 0 ? 0 : TotalSeconds / DayCount;
+    /// <summary>Daily average over days that actually have a usage file, not missing days.</summary>
+    public int DailyAverageSeconds => RecordedDays <= 0 ? 0 : TotalSeconds / RecordedDays;
+    /// <summary>Calendar-day average including days without a usage file (kept separately for transparency).</summary>
+    public int CalendarAverageSeconds => DayCount <= 0 ? 0 : TotalSeconds / DayCount;
 }
 
 public static class UsagePeriodBuilder
@@ -234,9 +256,11 @@ public static class UsagePeriodBuilder
 
             var rows = RuleEvaluator.BuildServiceUsage(config, usage);
             var displayRows = rows.Where(UsageDisplay.IsDisplayRow).ToList();
-            var dayApp = displayRows.Where(r => !r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-            var daySite = displayRows.Where(r => r.ServiceId.StartsWith("site:", StringComparison.OrdinalIgnoreCase)).Sum(r => r.UsedSeconds);
-            var dayTotal = dayApp + daySite;
+            // One physical foreground minute is counted once. Website seconds are a browser-internal
+            // breakdown of that foreground time and are shown separately, never added to the total.
+            var dayApp = displayRows.Sum(r => r.AppUsedSeconds);
+            var daySite = displayRows.Sum(r => r.SiteUsedSeconds);
+            var dayTotal = dayApp;
             appSeconds += dayApp;
             siteSeconds += daySite;
             blocksTotal += usage.BlocksToday;
@@ -271,20 +295,19 @@ public static class UsagePeriodBuilder
                     acc.GroupKey = acc.GroupKey.Length > 0 ? acc.GroupKey : row.GroupKey;
                 }
                 acc.UsedSeconds += row.UsedSeconds;
+                acc.AppSeconds += row.AppUsedSeconds;
+                acc.SiteSeconds += row.SiteUsedSeconds;
                 if (row.UsedSeconds > 0) acc.DaysUsed++;
                 if (row.Enabled && row.LimitMinutes > 0 && row.UsedSeconds >= row.LimitMinutes * 60) acc.LimitHitDays++;
             }
 
-            foreach (var group in displayRows
-                         .GroupBy(r => CanonicalCategory(config, string.IsNullOrWhiteSpace(r.Category) ? "未分类" : r.Category), StringComparer.OrdinalIgnoreCase))
+            foreach (var cat in RuleEvaluator.BuildCategoryUsage(config, usage))
             {
-                var name = group.Key;
+                var name = CanonicalCategory(config, string.IsNullOrWhiteSpace(cat.Name) ? "未分类" : cat.Name);
                 if (!categories.TryGetValue(name, out var acc))
                     acc = categories[name] = new CategoryAcc { Name = name };
-                var used = group.Sum(r => r.UsedSeconds);
-                acc.UsedSeconds += used;
-                var limit = RuleEvaluator.GetCategoryLimitMinutes(config, name);
-                if (name != "未分类" && limit > 0 && used >= limit * 60) acc.LimitHitDays++;
+                acc.UsedSeconds += cat.UsedSeconds;
+                if (name != "未分类" && cat.LimitMinutes > 0 && cat.UsedSeconds >= cat.LimitMinutes * 60) acc.LimitHitDays++;
             }
 
             foreach (var record in usage.Unlocks)
@@ -341,6 +364,7 @@ public static class UsagePeriodBuilder
                 {
                     ServiceId = s.ServiceId, Name = s.Name, KindLabel = s.KindLabel, Category = s.Category,
                     GroupKey = s.GroupKey, HasRule = s.HasRule, Enabled = s.Enabled, UsedSeconds = s.UsedSeconds,
+                    AppSeconds = s.AppSeconds, SiteSeconds = s.SiteSeconds,
                     DaysUsed = s.DaysUsed, LimitMinutes = currentLimit, LimitHitDays = s.LimitHitDays,
                     AdjustableKind = adjustable,
                 };
@@ -356,7 +380,7 @@ public static class UsagePeriodBuilder
         {
             Start = start, End = end, DayCount = (end - start).Days + 1, Partial = partial,
             Days = days, MissingDates = missing, RecordedDays = recorded, ActiveDays = active,
-            AppSeconds = appSeconds, SiteSeconds = siteSeconds, TotalSeconds = appSeconds + siteSeconds,
+            AppSeconds = appSeconds, SiteSeconds = siteSeconds, TotalSeconds = appSeconds,
             BlocksTotal = blocksTotal, UnlockCount = unlockedTotal, Services = serviceTotals,
             Categories = categoryTotals, Unlocks = unlocks,
         };
@@ -431,6 +455,8 @@ public static class UsagePeriodBuilder
         public bool Enabled { get; set; }
         public int LimitMinutes { get; set; }
         public int UsedSeconds { get; set; }
+        public int AppSeconds { get; set; }
+        public int SiteSeconds { get; set; }
         public int DaysUsed { get; set; }
         public int LimitHitDays { get; set; }
     }

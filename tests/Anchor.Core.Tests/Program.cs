@@ -310,6 +310,7 @@ Test("unlock ticket: wait, reason, grant, expiry and persistence", () =>
     Eq(1, svc.Usage.BlocksToday);
 
     // A fresh service instance (app restart) keeps both the grant and the spent ticket.
+    svc.FlushUsage();
     var restarted = new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now);
     True(restarted.GetSiteDecision("youtube.com").Allowed);
     True(restarted.GetSiteDecision("youtube.com").ActiveUnlock);
@@ -435,6 +436,165 @@ Test("config round-trips and survives corruption with a backup", () =>
     True(Directory.GetFiles(root, "config.corrupt-*.json").Length == 1);
     // Permission-free invariant: every persisted byte stays inside the data directory.
     True(Directory.GetFiles(root, "*", SearchOption.AllDirectories).Length >= 3);
+});
+
+Test("transient config read errors never overwrite the file and fall back to the last-known-good copy", () =>
+{
+    var root = NewRoot("config-io");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var saved = AnchorConfig.CreateDefault();
+    saved.UnlockTicketsPerDay = 4;
+    store.SaveConfig(saved);
+    var path = store.Paths.ConfigFile;
+    var before = File.ReadAllBytes(path);
+    True(File.Exists(store.Paths.ConfigBackupFile));
+
+    using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+    {
+        var blocked = new AnchorStore(new AnchorPaths(root));
+        var loaded = blocked.LoadConfig();
+        Eq(4, loaded.UnlockTicketsPerDay);
+        True(!string.IsNullOrEmpty(blocked.LastLoadWarning));
+        True(blocked.LastLoadWarning!.Contains("暂时无法读取"));
+        var refused = false;
+        try { blocked.SaveConfig(loaded); }
+        catch (IOException) { refused = true; }
+        True(refused); // a transiently unreadable config must not be overwritten this session
+    }
+
+    True(before.SequenceEqual(File.ReadAllBytes(path))); // the original config bytes must be untouched while locked
+    var reopened = new AnchorStore(new AnchorPaths(root)).LoadConfig();
+    Eq(4, reopened.UnlockTicketsPerDay);
+});
+
+Test("transient usage read errors preserve the file and skip writes for that day", () =>
+{
+    var root = NewRoot("usage-io");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var date = "2026-12-26";
+    store.SaveUsage(new DailyUsage { Date = date, AppSeconds = new() { ["steam.exe"] = 300 } });
+    var path = store.Paths.UsageFile(date);
+    var before = File.ReadAllBytes(path);
+    True(File.Exists(store.Paths.UsageBackupFile(date)));
+
+    using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+    {
+        var blocked = new AnchorStore(new AnchorPaths(root));
+        var loaded = blocked.LoadUsage(date);
+        True(loaded is not null);
+        Eq(300, loaded!.AppSeconds["steam.exe"]);
+        True(!string.IsNullOrEmpty(blocked.LastLoadWarning));
+        True(blocked.LastLoadWarning!.Contains("暂时无法读取"));
+        loaded.AppSeconds["steam.exe"] = 999;
+        blocked.SaveUsage(loaded);
+    }
+
+    True(before.SequenceEqual(File.ReadAllBytes(path))); // a locked usage file must never be replaced with empty/partial data
+    var reopened = new AnchorStore(new AnchorPaths(root)).LoadUsage(date);
+    Eq(300, reopened!.AppSeconds["steam.exe"]);
+    True(new AnchorStore(new AnchorPaths(root)).ListUsageDates().SequenceEqual(new[] { new DateTime(2026, 12, 26) }));
+});
+
+Test("a missing main usage file is restored from last-good instead of overwriting it with empty data", () =>
+{
+    var root = NewRoot("usage-missing-main");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var date = "2026-12-26";
+    store.SaveUsage(new DailyUsage { Date = date, AppSeconds = new() { ["steam.exe"] = 300 } });
+    File.Delete(store.Paths.UsageFile(date));
+    var reopened = new AnchorStore(new AnchorPaths(root));
+    var restored = reopened.LoadUsage(date);
+    True(restored is not null);
+    Eq(300, restored!.AppSeconds["steam.exe"]);
+    True(!string.IsNullOrEmpty(reopened.LastLoadWarning));
+    True(File.Exists(reopened.Paths.UsageFile(date)));
+    Eq(300, new AnchorStore(new AnchorPaths(root)).LoadUsage(date)!.AppSeconds["steam.exe"]);
+});
+
+Test("midnight rollover flushes the old day's debounced usage before switching files", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 23, 59, 59));
+    var root = NewRoot("usage-rollover-flush");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    svc.RecordAppTick("steam.exe", 5); // queued, not written immediately
+    clock.Now = new DateTime(2026, 12, 27, 0, 0, 5);
+    _ = svc.Usage; // triggers Rollover into 12-27
+    var oldDay = store.LoadUsage("2026-12-26");
+    True(oldDay is not null);
+    Eq(5, oldDay!.AppSeconds["steam.exe"]);
+    var newDay = store.LoadUsage("2026-12-27");
+    True(newDay is not null);
+});
+
+Test("high-frequency usage ticks are queued and flushed off the calling thread", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var root = NewRoot("usage-batch");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    svc.RecordAppTick("steam.exe", 5);
+    svc.FlushUsageIfDue(TimeSpan.Zero);
+    var saved = 0;
+    var deadline = DateTime.UtcNow.AddSeconds(3);
+    while (DateTime.UtcNow < deadline)
+    {
+        Thread.Sleep(20);
+        var usage = store.LoadUsage("2026-12-26");
+        if (usage is not null && usage.AppSeconds.TryGetValue("steam.exe", out saved) && saved == 5) break;
+    }
+    Eq(5, saved);
+});
+
+Test("config updates are applied in memory only after the save succeeds", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var root = NewRoot("config-transaction");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    var initialTickets = svc.Config.UnlockTicketsPerDay;
+    var changed = false;
+    using (var hold = new FileStream(store.Paths.ConfigFile, FileMode.Open, FileAccess.Read, FileShare.None))
+    {
+        try { svc.UpdateConfig(c => c.UnlockTicketsPerDay = 5); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { changed = true; }
+    }
+    True(changed);
+    Eq(initialTickets, svc.Config.UnlockTicketsPerDay);
+    Eq(initialTickets, new AnchorStore(new AnchorPaths(root)).LoadConfig().UnlockTicketsPerDay);
+});
+
+Test("installed fallback data migrates to LocalAppData without deleting the source or copying updates", () =>
+{
+    var source = NewRoot("migration-src");
+    Directory.CreateDirectory(Path.Combine(source, "usage"));
+    Directory.CreateDirectory(Path.Combine(source, "reviews"));
+    Directory.CreateDirectory(Path.Combine(source, "updates"));
+    File.WriteAllText(Path.Combine(source, "config.json"), "{}");
+    File.WriteAllText(Path.Combine(source, "usage", "usage-2026-12-26.json"), "{}");
+    File.WriteAllText(Path.Combine(source, "reviews", "review-week-2026-12-21.json"), "{}");
+    File.WriteAllText(Path.Combine(source, "anchor.log"), "log");
+    File.WriteAllText(Path.Combine(source, "updates", "installer.exe"), "big");
+    File.WriteAllText(Path.Combine(source, "partial.tmp"), "tmp");
+    File.WriteAllText(Path.Combine(source, ".write-test-abc"), "probe");
+    var parent = NewRoot("migration-target");
+    var target = Path.Combine(parent, "Anchor");
+
+    True(AnchorService.TryMigrateDataDirectory(source, target));
+    True(File.Exists(Path.Combine(target, "config.json")));
+    True(File.Exists(Path.Combine(target, "usage", "usage-2026-12-26.json")));
+    True(File.Exists(Path.Combine(target, "reviews", "review-week-2026-12-21.json")));
+    True(File.Exists(Path.Combine(target, "anchor.log")));
+    False(Directory.Exists(Path.Combine(target, "updates")));
+    False(File.Exists(Path.Combine(target, "partial.tmp")));
+    False(File.Exists(Path.Combine(target, ".write-test-abc")));
+    True(File.Exists(Path.Combine(source, "config.json"))); // source stays as a backup
+    False(AnchorService.TryMigrateDataDirectory(source, target)); // never overwrite an existing target config
+
+    var occupied = NewRoot("migration-occupied");
+    File.WriteAllText(Path.Combine(occupied, "other.txt"), "keep me");
+    False(AnchorService.TryMigrateDataDirectory(source, occupied));
+    True(File.Exists(Path.Combine(occupied, "other.txt")));
 });
 
 Test("out-of-range config values are sanitized", () =>
@@ -1152,7 +1312,7 @@ Test("negotiation unavailable: fail-closed without consuming a round; fallback p
     True(svc.GetSiteDecision("youtube.com").Allowed);
 });
 
-Test("starting a new unlock attempt resets the negotiation history and invalidates the old offer", () =>
+Test("reopening the unlock page keeps the in-progress negotiation and its offer", () =>
 {
     var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
     var judge = new FakeAiJudge();
@@ -1170,12 +1330,20 @@ Test("starting a new unlock attempt resets the negotiation history and invalidat
 
     var restarted = svc.StartUnlock("site:youtube.com");
     True(restarted.Success);
+    Eq(1, restarted.Round);
+    True(restarted.HasOffer);
+    Eq(5, restarted.OfferedMinutes);
+    Eq("可以给 5 分钟。", restarted.AiComment);
+    True(restarted.AiChecked);
     var acceptedOld = svc.AcceptNegotiationOffer("site:youtube.com");
-    False(acceptedOld.Success);
-    True(acceptedOld.Error!.Contains("没有可接受"));
-    Eq(2, svc.TicketsRemaining);
-    False(svc.GetSiteDecision("youtube.com").Allowed);
+    True(acceptedOld.Success);
+    Eq(5, acceptedOld.DurationMinutes);
+    Eq(1, svc.TicketsRemaining);
+    True(svc.GetSiteDecision("youtube.com").Allowed);
 
+    // Once the grant has expired, starting a genuinely new attempt gets a clean history/round count.
+    clock.Now = clock.Now.AddMinutes(20);
+    True(svc.StartUnlock("site:youtube.com").Success);
     judge.Respond(ApprovedVerdict("这次给 7 分钟。", minutes: 7));
     var second = svc.NegotiateAsync("site:youtube.com", "重新开始：要看完这一段教程，大概七分钟").GetAwaiter().GetResult();
     True(second.Success);
@@ -1186,7 +1354,7 @@ Test("starting a new unlock attempt resets the negotiation history and invalidat
     var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
     True(accepted.Success);
     Eq(7, accepted.DurationMinutes);
-    Eq(1, accepted.TicketsRemaining);
+    Eq(0, accepted.TicketsRemaining); // two separate grants consumed both tickets
 });
 
 Test("global night lock blocks every enabled rule 00:00–07:00 regardless of remaining quota; unmanaged apps stay allowed", () =>
@@ -2601,21 +2769,23 @@ Test("usage period builder aggregates a natural week, gaps, limits and unlock re
     Eq(2, report.ActiveDays);
     Eq(5, report.MissingDates.Count);
     True(report.MissingDates.Contains(new DateTime(2026, 12, 22)));
-    Eq(3020, report.Days[0].AppSeconds); // merged group row counts as app; unruled notepad counts; shell noise does not
-    Eq(300, report.Days[0].SiteSeconds);
+    Eq(2420, report.Days[0].AppSeconds); // group app portion + notepad; shell noise is excluded
+    Eq(900, report.Days[0].SiteSeconds);
     Eq(2, report.Days[0].Unlocks);
-    Eq(3320, report.Days[0].TotalSeconds);
-    Eq(3300, report.Days[2].TotalSeconds);
-    Eq(6620, report.TotalSeconds);
+    Eq(2420, report.Days[0].TotalSeconds); // foreground only; website seconds are not added
+    Eq(2000, report.Days[2].TotalSeconds);
+    Eq(4420, report.TotalSeconds);
     Eq(3, report.BlocksTotal);
     Eq(3, report.UnlockCount);
     Eq("补课", report.Unlocks[0].Reason); // oldest first (same day: 09:00 before 21:00)
     Eq("查教程", report.Unlocks[1].Reason);
     Eq("看课程", report.Unlocks[2].Reason);
     Eq("网站", report.Unlocks[2].TargetKind);
-    Eq(6620, report.AppSeconds + report.SiteSeconds);
-    Eq(5020, report.AppSeconds);
-    Eq(1600, report.SiteSeconds);
+    Eq(4420, report.TotalSeconds);
+    Eq(4420, report.AppSeconds);
+    Eq(2200, report.SiteSeconds);
+    Eq(2210, report.DailyAverageSeconds); // 4420 / 2 recorded days, not / 7 calendar days
+    Eq(631, report.CalendarAverageSeconds);
 
     var steam = report.Services.Single(s => s.ServiceId == "app:steam.exe");
     Eq(3700, steam.UsedSeconds);
@@ -2634,6 +2804,8 @@ Test("usage period builder aggregates a natural week, gaps, limits and unlock re
 
     var bili = report.Services.Single(s => s.ServiceId == "group:bili");
     Eq(1200, bili.UsedSeconds);
+    Eq(600, bili.AppSeconds);
+    Eq(600, bili.SiteSeconds);
     Eq("group:bili", bili.ServiceId);
     Eq("娱乐", bili.Category);
     False(bili.Adjustable);
@@ -2648,6 +2820,71 @@ Test("usage period builder aggregates a natural week, gaps, limits and unlock re
     Eq(6620, report.Categories.Sum(c => c.UsedSeconds)); // every used category, no noise double counting
     True(report.Categories.Any(c => c.Name == "学习" && c.UsedSeconds == 1600));
     Eq("未分类", report.Categories.Single(c => c.Adjustable == false && c.Name == "未分类").Name);
+});
+
+Test("browser foreground time and website time are not double-counted in category quotas or totals", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "娱乐", "工作" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["娱乐"] = 90 };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["app:msedge.exe"] = "娱乐",
+        ["site:bilibili.com"] = "娱乐",
+        ["site:youtube.com"] = "娱乐",
+        ["app:notepad.exe"] = "工作",
+    };
+    var now = new DateTime(2026, 12, 27, 10, 0, 0);
+    var usage = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["msedge.exe"] = 3600, ["notepad.exe"] = 300 },
+        SiteSeconds = new() { ["bilibili.com"] = 1800, ["youtube.com"] = 1800 },
+    };
+    var rows = RuleEvaluator.BuildServiceUsage(cfg, usage);
+    var browser = rows.Single(r => r.ServiceId == "app:msedge.exe");
+    Eq(3600, browser.AppUsedSeconds);
+    Eq(0, browser.SiteUsedSeconds);
+    Eq(1800, rows.Single(r => r.ServiceId == "site:bilibili.com").SiteUsedSeconds);
+
+    var categories = RuleEvaluator.BuildCategoryUsage(cfg, usage);
+    Eq(3600, categories.Single(c => c.Name == "娱乐").UsedSeconds); // not 3600 browser + 3600 sites
+    Eq(300, categories.Single(c => c.Name == "工作").UsedSeconds);
+    Eq(3600, RuleEvaluator.GetCategoryUsedSeconds(cfg, usage, "娱乐"));
+    Eq(3900, categories.Sum(c => c.UsedSeconds)); // equals foreground desktop time
+
+    // 3600s < 90min once deduplicated; the old additive ledger would have seen 7200s and blocked.
+    var siteDecision = RuleEvaluator.EvaluateSite(cfg, usage, "bilibili.com", now);
+    True(siteDecision.Allowed);
+    cfg.CategoryLimits["娱乐"] = 60;
+    siteDecision = RuleEvaluator.EvaluateSite(cfg, usage, "bilibili.com", now);
+    False(siteDecision.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, siteDecision.Code);
+
+    // An unclassified website must not move browser time out of the browser's named category.
+    cfg.ServiceCategories.Remove("site:youtube.com");
+    cfg.CategoryLimits["娱乐"] = 60;
+    var mixed = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["msedge.exe"] = 3600 },
+        SiteSeconds = new() { ["youtube.com"] = 1800 },
+    };
+    var mixedCategories = RuleEvaluator.BuildCategoryUsage(cfg, mixed);
+    Eq(3600, mixedCategories.Single(c => c.Name == "娱乐").UsedSeconds);
+    False(mixedCategories.Any(c => c.Name == "未分类" && c.UsedSeconds > 0));
+    var browserDecision = RuleEvaluator.EvaluateApp(cfg, mixed, "msedge.exe", now);
+    False(browserDecision.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, browserDecision.Code);
+
+    var byDate = new Dictionary<DateTime, DailyUsage?> { [new DateTime(2026, 12, 27)] = usage };
+    var report = UsagePeriodBuilder.Build(cfg, new DateTime(2026, 12, 27), new DateTime(2026, 12, 27), byDate);
+    Eq(3900, report.TotalSeconds);
+    Eq(3900, report.AppSeconds);
+    Eq(3600, report.SiteSeconds);
+    Eq(3600, report.Categories.Single(c => c.Name == "娱乐").UsedSeconds);
 });
 
 Test("review payload includes unlock reasons, comparisons, gaps and only adjustable targets", () =>
@@ -2701,7 +2938,16 @@ Test("review payload includes unlock reasons, comparisons, gaps and only adjusta
     Eq("week", root.GetProperty("review_kind").GetString());
     Eq(7, root.GetProperty("days_in_period").GetInt32());
     Eq(5, root.GetProperty("missing_dates").GetArrayLength());
-    Eq(900, root.GetProperty("previous").GetProperty("totals").GetProperty("total_seconds").GetInt32());
+    Eq(900, root.GetProperty("previous").GetProperty("totals").GetProperty("foreground_seconds").GetInt32());
+    Eq(4200, root.GetProperty("totals").GetProperty("foreground_seconds").GetInt32());
+    Eq(2400, root.GetProperty("totals").GetProperty("site_seconds").GetInt32());
+    Eq(2, root.GetProperty("totals").GetProperty("days_with_usage_file").GetInt32());
+    Eq(35, root.GetProperty("totals").GetProperty("recorded_daily_average_minutes").GetInt32());
+    Eq(10, root.GetProperty("totals").GetProperty("calendar_daily_average_minutes").GetInt32());
+    False(root.GetProperty("time_accounting").GetProperty("site_seconds_add_to_total").GetBoolean());
+    var firstDay = root.GetProperty("days").EnumerateArray().First();
+    Eq(2400, firstDay.GetProperty("foreground_seconds").GetInt32());
+    Eq(2400, firstDay.GetProperty("site_seconds").GetInt32());
     Eq("只看一个教程，十分钟就关。", root.GetProperty("unlocks").EnumerateArray().First().GetProperty("reason").GetString());
     True(root.GetProperty("unlocks").EnumerateArray().First().GetProperty("ai_checked").GetBoolean());
     var adjustable = root.GetProperty("adjustable_targets");
@@ -2716,6 +2962,8 @@ Test("review payload includes unlock reasons, comparisons, gaps and only adjusta
     Eq(2, steam.GetProperty("limit_hit_days").GetInt32());
     var grouped = root.GetProperty("services").EnumerateArray().Single(s => s.GetProperty("target").GetString() == "group:bili");
     True(grouped.GetProperty("grouped").GetBoolean());
+    Eq(600, grouped.GetProperty("app_seconds").GetInt32());
+    Eq(600, grouped.GetProperty("site_seconds").GetInt32());
     Eq(JsonValueKind.Null, grouped.GetProperty("adjustable_kind").ValueKind);
     False(root.GetRawText().Contains("上一周期的理由") == false);
 });
@@ -2950,6 +3198,169 @@ Test("review storage, weekly pending state and reminders only trigger when enabl
     var reopened = new AnchorService(new AnchorStore(new AnchorPaths(store.Paths.RootDir)), () => clock.Now);
     True(reopened.Config.Ai.ReviewEnabled);
     False(reopened.Config.Ai.Enabled);
+});
+
+Test("disabled child site rules do not shadow enabled parents and category lookup uses the effective bucket", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "site-rule-shadow");
+    svc.UpdateConfig(c =>
+    {
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.UsageCategories = new List<string> { "娱乐" };
+        c.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["娱乐"] = 1 };
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["site:youtube.com"] = "娱乐",
+        };
+        c.SiteRules.Add(new SiteRule
+        {
+            Domain = "youtube.com", DisplayName = "YouTube", Enabled = true, DailyLimitMinutes = 30,
+        });
+        c.SiteRules.Add(new SiteRule
+        {
+            Domain = "live.youtube.com", DisplayName = "YouTube Live", Enabled = false, DailyLimitMinutes = 30,
+        });
+    });
+    var cfg = svc.Config;
+    var match = RuleEvaluator.FindSiteRule(cfg, "live.youtube.com");
+    True(match is not null);
+    Eq("youtube.com", RuleEvaluator.NormalizeDomain(match!.Domain));
+    True(RuleEvaluator.FindSiteRule(cfg, "live.youtube.com")!.Enabled);
+    Eq("娱乐", RuleEvaluator.GetCategoryForService(cfg, "site:live.youtube.com"));
+
+    // The heartbeat is attributed to the parent rule's bucket and the category check sees it.
+    var decision = svc.HeartbeatSite("live.youtube.com", 5);
+    True(decision.Allowed);
+    Eq("site:youtube.com", decision.Target);
+    Eq(5, svc.Usage.SiteSeconds["youtube.com"]);
+    svc.Usage.SiteSeconds["youtube.com"] = 60;
+    decision = svc.GetSiteDecision("live.youtube.com");
+    False(decision.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, decision.Code);
+    Eq("site:youtube.com", decision.Target);
+
+    // Only a disabled parent rule: the subdomain still resolves to the parent bucket/category.
+    svc.UpdateConfig(c =>
+    {
+        c.SiteRules.RemoveAll(r => RuleEvaluator.NormalizeDomain(r.Domain) == "live.youtube.com");
+        foreach (var rule in c.SiteRules) rule.Enabled = false;
+    });
+    decision = svc.GetSiteDecision("live.youtube.com");
+    False(decision.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, decision.Code);
+    Eq("site:youtube.com", decision.Target);
+
+    // No rule at all: a parent site: category still covers its subdomains.
+    svc.UpdateConfig(c => c.SiteRules.Clear());
+    svc.Usage.SiteSeconds.Clear();
+    svc.Usage.SiteSeconds["live.youtube.com"] = 60;
+    decision = svc.GetSiteDecision("live.youtube.com");
+    False(decision.Allowed);
+    Eq(DecisionCode.CategoryLimitReached, decision.Code);
+    Eq("娱乐", RuleEvaluator.GetCategoryForService(svc.Config, "site:live.youtube.com"));
+    var row = RuleEvaluator.BuildServiceUsage(svc.Config, svc.Usage)
+        .Single(r => r.ServiceId == "site:live.youtube.com");
+    Eq("娱乐", row.Category);
+});
+
+Test("a second unlock extends the remaining active grant instead of shrinking it", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "unlock-extend");
+    svc.UpdateConfig(c =>
+    {
+        c.UnlockTicketsPerDay = 3;
+        c.UnlockWaitSeconds = 0;
+        c.UnlockDurationMinutes = 30;
+    });
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    True(svc.StartUnlock("site:youtube.com").Success);
+    var first = svc.CompleteUnlockWithoutAi("site:youtube.com", "先看三十分钟课程，按计划结束。");
+    True(first.Success);
+    Eq(new DateTime(2026, 12, 27, 10, 30, 0), first.UnlockUntil);
+
+    clock.Now = clock.Now.AddMinutes(20);
+    svc.UpdateConfig(c => c.UnlockDurationMinutes = 5);
+    True(svc.StartUnlock("site:youtube.com").Success);
+    var second = svc.CompleteUnlockWithoutAi("site:youtube.com", "再看五分钟，收个尾。");
+    True(second.Success);
+    Eq(5, second.DurationMinutes);
+    Eq(new DateTime(2026, 12, 27, 10, 35, 0), second.UnlockUntil);
+    var decision = svc.GetSiteDecision("youtube.com");
+    True(decision.ActiveUnlock);
+    Eq(second.UnlockUntil, decision.UnlockUntil!.Value);
+    Eq(1, svc.TicketsRemaining);
+});
+
+Test("a started unlock attempt expires after ten minutes so old local calls cannot skip the pause", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "unlock-expiry");
+    svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    True(svc.StartUnlock("site:youtube.com").Success);
+    clock.Now = clock.Now.AddMinutes(11);
+    var stale = svc.CompleteUnlockWithoutAi("site:youtube.com", "早就点过开始，现在才回来。");
+    False(stale.Success);
+    True(stale.Error!.Contains("过期"));
+    Eq(2, svc.TicketsRemaining);
+
+    True(svc.StartUnlock("site:youtube.com").Success);
+    var fresh = svc.CompleteUnlockWithoutAi("site:youtube.com", "重新点开始，等完再解锁。");
+    True(fresh.Success);
+    Eq(1, svc.TicketsRemaining);
+    Eq(clock.Now.AddMinutes(15), fresh.UnlockUntil);
+});
+
+Test("concurrent AI negotiations are limited per target and globally", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var judge = new FakeAiJudge();
+    var svc = NewService(clock, "ai-concurrency", judge);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 5; });
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    EnableSite(svc, "douyin.com", "抖音", 1);
+    EnableSite(svc, "bilibili.com", "哔哩哔哩", 1);
+    foreach (var host in new[] { "youtube.com", "douyin.com", "bilibili.com" })
+    {
+        for (var i = 0; i < 12; i++) svc.HeartbeatSite(host, 5);
+        True(svc.StartUnlock("site:" + host).Success);
+    }
+
+    var pending = new Dictionary<string, TaskCompletionSource<AiVerdict>>();
+    judge.Handler = request =>
+    {
+        var tcs = new TaskCompletionSource<AiVerdict>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pending[request.TargetKey] = tcs;
+        return tcs.Task;
+    };
+    var first = svc.NegotiateAsync("site:youtube.com", "要查课程资料，大概 5 分钟。");
+    var sameTarget = svc.NegotiateAsync("site:youtube.com", "要查课程资料，大概 5 分钟。").GetAwaiter().GetResult();
+    False(sameTarget.Success);
+    True(sameTarget.Error!.Contains("还在等待"));
+    var second = svc.NegotiateAsync("site:douyin.com", "要查课程资料，大概 5 分钟。");
+    var third = svc.NegotiateAsync("site:bilibili.com", "要查课程资料，大概 5 分钟。").GetAwaiter().GetResult();
+    False(third.Success);
+    True(third.Error!.Contains("同时"));
+    Eq(2, judge.Calls.Count); // rejected calls never reached the model
+    True(pending.ContainsKey("site:youtube.com"));
+    True(pending.ContainsKey("site:douyin.com"));
+
+    pending["site:youtube.com"].SetResult(ApprovedVerdict("可以。", 5));
+    pending["site:douyin.com"].SetResult(ApprovedVerdict("可以。", 5));
+    var r1 = first.GetAwaiter().GetResult();
+    var r2 = second.GetAwaiter().GetResult();
+    True(r1.Success);
+    True(r2.Success);
+
+    judge.Handler = _ => Task.FromResult(ApprovedVerdict("可以。", 5));
+    var after = svc.NegotiateAsync("site:bilibili.com", "要查课程资料，大概 5 分钟。").GetAwaiter().GetResult();
+    True(after.Success); // both per-target and global slots were released
+    Eq(1, after.Round);
+    Eq(3, judge.Calls.Count);
 });
 
 // ---------- runner ----------

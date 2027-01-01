@@ -1,7 +1,7 @@
 ; 锚点 Anchor — Inno Setup 安装脚本（Windows x64，当前用户安装，无需管理员）
 #define MyAppName "锚点 Anchor"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.10.0"
+  #define MyAppVersion "0.11.0"
 #endif
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"
@@ -97,4 +97,11 @@ begin
     end;
     Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Anchor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  // The app owns this HKCU value; remove it on uninstall so it cannot point at a deleted exe.
+  if CurUninstallStep = usUninstall then
+    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Anchor');
 end;

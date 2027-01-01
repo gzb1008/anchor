@@ -34,13 +34,14 @@ Test("health, rules and CORS preflight", async () =>
 {
     using var f = new ApiFixture("cors");
     EnableSite(f.Service, "youtube.com", 1);
+    f.Service.UpdateConfig(c => c.IdleThresholdSeconds = 45);
 
     var health = await f.Client.GetAsync("/api/health");
     Eq(HttpStatusCode.OK, health.StatusCode);
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.10.0", h.GetProperty("version").GetString());
+    Eq("0.11.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -57,6 +58,9 @@ Test("health, rules and CORS preflight", async () =>
     Eq(1, enabled[0].GetProperty("dailyLimitMinutes").GetInt32());
     Eq(0, rules.GetProperty("unlockWaitSeconds").GetInt32());
     Eq(1, rules.GetProperty("unlockDurationMinutes").GetInt32());
+    Eq(45, rules.GetProperty("idleThresholdSeconds").GetInt32());
+    True(rules.TryGetProperty("categorySites", out _));
+    True(f.Server.LastExtensionSeenUtc is not null); // the rules request marks the extension as recently seen
 
     using var preflight = new HttpRequestMessage(HttpMethod.Options, "/api/site/heartbeat");
     preflight.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
@@ -72,6 +76,44 @@ Test("health, rules and CORS preflight", async () =>
     evilPre.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
     var evilRes = await f.Client.SendAsync(evilPre);
     Eq(HttpStatusCode.Forbidden, evilRes.StatusCode);
+});
+
+Test("rules expose category-limited grouped and unruled sites to the extension", async () =>
+{
+    using var f = new ApiFixture("rules-category-sites");
+    f.Service.UpdateConfig(c =>
+    {
+        c.UsageCategories = new List<string> { "娱乐" };
+        c.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["娱乐"] = 10 };
+        c.SiteRules.Clear();
+        c.SiteRules.Add(new SiteRule
+        {
+            Domain = "youtube.com", DisplayName = "YouTube", Enabled = false, DailyLimitMinutes = 1,
+            ServiceGroup = "vid",
+        });
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["group:vid"] = "娱乐",
+            ["site:example.org"] = "娱乐",
+        };
+    });
+    using var req = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
+    req.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+    var rules = await ReadJson(await f.Client.SendAsync(req));
+    var categorySites = rules.GetProperty("categorySites").EnumerateArray()
+        .Select(x => new { Domain = x.GetProperty("domain").GetString(), Category = x.GetProperty("categoryName").GetString() })
+        .ToList();
+    True(categorySites.Any(x => x.Domain == "youtube.com" && x.Category == "娱乐"));
+    True(categorySites.Any(x => x.Domain == "example.org" && x.Category == "娱乐"));
+
+    using var heartbeat = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat")
+    {
+        Content = Json(new { domain = "www.youtube.com", seconds = 5 }),
+    };
+    heartbeat.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+    var hb = await ReadJson(await f.Client.SendAsync(heartbeat));
+    True(hb.GetProperty("allowed").GetBoolean());
+    Eq(5, f.Service.Usage.SiteSeconds["youtube.com"]);
 });
 
 Test("site heartbeat blocks at the limit and foreign origins are rejected", async () =>
@@ -317,6 +359,15 @@ Test("HTTP multi-round AI negotiation: reject, counter-offer, accept; ticket onl
     Eq(2, f.Service.TicketsRemaining);
     Eq(0, f.Service.Usage.Unlocks.Count);
     False(f.Service.GetSiteDecision("youtube.com").Allowed);
+
+    // Reopening the unlock page returns the retained round/offer so the UI can still show/accept it.
+    var reopened = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" })));
+    True(reopened.GetProperty("success").GetBoolean());
+    Eq(2, reopened.GetProperty("round").GetInt32());
+    True(reopened.GetProperty("hasOffer").GetBoolean());
+    Eq(6, reopened.GetProperty("offeredMinutes").GetInt32());
+    Eq("最多先给 6 分钟：说清要查什么。", reopened.GetProperty("aiComment").GetString());
+    True(reopened.GetProperty("aiChecked").GetBoolean());
 
     // Round 3: user accepts 9 minutes as a counter to the AI's 6; still only an offer until accepted.
     judge.Respond(new AiVerdict { Available = true, Approved = true, Minutes = 9, Comment = "查报告资料，给 9 分钟。", Model = "fake-model" });

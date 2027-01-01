@@ -23,10 +23,21 @@ public sealed class LocalApiServer : IDisposable
     private readonly AnchorService _service;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private long _lastExtensionSeenTicksUtc;
+    private readonly HashSet<Task> _clientTasks = new();
+    private readonly object _clientTasksSync = new();
 
     public int Port { get; }
     public bool IsRunning { get; private set; }
     public string? LastError { get; private set; }
+    public DateTime? LastExtensionSeenUtc
+    {
+        get
+        {
+            var ticks = Volatile.Read(ref _lastExtensionSeenTicksUtc);
+            return ticks <= 0 ? null : new DateTime(ticks, DateTimeKind.Utc);
+        }
+    }
 
     public LocalApiServer(AnchorService service, int port = DefaultPort)
     {
@@ -64,7 +75,12 @@ public sealed class LocalApiServer : IDisposable
             try
             {
                 var client = await listener.AcceptTcpClientAsync(token);
-                _ = Task.Run(() => HandleClientAsync(client, token));
+                var task = Task.Run(() => HandleClientAsync(client, token));
+                lock (_clientTasksSync) _clientTasks.Add(task);
+                _ = task.ContinueWith(done =>
+                {
+                    lock (_clientTasksSync) _clientTasks.Remove(done);
+                }, TaskScheduler.Default);
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
@@ -168,7 +184,7 @@ public sealed class LocalApiServer : IDisposable
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.10.0",
+                        ok = true, name = "anchor", version = "0.11.0",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
                     return;
@@ -176,13 +192,37 @@ public sealed class LocalApiServer : IDisposable
 
                 if (method == "GET" && path == "/api/rules")
                 {
+                    Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
                     var cfg = _service.Config;
+                    var categorySiteDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var rule in cfg.SiteRules)
+                    {
+                        var domain = RuleEvaluator.NormalizeDomain(rule.Domain);
+                        if (domain.Length > 0) categorySiteDomains.Add(domain);
+                    }
+                    foreach (var pair in cfg.ServiceCategories ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase))
+                    {
+                        if (!pair.Key.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) continue;
+                        var domain = RuleEvaluator.NormalizeDomain(pair.Key[5..]);
+                        if (domain.Length > 0) categorySiteDomains.Add(domain);
+                    }
+                    var categorySites = categorySiteDomains
+                        .Select(domain => new
+                        {
+                            domain,
+                            categoryName = RuleEvaluator.GetCategoryForService(cfg, "site:" + domain),
+                        })
+                        .Where(p => p.categoryName.Length > 0
+                                    && RuleEvaluator.GetCategoryLimitMinutes(cfg, p.categoryName) > 0)
+                        .OrderBy(p => p.domain, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.10.0", now = _service.Now,
+                        name = "anchor", version = "0.11.0", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
+                        idleThresholdSeconds = Math.Clamp(cfg.IdleThresholdSeconds, 10, 3600),
                         aiEnabled = cfg.Ai is not null && cfg.Ai.Enabled,
                         aiModel = cfg.Ai?.Model ?? "",
                         aiMaxRounds = Math.Clamp(cfg.Ai?.MaxRounds ?? 5, 1, 10),
@@ -200,12 +240,16 @@ public sealed class LocalApiServer : IDisposable
                             dailyLimitMinutes = r.DailyLimitMinutes,
                             blockedWindows = (r.BlockedWindows ?? new List<TimeWindow>()).Select(w => new { start = w.Start, end = w.End }).ToList(),
                         }).ToList(),
+                        // Unruled/disabled-rule sites (including grouped site rules) still need heartbeats
+                        // when their effective category has a shared limit.
+                        categorySites,
                     }, origin, token);
                     return;
                 }
 
                 if (method == "POST" && path == "/api/site/heartbeat")
                 {
+                    Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
                     using var doc = TryParseJson(body);
                     if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
                     if (!doc.RootElement.TryGetProperty("domain", out var dEl) || dEl.ValueKind != JsonValueKind.String)
@@ -245,6 +289,8 @@ public sealed class LocalApiServer : IDisposable
                         success = r.Success, error = r.Error, target = r.Target, eligibleAt = r.EligibleAt,
                         waitSeconds = r.WaitSeconds, ticketsRemaining = r.TicketsRemaining, aiEnabled = r.AiEnabled,
                         maxGrantMinutes = r.MaxGrantMinutes, maxRounds = r.AiMaxRounds,
+                        round = r.Round, hasOffer = r.HasOffer, offeredMinutes = r.OfferedMinutes,
+                        aiComment = r.AiComment, aiChecked = r.AiChecked,
                     }, origin, token);
                     return;
                 }
@@ -450,6 +496,10 @@ public sealed class LocalApiServer : IDisposable
         IsRunning = false;
         try { _cts?.Cancel(); } catch { /* ignore */ }
         try { _listener?.Stop(); } catch { /* ignore */ }
+        Task[] pending;
+        lock (_clientTasksSync) pending = _clientTasks.ToArray();
+        // Give already-accepted heartbeats a short chance to finish recording before the final usage flush.
+        try { Task.WaitAll(pending, 1000); } catch { /* the process is exiting anyway */ }
         _cts?.Dispose();
         _cts = null;
         _listener = null;

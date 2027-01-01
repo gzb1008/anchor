@@ -206,7 +206,12 @@ public sealed class ServiceUsageInfo
     public bool HasAppRule { get; init; }
     public bool HasSiteRule { get; init; }
     public bool Enabled { get; init; }
+    /// <summary>Total used seconds (app + site for a merged service group). Kept for rule limits and display.</summary>
     public int UsedSeconds { get; init; }
+    /// <summary>Seconds observed as a foreground desktop process. This is the primary time ledger.</summary>
+    public int AppUsedSeconds { get; init; }
+    /// <summary>Website seconds reported by the browser extension (a subset of browser foreground time, not additive).</summary>
+    public int SiteUsedSeconds { get; init; }
     /// <summary>Effective daily limit; 0 = unlimited / not configured.</summary>
     public int LimitMinutes { get; init; }
     public string Category { get; init; } = "";
@@ -232,6 +237,12 @@ public sealed class UnlockStartResult
     /// <summary>Upper bound for one unlock, in minutes. AI may grant any whole number from 1 to this value.</summary>
     public int MaxGrantMinutes { get; init; }
     public int AiMaxRounds { get; init; }
+    /// <summary>Existing negotiation state when the unlock page is reopened within the same attempt.</summary>
+    public int Round { get; init; }
+    public bool HasOffer { get; init; }
+    public int OfferedMinutes { get; init; }
+    public string AiComment { get; init; } = "";
+    public bool AiChecked { get; init; }
 }
 
 public sealed class UnlockCompleteResult

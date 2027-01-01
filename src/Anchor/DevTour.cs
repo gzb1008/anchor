@@ -6,7 +6,7 @@ using Anchor.Core;
 namespace Anchor;
 
 /// <summary>
-/// Development diagnostics: `Anchor.exe --data-dir &lt;temp&gt; --ui-tour &lt;folder&gt;` seeds an isolated
+/// Development diagnostics: `Anchor.exe --data-dir &lt;empty-temp&gt; --allow-demo-data --ui-tour &lt;folder&gt;` seeds an isolated
 /// data directory, navigates every dashboard section, renders screenshots and exits. Protection is not
 /// started in this mode, so it never blocks or activates anything on the real desktop.
 /// </summary>
@@ -87,19 +87,19 @@ internal static class UiTour
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
                     // The update card, shown in its conservative "downloaded but unsigned" state (synthetic; no network).
-                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.10.0.exe");
+                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.12.0.exe");
                     var fakeUpdate = new UpdateInfo
                     {
-                        LatestVersion = "0.10.0",
+                        LatestVersion = "0.12.0",
                         HasUpdate = true,
-                        ReleaseName = "锚点 Anchor v0.10.0（演示）",
+                        ReleaseName = "锚点 Anchor v0.12.0（演示）",
                         ReleaseUrl = UpdateChecker.ReleasesPageUrl,
                         PublishedAt = "2027-01-01T03:00:00Z",
                         Notes = "• 演示用更新说明：版本检查与安全下载。\n• 下载后自动校验 SHA-256，安装前备份本机配置与用量。\n• 安装包未签名或签名无效时不会自动运行。",
                         Installer = new UpdateAsset
                         {
-                            Name = "Anchor-Setup-0.10.0.exe",
-                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.10.0/Anchor-Setup-0.10.0.exe",
+                            Name = "Anchor-Setup-0.12.0.exe",
+                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.12.0/Anchor-Setup-0.12.0.exe",
                             Size = 56_000_000,
                             Digest = "sha256:" + new string('a', 64),
                         },

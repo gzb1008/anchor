@@ -46,6 +46,8 @@ public sealed class ForegroundGuard : IDisposable
             var now = DateTime.Now;
             var elapsed = Math.Clamp((now - _lastTick).TotalSeconds, 0, 1.5);
             _lastTick = now;
+            // Usage increments are snapshotted off the UI thread at most once every two seconds.
+            _service.FlushUsageIfDue(TimeSpan.FromSeconds(2));
             CheckUnlockExpiryReminders();
             CheckDailyQuotaReminders();
             CheckWeeklyReviewReminder();
