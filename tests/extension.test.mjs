@@ -17,6 +17,15 @@ const TEST_SECRET = 'A'.repeat(43);
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
 
+async function waitFor(predicate, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return Boolean(predicate());
+}
+
 function sha256Base64Url(text) {
   return createHash('sha256').update(text || '').digest('base64url');
 }
@@ -790,9 +799,8 @@ test('popup pairs with a six-digit code, checks the signed response, and then lo
   const server = await startServer();
   try {
     const popup = loadPopup({ useServer: server, storage: {} });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(popup.elements.pairForm.hidden, false);
-    assert.match(popup.elements.statusText.textContent, /需要完成配对/);
+    assert.equal(await waitFor(() => popup.elements.pairForm.hidden === false
+      && /需要完成配对/.test(popup.elements.statusText.textContent)), true);
 
     popup.elements.pairCode.value = '000000';
     await popup.elements.pairBtn.fire('click');
@@ -818,8 +826,7 @@ test('popup with a stored pairing signs its rules request and shows connected st
       useServer: server,
       storage: { anchorClientId: TEST_CLIENT_ID, anchorClientSecret: TEST_SECRET },
     });
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(popup.elements.pairTitle.textContent, '已配对');
+    assert.equal(await waitFor(() => popup.elements.pairTitle.textContent === '已配对'), true);
     assert.match(popup.elements.statusText.textContent, /锚点正在守护/);
     assert.equal(popup.elements.rules.textContent, '1 条');
     assert.equal(server.state.authFailures, 0);
