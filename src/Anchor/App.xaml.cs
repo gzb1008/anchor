@@ -24,6 +24,10 @@ public partial class App : Application
     private string _exitEventName = ExitEventName;
     private EventWaitHandle? _showEvent;
     private EventWaitHandle? _exitEvent;
+    private WF.ToolStripMenuItem? _cancelExitMenuItem;
+    private DateTime? _exitScheduledAtUtc;
+    private string? _maintenanceToken;
+    private DateTime _maintenanceTokenExpiresUtc = DateTime.MinValue;
     private Thread? _showListener;
     private volatile bool _stopShowListener;
     private ReminderToastWindow? _reminderToast;
@@ -53,6 +57,7 @@ public partial class App : Application
         var tourRequested = e.Args.Any(a => a.Equals("--ui-tour", StringComparison.OrdinalIgnoreCase));
         string? dataDirArg = null;
         string? tourDirArg = null;
+        string? maintenanceTokenArg = null;
         var allowDemoData = false;
         for (var i = 0; i < e.Args.Length; i++)
         {
@@ -67,6 +72,11 @@ public partial class App : Application
             else if (e.Args[i].Equals("--allow-demo-data", StringComparison.OrdinalIgnoreCase))
             {
                 allowDemoData = true;
+            }
+            else if (e.Args[i].Equals("--maintenance-token", StringComparison.OrdinalIgnoreCase)
+                     && i + 1 < e.Args.Length)
+            {
+                maintenanceTokenArg = e.Args[i + 1];
             }
         }
         var requestExit = e.Args.Any(arg => arg.Equals("--request-exit", StringComparison.OrdinalIgnoreCase));
@@ -112,9 +122,16 @@ public partial class App : Application
         // same config/usage files, while a test instance with its own directory can still run beside
         // the installed app.
         var instanceSuffix = "";
-        if (dataDirArg is not null && !tourRequested)
+        var mutexDataDir = dataDirArg;
+        if (string.IsNullOrWhiteSpace(mutexDataDir))
         {
-            var normalized = Path.GetFullPath(dataDirArg).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            var envDataDir = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
+            if (!string.IsNullOrWhiteSpace(envDataDir) && Path.IsPathFullyQualified(envDataDir))
+                mutexDataDir = Path.GetFullPath(envDataDir);
+        }
+        if (mutexDataDir is not null && !tourRequested)
+        {
+            var normalized = Path.GetFullPath(mutexDataDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 .ToUpperInvariant();
             var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16];
             instanceSuffix = ".data-" + hash;
@@ -126,14 +143,43 @@ public partial class App : Application
         }
         if (requestExit)
         {
-            // Used by the installer/uninstaller to ask the matching instance to flush and exit
-            // cleanly instead of killing it (which would lose the last debounced usage seconds).
+            // The helper writes a short-lived request file and then signals the matching instance.
+            // A valid maintenance token (only present after the user confirmed an update) exits
+            // immediately; otherwise the running app must confirm with the user.
+            string? exitDir = dataDirArg;
+            if (string.IsNullOrWhiteSpace(exitDir))
+            {
+                var envDir = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
+                if (!string.IsNullOrWhiteSpace(envDir) && Path.IsPathFullyQualified(envDir)) exitDir = envDir;
+            }
+            if (string.IsNullOrWhiteSpace(exitDir))
+            {
+                var local = AnchorPaths.LocalAppDataRoot;
+                var portable = AnchorPaths.PortableRoot;
+                exitDir = File.Exists(Path.Combine(local, "config.json"))
+                    ? local
+                    : File.Exists(Path.Combine(portable, "config.json")) ? portable : local;
+            }
+            var requestPath = Path.Combine(exitDir, "maintenance-request.json");
+            var wroteRequest = false;
             try
             {
+                Directory.CreateDirectory(exitDir);
+                File.WriteAllText(requestPath, System.Text.Json.JsonSerializer.Serialize(new
+                {
+                    token = maintenanceTokenArg ?? "",
+                    atUtc = DateTime.UtcNow,
+                }));
+                wroteRequest = true;
                 using var exit = EventWaitHandle.OpenExisting(_exitEventName);
                 exit.Set();
             }
-            catch { /* no running instance for this data directory */ }
+            catch
+            {
+                // No matching instance (or the request file could not be written): remove the
+                // request so a later start cannot mistake it for a fresh maintenance request.
+                if (wroteRequest) { try { File.Delete(requestPath); } catch { /* best effort */ } }
+            }
             Shutdown(0);
             return;
         }
@@ -166,8 +212,14 @@ public partial class App : Application
             // banner or queue tour setup changes.
             Service = AnchorService.CreateDefault(relaxationCooldown: tourRequested ? TimeSpan.Zero : null);
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.13.1 starting ----");
+            AppLog.Write("---- Anchor 0.14.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
+            try
+            {
+                var staleRequest = Path.Combine(Service.RootDir, "maintenance-request.json");
+                if (File.Exists(staleRequest)) File.Delete(staleRequest);
+            }
+            catch { /* a stale maintenance request must not prevent startup */ }
 
             if (Service.Config.AutoStart)
             {
@@ -270,9 +322,12 @@ public partial class App : Application
         var exitItem = MenuItem("退出锚点");
         exitItem.ForeColor = Drawing.Color.FromArgb(251, 113, 133);
         exitItem.Click += (_, _) => ExitFromTray();
+        _cancelExitMenuItem = MenuItem("取消退出倒计时");
+        _cancelExitMenuItem.Visible = false;
+        _cancelExitMenuItem.Click += (_, _) => CancelScheduledExit();
         menu.Items.AddRange(new WF.ToolStripItem[]
         {
-            openItem, statsItem, rulesItem, nightItem, new WF.ToolStripSeparator(), exitItem,
+            openItem, statsItem, rulesItem, nightItem, _cancelExitMenuItem, new WF.ToolStripSeparator(), exitItem,
         });
 
         _tray = new WF.NotifyIcon
@@ -371,20 +426,74 @@ public partial class App : Application
     private void ExitFromTray()
     {
         if (IsExiting) return;
-        var answer = WF.MessageBox.Show(
+        if (_exitScheduledAtUtc is { } scheduled)
+        {
+            var remaining = Math.Max(1, (int)Math.Ceiling((scheduled - DateTime.UtcNow).TotalMinutes));
+            WF.MessageBox.Show($"退出已经安排在约 {remaining} 分钟后；在这之前保护仍然有效。\n\n要改变主意，请在托盘菜单点「取消退出倒计时」，或打开主窗口点顶部提示条的「取消退出」。",
+                "退出锚点 · 已安排", WF.MessageBoxButtons.OK, WF.MessageBoxIcon.Information);
+            return;
+        }
+        if (Service?.HasActiveProtection == true)
+        {
+            var answer = WF.MessageBox.Show(
+                "当前还有启用的规则/夜间禁用/分类限额。立即退出会让全部应用和网站保护暂停，直到下次启动锚点。\n\n" +
+                "是否安排 15 分钟后退出？安排后保护仍会继续运行，期间可在主窗口顶部或托盘菜单取消。",
+                "退出锚点 · 需要缓冲", WF.MessageBoxButtons.YesNo, WF.MessageBoxIcon.Warning, WF.MessageBoxDefaultButton.Button2);
+            if (answer != WF.DialogResult.Yes) return;
+            _exitScheduledAtUtc = DateTime.UtcNow.AddMinutes(15);
+            RefreshExitMenu();
+            try
+            {
+                if (_tray?.Visible == true)
+                    _tray.ShowBalloonTip(6000, "退出已安排", "锚点将在约 15 分钟后退出；在此之前保护仍然有效。可在托盘菜单或主窗口取消。", WF.ToolTipIcon.Warning);
+            }
+            catch { /* balloon is optional */ }
+            AppLog.Write("tray exit scheduled in 15 minutes");
+            return;
+        }
+        var confirm = WF.MessageBox.Show(
             "退出后，应用与网站规则都会暂停，直到下次启动锚点。\n\n今天已经记录的时长和解锁记录会保留。\n\n确定退出吗？",
             "退出锚点", WF.MessageBoxButtons.YesNo, WF.MessageBoxIcon.Warning, WF.MessageBoxDefaultButton.Button2);
-        if (answer != WF.DialogResult.Yes) return;
-        IsExiting = true;
-        _guard?.Dispose();
-        try { _server?.Dispose(); } catch { /* ignore */ }
-        if (_tray is not null)
+        if (confirm != WF.DialogResult.Yes) return;
+        ExitImmediately();
+    }
+
+    public int? ScheduledExitSecondsRemaining
+    {
+        get
         {
-            _tray.Visible = false;
-            _tray.Dispose();
-            _tray = null;
+            if (_exitScheduledAtUtc is not { } at) return null;
+            return Math.Max(0, (int)Math.Ceiling((at - DateTime.UtcNow).TotalSeconds));
         }
-        Shutdown(0);
+    }
+
+    public void CancelScheduledExit()
+    {
+        if (_exitScheduledAtUtc is null) return;
+        _exitScheduledAtUtc = null;
+        RefreshExitMenu();
+        AppLog.Write("scheduled exit cancelled");
+    }
+
+    private void RefreshExitMenu()
+    {
+        if (_cancelExitMenuItem is null) return;
+        _cancelExitMenuItem.Visible = _exitScheduledAtUtc is not null;
+        if (_cancelExitMenuItem.Visible)
+            _cancelExitMenuItem.Text = "取消退出倒计时（约 " + Math.Max(1, (int)Math.Ceiling(ScheduledExitSecondsRemaining.GetValueOrDefault() / 60.0)) + " 分钟后退出）";
+        else
+            _cancelExitMenuItem.Text = "取消退出倒计时";
+    }
+
+    /// <summary>Called from the guard tick; exits once the user's delayed exit is due.</summary>
+    public void ProcessPendingExit()
+    {
+        if (IsExiting || _exitScheduledAtUtc is not { } at) return;
+        if (DateTime.UtcNow < at) return;
+        _exitScheduledAtUtc = null;
+        RefreshExitMenu();
+        AppLog.Write("scheduled exit due");
+        ExitImmediately();
     }
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
@@ -470,7 +579,7 @@ public partial class App : Application
                         if (_stopShowListener) break;
                         if (signaled == 1)
                         {
-                            Dispatcher.BeginInvoke(new Action(ExitForUpdate));
+                            Dispatcher.BeginInvoke(new Action(HandleMaintenanceExitRequest));
                             break;
                         }
                         Dispatcher.BeginInvoke(new Action(() =>
@@ -496,11 +605,71 @@ public partial class App : Application
         }
     }
 
-    private void ExitForUpdate()
+    internal string CreateMaintenanceToken()
+    {
+        var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        _maintenanceToken = token;
+        _maintenanceTokenExpiresUtc = DateTime.UtcNow.AddMinutes(10);
+        return token;
+    }
+
+    private void HandleMaintenanceExitRequest()
+    {
+        if (IsExiting) return;
+        var root = Service?.RootDir ?? AnchorPaths.LocalAppDataRoot;
+        var requestPath = Path.Combine(root, "maintenance-request.json");
+        var provided = "";
+        var requestTime = DateTime.MinValue;
+        var hasRequest = false;
+        try
+        {
+            if (File.Exists(requestPath))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(requestPath));
+                hasRequest = true;
+                provided = doc.RootElement.TryGetProperty("token", out var tokenEl) && tokenEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? tokenEl.GetString() ?? "" : "";
+                if (doc.RootElement.TryGetProperty("atUtc", out var atEl) && atEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    && DateTime.TryParse(atEl.GetString(), null, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed))
+                    requestTime = parsed.ToUniversalTime();
+                File.Delete(requestPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("maintenance request read failed: " + ex.Message);
+        }
+
+        var now = DateTime.UtcNow;
+        var validToken = hasRequest
+                         && provided.Length > 0
+                         && _maintenanceToken is not null
+                         && now <= _maintenanceTokenExpiresUtc
+                         && (now - requestTime).Duration() <= TimeSpan.FromMinutes(1)
+                         && provided.Length == _maintenanceToken.Length
+                         && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(_maintenanceToken));
+        if (validToken)
+        {
+            AppLog.Write("graceful exit requested by installer (valid maintenance token)");
+            ExitImmediately();
+            return;
+        }
+
+        // No token (e.g. a manual uninstall request) or an invalid/expired token must never cause a
+        // silent exit. Ask the user, so a random local script cannot stop protection without notice.
+        var message = hasRequest && provided.Length > 0
+            ? "收到一个退出锚点的维护请求，但凭据无效或已过期。\n\n退出会暂停全部应用和网站保护与计时。确定要退出吗？"
+            : "有程序（例如安装或卸载程序）请求退出锚点。\n\n退出会暂停全部应用和网站保护与计时。确定要退出吗？";
+        var answer = WF.MessageBox.Show(message, "锚点 · 请确认退出", WF.MessageBoxButtons.YesNo,
+            WF.MessageBoxIcon.Warning, WF.MessageBoxDefaultButton.Button2);
+        AppLog.Write(answer == WF.DialogResult.Yes ? "external exit request confirmed by user" : "external exit request declined");
+        if (answer == WF.DialogResult.Yes) ExitImmediately();
+    }
+
+    private void ExitImmediately()
     {
         if (IsExiting) return;
         IsExiting = true;
-        AppLog.Write("graceful exit requested by installer");
         // OnExit disposes the guard/server/tray and flushes usage synchronously before the
         // single-instance mutex is released, so the installer can safely replace files.
         Shutdown(0);

@@ -23,6 +23,7 @@ const DEFAULT_IDLE_THRESHOLD_SECONDS = 60;
 const NORMAL_WINDOW_TYPES = ['normal', 'popup', 'app'];
 const PAIRING_ID_KEY = 'anchorClientId';
 const PAIRING_SECRET_KEY = 'anchorClientSecret';
+const INSTALL_ID_KEY = 'anchorInstallId';
 let inflight = false;
 let lastTickStarted = 0;
 let rulesCache = [];
@@ -48,7 +49,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 chrome.tabs.onActivated.addListener(() => tick());
 chrome.tabs.onUpdated.addListener((_id, changeInfo) => {
-  if (changeInfo.status === 'complete' || changeInfo.url) tick();
+  // URL changes (including the browser back button) bypass the 4-second heartbeat throttle so a
+  // user cannot return to a blocked site for several seconds before the next normal tick.
+  if (changeInfo.status === 'complete' || changeInfo.url) tick(true);
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   if (!tabAccounts[tabId]) return;
@@ -134,11 +137,15 @@ function matchCategorySite(hostname) {
   return best;
 }
 
-async function fetchWithTimeout(url, options = {}) {
+async function fetchTextWithTimeout(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    // Keep the timeout armed while reading the body. Clearing it right after the headers arrive
+    // would let a listener that sends headers and then hangs the body freeze the whole guard.
+    const text = await response.text();
+    return { response, text };
   } finally {
     clearTimeout(timer);
   }
@@ -166,16 +173,22 @@ async function loadCachedRules() {
 async function loadPairing() {
   let next = null;
   try {
-    const stored = await chrome.storage.local.get([PAIRING_ID_KEY, PAIRING_SECRET_KEY]);
+    const stored = await chrome.storage.local.get([PAIRING_ID_KEY, PAIRING_SECRET_KEY, INSTALL_ID_KEY]);
     const id = stored[PAIRING_ID_KEY];
     const secret = stored[PAIRING_SECRET_KEY];
+    let installId = stored[INSTALL_ID_KEY];
     if (typeof id === 'string' && id.length >= 8 && typeof secret === 'string' && secret.length >= 32) {
-      next = { clientId: id, secret };
+      if (typeof installId !== 'string' || installId.length < 8) {
+        installId = AnchorAuth.randomToken(16);
+        try { await chrome.storage.local.set({ [INSTALL_ID_KEY]: installId }); }
+        catch (_) { installId = ''; } // never bind a server-side id that this browser cannot remember
+      }
+      next = { clientId: id, secret, installId };
     }
   } catch (_) {
     next = null;
   }
-  const fingerprint = next ? next.clientId + ':' + next.secret : '';
+  const fingerprint = next ? next.clientId + ':' + next.secret + ':' + next.installId : '';
   if (fingerprint !== lastPairingFingerprint) {
     lastPairingFingerprint = fingerprint;
     pairingRejected = false;
@@ -203,8 +216,8 @@ async function signedJson(path, options = {}) {
     'X-Anchor-Nonce': nonce,
     'X-Anchor-Signature': signature,
   };
-  const response = await fetchWithTimeout(API + path, { ...options, method, headers });
-  const text = await response.text();
+  if (pairing.installId) headers['X-Anchor-Install-Id'] = pairing.installId;
+  const { response, text } = await fetchTextWithTimeout(API + path, { ...options, method, headers });
   if (response.status === 401) {
     const error = new Error('pairing required');
     error.code = 'PAIRING_REQUIRED';
@@ -372,10 +385,10 @@ async function openUnlockPage(tab, data, hostname, href) {
   try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
 }
 
-async function tick() {
+async function tick(force = false) {
   if (inflight) return;
   const now = Date.now();
-  if (now - lastTickStarted < MIN_TICK_GAP_MS) return;
+  if (!force && now - lastTickStarted < MIN_TICK_GAP_MS) return;
   lastTickStarted = now;
   inflight = true;
   const seenTabs = new Set();
@@ -423,13 +436,14 @@ async function tick() {
       // silently stop the clock and long videos would never consume their quota.
       const countable = hasPairing && win.focused === true && (idleActive || tab.audible === true);
       const seconds = accrueActiveTab(now, tab, hostname, countable);
+      const audible = win.focused === true && tab.audible === true;
 
       let data;
       try {
         const { response, data: heartbeatData } = await signedJson('/api/site/heartbeat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ domain: hostname, seconds }),
+          body: JSON.stringify(audible ? { domain: hostname, seconds, audible: true } : { domain: hostname, seconds }),
           cache: 'no-store',
         });
         if (!response.ok) throw new Error('HTTP ' + response.status);

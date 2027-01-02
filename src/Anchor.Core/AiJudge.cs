@@ -41,6 +41,8 @@ public sealed class AiVerdict
     public int Minutes { get; init; }
     public string Comment { get; init; } = "";
     public string? Error { get; init; }
+    /// <summary>Local configuration or security-policy failure; must never trigger the "AI unavailable" fallback.</summary>
+    public bool ConfigurationError { get; init; }
     public string Model { get; init; } = "";
     /// <summary>Raw assistant message, replayed as the assistant turn in later negotiation rounds.</summary>
     public string RawContent { get; init; } = "";
@@ -100,12 +102,12 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
         var cfg = request.Settings ?? new AiJudgeConfig();
         var endpoint = (cfg.Endpoint ?? "").Trim();
         var model = (cfg.Model ?? "").Trim();
-        if (endpoint.Length == 0) return Unavailable("AI 审核尚未配置：缺少 API 地址。");
-        if (model.Length == 0) return Unavailable("AI 审核尚未配置：缺少模型名称。");
+        if (endpoint.Length == 0) return Unavailable("AI 审核尚未配置：缺少 API 地址。", configurationError: true);
+        if (model.Length == 0) return Unavailable("AI 审核尚未配置：缺少模型名称。", configurationError: true);
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
-            return Unavailable("AI 审核的 API 地址需要是 http(s) 开头的完整地址。");
+            return Unavailable("AI 审核的 API 地址需要是 http(s) 开头的完整地址。", configurationError: true);
         if (!IsAllowedEndpoint(uri))
-            return Unavailable("除本机模型（127.0.0.1 / localhost）外，AI 审核地址必须使用 https，避免理由和 API Key 明文经过网络。");
+            return Unavailable("除本机模型（127.0.0.1 / localhost）外，AI 审核地址必须使用 https，避免理由和 API Key 明文经过网络。", configurationError: true);
 
         var apiKey = !string.IsNullOrWhiteSpace(cfg.ApiKey)
             ? cfg.ApiKey.Trim()
@@ -133,7 +135,9 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
             if (!response.IsSuccessStatusCode)
             {
                 var detail = ErrorSnippet(body);
-                return Unavailable($"AI 服务返回 HTTP {(int)response.StatusCode}" + (detail.Length > 0 ? "：" + detail : "。"));
+                var status = (int)response.StatusCode;
+                return Unavailable($"AI 服务返回 HTTP {status}" + (detail.Length > 0 ? "：" + detail : "。"),
+                    configurationError: status is 400 or 401 or 403 or 404);
             }
 
             string content;
@@ -374,5 +378,6 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
         return oneLine.Length > 160 ? oneLine[..160] + "…" : oneLine;
     }
 
-    private static AiVerdict Unavailable(string error) => new() { Available = false, Approved = false, Error = error };
+    private static AiVerdict Unavailable(string error, bool configurationError = false)
+        => new() { Available = false, Approved = false, Error = error, ConfigurationError = configurationError };
 }

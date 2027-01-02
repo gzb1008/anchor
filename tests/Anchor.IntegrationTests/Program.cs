@@ -51,7 +51,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.13.1", h.GetProperty("version").GetString());
+    Eq("0.14.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -300,6 +300,41 @@ Test("pairing database recovers from last-good and never overwrites unreadable f
     {
         try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         try { Directory.Delete(brokenRoot, recursive: true); } catch { /* best effort */ }
+    }
+    await Task.CompletedTask;
+});
+
+Test("a pairing string binds to the first browser install id and rejects copies", async () =>
+{
+    var root = Path.Combine(AppContext.BaseDirectory, "pairing-bind-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(root);
+    try
+    {
+        var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
+        var auth = new LocalApiAuth(root, () => now);
+        True(auth.TryCreatePairingInvite(out var invite, out _));
+        var empty = Array.Empty<byte>();
+        var timestamp = new DateTimeOffset(now).ToUnixTimeMilliseconds().ToString();
+        Dictionary<string, string> Headers(string nonce, string signature, string installId) => new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["X-Anchor-Client-Id"] = invite!.ClientId,
+            ["X-Anchor-Timestamp"] = timestamp,
+            ["X-Anchor-Nonce"] = nonce,
+            ["X-Anchor-Signature"] = signature,
+            ["X-Anchor-Install-Id"] = installId,
+        };
+        string Sign(string nonce) => LocalApiProtocol.SignRequest(invite!.Secret, "GET", "/api/rules", timestamp, nonce, empty);
+
+        var nonce1 = LocalApiProtocol.RandomToken(16);
+        True(auth.TryAuthenticate(Headers(nonce1, Sign(nonce1), "install-aaaa"), "GET", "/api/rules", empty, out _, out _));
+        var nonce2 = LocalApiProtocol.RandomToken(16);
+        False(auth.TryAuthenticate(Headers(nonce2, Sign(nonce2), "install-bbbb"), "GET", "/api/rules", empty, out _, out _));
+        var nonce3 = LocalApiProtocol.RandomToken(16);
+        True(auth.TryAuthenticate(Headers(nonce3, Sign(nonce3), "install-aaaa"), "GET", "/api/rules", empty, out _, out _));
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
     }
     await Task.CompletedTask;
 });
@@ -845,7 +880,7 @@ Test("HTTP negotiation rejects requests missing a reason or duration before call
     Eq(2, judge.Calls.Count);
 });
 
-Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the cap and unlocks only after accept", async () =>
+Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers fixed minutes and unlocks only after accept", async () =>
 {
     var judge = new ScriptedJudge();
     judge.Respond(new AiVerdict { Available = false, Error = "mock ai down" });
@@ -872,7 +907,7 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
     var fallback = await ReadJson(await f.Client.PostAsync("/api/unlock/negotiate", Json(new { target = "site:youtube.com", message = "要查报告资料，大概 10 分钟。" })));
     True(fallback.GetProperty("success").GetBoolean());
     True(fallback.GetProperty("hasOffer").GetBoolean());
-    Eq(30, fallback.GetProperty("offeredMinutes").GetInt32());
+    Eq(10, fallback.GetProperty("offeredMinutes").GetInt32());
     False(fallback.GetProperty("aiChecked").GetBoolean());
     True(fallback.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
     True(fallback.GetProperty("aiComment").GetString()!.Contains("mock ai down"));
@@ -886,7 +921,7 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
     var accepted = await ReadJson(await f.Client.PostAsync("/api/unlock/accept", Json(new { target = "site:youtube.com" })));
     True(accepted.GetProperty("success").GetBoolean());
     False(accepted.GetProperty("aiChecked").GetBoolean());
-    Eq(30, accepted.GetProperty("durationMinutes").GetInt32());
+    Eq(10, accepted.GetProperty("durationMinutes").GetInt32());
     True(accepted.GetProperty("aiComment").GetString()!.Contains("备用设置放行"));
     Eq(1, accepted.GetProperty("ticketsRemaining").GetInt32());
     Eq(2, judge.Calls.Count);
@@ -894,7 +929,7 @@ Test("HTTP AI negotiation unavailable: fail-closed, opt-in fallback offers the c
     True(f.Service.GetSiteDecision("youtube.com").Allowed);
     var record = accepted.GetProperty("record");
     False(record.GetProperty("aiChecked").GetBoolean());
-    Eq(30, record.GetProperty("durationMinutes").GetInt32());
+    Eq(10, record.GetProperty("durationMinutes").GetInt32());
 
     // /api/rules exposes the AI state for debugging tools and the extension popup.
     var rules = await ReadJson(await f.Client.GetAsync("/api/rules"));

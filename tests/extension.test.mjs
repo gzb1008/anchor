@@ -48,6 +48,7 @@ async function startServer() {
     authFailures: 0,
     badResponseSignature: false,
     forceUnauthorized: false,
+    bodyHangRules: false,
   };
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -57,6 +58,13 @@ async function startServer() {
       state.requests.push({ method: req.method, url: req.url });
       if (state.mode === 'offline') {
         req.socket.destroy();
+        return;
+      }
+      if (state.bodyHangRules && req.url === '/api/rules') {
+        // Headers arrive, body never finishes. The extension must abort the whole operation and
+        // release its in-flight guard instead of hanging forever on response.text().
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Anchor-Response-Signature': 'AAAA' });
+        res.flushHeaders();
         return;
       }
       const sendJson = (status, payload, auth = null, pairing = false) => {
@@ -95,7 +103,7 @@ async function startServer() {
         return;
       }
       if (req.method === 'GET' && req.url === '/api/health') {
-        sendJson(200, { ok: true, version: '0.13.1', ticketsRemaining: 2 });
+        sendJson(200, { ok: true, version: '0.14.0', ticketsRemaining: 2 });
         return;
       }
       const protectedPath = req.url === '/api/rules' || req.url === '/api/site/heartbeat' || req.url === '/api/unlock/page';
@@ -460,11 +468,12 @@ test('a focused tab playing audio (long video) keeps counting while the system i
     });
     bg.state.idle = 'idle';
     await bg.tick();
-    assert.deepEqual(server.state.heartbeats, [{ domain: 'www.youtube.com', seconds: 0 }]);
+    assert.deepEqual(server.state.heartbeats, [{ domain: 'www.youtube.com', seconds: 0, audible: true }]);
     bg.state.now += 5000;
     await bg.tick();
     assert.equal(server.state.heartbeats.length, 2);
     assert.equal(server.state.heartbeats[1].seconds, 5);
+    assert.equal(server.state.heartbeats[1].audible, true);
   } finally {
     await server.close();
   }
@@ -745,6 +754,26 @@ test('a hanging heartbeat times out and releases the in-flight lock', async () =
   }
 });
 
+test('a response whose headers arrive but body hangs also times out and releases the guard', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server);
+    server.state.bodyHangRules = true;
+    const started = Date.now();
+    await bg.tick();
+    assert.ok(Date.now() - started >= 3800, 'the body read must stay under the same timeout');
+    server.state.bodyHangRules = false;
+    bg.state.now += 5000;
+    await bg.tick();
+    assert.equal(server.state.requests.filter((r) => r.url === '/api/rules').length >= 2, true,
+      'the next tick must be able to fetch rules instead of being stuck at inflight=true');
+    assert.equal(server.state.heartbeats.length >= 1, true);
+    assert.equal(bg.warnings.length, 0);
+  } finally {
+    await server.close();
+  }
+});
+
 test('popup tracking switch defaults off, persists the opt-in and reverts on storage failure', async () => {
   const off = loadPopup();
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -914,6 +943,28 @@ test('popup with a stored pairing signs its rules request and shows connected st
     assert.match(popup.elements.statusText.textContent, /锚点正在守护/);
     assert.equal(popup.elements.rules.textContent, '1 条');
     assert.equal(server.state.authFailures, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('a failed pairing import leaves the existing working pairing untouched', async () => {
+  const server = await startServer();
+  try {
+    const popup = loadPopup({
+      useServer: server,
+      storage: { anchorClientId: TEST_CLIENT_ID, anchorClientSecret: TEST_SECRET },
+    });
+    assert.equal(await waitFor(() => popup.elements.pairTitle.textContent === '已配对'), true);
+    const beforeId = popup.storage.anchorClientId;
+    const beforeSecret = popup.storage.anchorClientSecret;
+    const beforeInstall = popup.storage.anchorInstallId;
+    popup.elements.pairInvite.value = 'ANCHORPAIR1.client-new-000001.wrongSecret-wrongSecret-wrongSecret-1234';
+    await popup.elements.pairBtn.fire('click');
+    assert.equal(popup.storage.anchorClientId, beforeId);
+    assert.equal(popup.storage.anchorClientSecret, beforeSecret);
+    assert.equal(popup.storage.anchorInstallId, beforeInstall);
+    assert.match(popup.elements.pairError.textContent, /原来的配对没有改动/);
   } finally {
     await server.close();
   }

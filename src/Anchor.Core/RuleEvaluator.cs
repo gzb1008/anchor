@@ -370,11 +370,13 @@ public static class RuleEvaluator
             deduction[row.ServiceId] = cut;
             attributed += cut;
         }
-        // Website seconds with no browser attribution (older usage files, or a heartbeat that
-        // arrived before the guard had observed a browser) are allocated across the remaining
-        // browser foreground time. On fully attributed data this residual is zero.
-        var residual = Math.Max(0, siteTotal - attributed);
-        if (residual > 0)
+        // Older usage files have no per-browser attribution at all; only then fall back to the
+        // approximate global allocation. When attribution exists, never redistribute one browser's
+        // excess website time (for example audible media while the desktop clock was idle) onto a
+        // different browser's foreground time.
+        var hasAttribution = usage.BrowserSiteSeconds is { Count: > 0 };
+        var residual = hasAttribution ? 0 : Math.Max(0, siteTotal - attributed);
+        if (!hasAttribution && residual > 0)
         {
             var candidates = browserRows
                 .Select(row => (Row: row, Remaining: Math.Max(0, row.AppUsedSeconds - (deduction.TryGetValue(row.ServiceId, out var cut) ? cut : 0))))

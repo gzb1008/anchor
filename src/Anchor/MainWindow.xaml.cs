@@ -83,6 +83,7 @@ public partial class MainWindow : Window
     private bool _updateDownloading;
     private string _pairingInvite = "";
     private DateTime? _pairingInviteExpiresUtc;
+    private string _pairingClientId = "";
     private string _pairingListSignature = "";
     private string? _tourPairingInvite;
     private List<PairingClientInfo>? _tourPairingClients;
@@ -287,6 +288,7 @@ public partial class MainWindow : Window
             var now = _service.Now;
             DateText.Text = now.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
             RefreshPendingRelaxationBanner();
+            RefreshPendingExitBanner();
 
             SyncCategoryOptions(cfg);
             SyncCategoryLimitEditor(cfg, usage);
@@ -335,7 +337,7 @@ public partial class MainWindow : Window
                 ? $"统一夜间禁用：已开启（每天 {night.Start}–{night.End}）—— 时段内{(nightIncludesRuleless ? "范围内的已启用规则以及已分类未设限对象" : "已启用的规则")}都会被拦截，AI 协商并接受报价或普通解锁券扣券后才可临时继续，分钟数到点或时段结束后按规则重新判断。"
                 : "统一夜间禁用：未开启。";
             var aiLine = cfg.Ai is not null && cfg.Ai.Enabled
-                ? $"AI 审核：已开启（{cfg.Ai.Model}，最多 {Math.Clamp(cfg.Ai.MaxRounds, 1, 10)} 轮协商）—— 你写理由和期望时长，AI 给出报价、还价或拒绝；接受报价并消耗一张券才解锁，本次时长按 AI 最终报价（1–{cfg.UnlockDurationMinutes} 分钟）到点重新拦截；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "提出按单次上限放行的备用报价" : "暂停解锁且不扣券")}。"
+                ? $"AI 审核：已开启（{cfg.Ai.Model}，最多 {Math.Clamp(cfg.Ai.MaxRounds, 1, 10)} 轮协商）—— 你写理由和期望时长，AI 给出报价、还价或拒绝；接受报价并消耗一张券才解锁，本次时长按 AI 最终报价（1–{cfg.UnlockDurationMinutes} 分钟）到点重新拦截；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? $"提出最多 {Math.Clamp(cfg.Ai.FallbackUnlockMinutes, 1, 30)} 分钟的备用报价" : "暂停解锁且不扣券")}。"
                 : "AI 审核：未开启 —— 理由非空、倒计时结束且有券即可通过。";
             UnlockPolicyText.Text =
                 $"每天 {cfg.UnlockTicketsPerDay} 张 · 使用前等待 {cfg.UnlockWaitSeconds} 秒 · 单次解锁最多 {cfg.UnlockDurationMinutes} 分钟\n" +
@@ -386,6 +388,25 @@ public partial class MainWindow : Window
     {
         var cancelled = _service.CancelPendingRelaxation();
         AppLog.Write(cancelled ? "pending relaxation cancelled" : "cancel pending relaxation: none");
+        RefreshDashboard();
+    }
+
+    private void RefreshPendingExitBanner()
+    {
+        var seconds = _app.ScheduledExitSecondsRemaining;
+        if (seconds is null)
+        {
+            PendingExitBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        PendingExitBanner.Visibility = Visibility.Visible;
+        var minutes = Math.Max(1, (int)Math.Ceiling(seconds.Value / 60.0));
+        PendingExitText.Text = $"已安排约 {minutes} 分钟后退出锚点；在这之前应用和网站保护仍然有效。";
+    }
+
+    private void CancelScheduledExit_Click(object sender, RoutedEventArgs e)
+    {
+        _app.CancelScheduledExit();
         RefreshDashboard();
     }
 
@@ -2375,7 +2396,7 @@ public partial class MainWindow : Window
             var actual = await UpdateChecker.DownloadVerifiedAsync(info, destination, expected, progress, cancellationToken: cts.Token);
             _downloadedInstallerPath = destination;
             _downloadedInstallerHash = actual;
-            _installerSignature = AuthenticodeVerifier.Verify(destination);
+            _installerSignature = AuthenticodeVerifier.VerifyForUpdate(destination);
             UpdateStatusText.Foreground = (Brush)FindResource(_installerSignature == UpdateSignatureState.Trusted ? "SuccessBrush" : "AmberBrush");
             UpdateStatusText.Text = _installerSignature == UpdateSignatureState.Trusted
                 ? $"已下载并校验 v{info.LatestVersion}，可以安装。"
@@ -2446,7 +2467,7 @@ public partial class MainWindow : Window
                     return false;
                 }
             }
-            _installerSignature = AuthenticodeVerifier.Verify(_downloadedInstallerPath);
+            _installerSignature = AuthenticodeVerifier.VerifyForUpdate(_downloadedInstallerPath);
             if (_installerSignature != UpdateSignatureState.Trusted)
             {
                 error = "安装包数字签名复核未通过，已取消自动安装。";
@@ -2498,6 +2519,7 @@ public partial class MainWindow : Window
             startInfo.ArgumentList.Add("/SUPPRESSMSGBOXES");
             startInfo.ArgumentList.Add("/NORESTART");
             startInfo.ArgumentList.Add("/ANCHORRESTART=1");
+            startInfo.ArgumentList.Add("/ANCHOREXITTOKEN=" + _app.CreateMaintenanceToken());
             if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR")))
                 startInfo.ArgumentList.Add("/ANCHORDATADIR=" + _service.RootDir);
             Process.Start(startInfo);
@@ -2581,6 +2603,7 @@ public partial class MainWindow : Window
             AiModelBox.Text = ai.Model;
             AiKeyBox.Password = ai.ApiKey ?? "";
             AiFallbackCheck.IsChecked = ai.AllowWhenUnavailable;
+            AiFallbackMinutesBox.Text = Math.Clamp(ai.FallbackUnlockMinutes, 1, 30).ToString();
             AiMaxRoundsBox.Text = Math.Clamp(ai.MaxRounds, 1, 10).ToString();
             AiSavedText.Text = "";
             AiTestText.Text = "";
@@ -2611,10 +2634,11 @@ public partial class MainWindow : Window
         if (_app.IsTourMode && _tourPairingInvite is not null)
         {
             _pairingInvite = _tourPairingInvite;
+            _pairingClientId = "client-tour-000001";
             _pairingInviteExpiresUtc = DateTime.UtcNow.AddSeconds(90);
             SetPairingInviteText(_tourPairingInvite);
             PairingExpiryText.Text = "有效期还剩 90 秒";
-            PairingSavedText.Text = "配对串已生成：复制后粘贴到浏览器扩展弹窗，再点「导入配对串」。";
+            PairingSavedText.Text = "配对串已生成：复制后粘贴到浏览器扩展弹窗，再点「导入配对串」。首次认证需在 2 分钟内完成。";
             CreatePairingCodeButton.IsEnabled = true;
             RefreshPairingList(force: true);
             return;
@@ -2650,6 +2674,7 @@ public partial class MainWindow : Window
         var remaining = _pairingInviteExpiresUtc.Value - DateTime.UtcNow;
         if (remaining <= TimeSpan.Zero)
         {
+            ClearPairingClipboardIfMatches(_pairingInvite);
             _pairingInvite = "";
             _pairingInviteExpiresUtc = null;
             SetPairingInviteText("");
@@ -2666,11 +2691,32 @@ public partial class MainWindow : Window
         PairingInviteText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    private void ClearPairingClipboardIfMatches(string invite)
+    {
+        if (_app.IsTourMode || string.IsNullOrEmpty(invite)) return;
+        try
+        {
+            if (Clipboard.ContainsText() && string.Equals(Clipboard.GetText().Trim(), invite, StringComparison.Ordinal))
+                Clipboard.Clear();
+        }
+        catch { /* clipboard may be busy; it is best effort */ }
+    }
+
     private void RefreshPairingList(bool force = false)
     {
         var server = _app.Server;
         var tour = _app.IsTourMode && _tourPairingClients is not null;
         IReadOnlyList<PairingClientInfo> clients = tour ? _tourPairingClients! : server?.PairedClients ?? Array.Empty<PairingClientInfo>();
+        if (!tour && _pairingInvite.Length > 0
+            && clients.Any(c => string.Equals(c.Id, _pairingClientId, StringComparison.Ordinal) && c.LastSeenUtc != default))
+        {
+            ClearPairingClipboardIfMatches(_pairingInvite);
+            _pairingInvite = "";
+            _pairingInviteExpiresUtc = null;
+            SetPairingInviteText("");
+            PairingExpiryText.Text = "";
+            PairingSavedText.Text = "配对串已被浏览器导入，配对成功。";
+        }
         var signature = string.Join("|", clients.Select(c => c.Id + ":" + c.LastSeenUtc.Ticks));
         if (!force && signature == _pairingListSignature) return;
         _pairingListSignature = signature;
@@ -2725,10 +2771,11 @@ public partial class MainWindow : Window
             return;
         }
         _pairingInvite = info.Invite;
+        _pairingClientId = info.ClientId;
         _pairingInviteExpiresUtc = info.ExpiresUtc;
         SetPairingInviteText(info.Invite);
         PairingExpiryText.Text = "有效期还剩 " + (int)Math.Ceiling((info.ExpiresUtc - DateTime.UtcNow).TotalSeconds) + " 秒";
-        PairingSavedText.Text = "配对串已生成：点「复制配对串」，在浏览器扩展弹窗里粘贴导入。配对串 2 分钟内有效。";
+        PairingSavedText.Text = "配对串已生成：点「复制配对串」，在浏览器扩展弹窗里粘贴导入。首次认证需在 2 分钟内完成；成功后绑定当前浏览器配置并长期有效，请勿分享给别的浏览器。";
         PairingActionText.Text = "";
         RefreshPairingList(force: true);
     }
@@ -3150,6 +3197,11 @@ public partial class MainWindow : Window
             error = "最多协商轮数需要是 1–10 的整数。";
             return false;
         }
+        if (!int.TryParse(AiFallbackMinutesBox.Text.Trim(), out var fallbackMinutes) || fallbackMinutes < 1 || fallbackMinutes > 30)
+        {
+            error = "AI 不可用备用分钟数需要是 1–30 的整数。";
+            return false;
+        }
         ai = new AiJudgeConfig
         {
             Enabled = AiEnabledCheck.IsChecked == true,
@@ -3158,6 +3210,7 @@ public partial class MainWindow : Window
             Model = model,
             ApiKey = AiKeyBox.Password.Trim(),
             AllowWhenUnavailable = AiFallbackCheck.IsChecked == true,
+            FallbackUnlockMinutes = fallbackMinutes,
             MaxRounds = maxRounds,
             TimeoutSeconds = _service.Config.Ai?.TimeoutSeconds ?? 30,
         };
@@ -3182,6 +3235,7 @@ public partial class MainWindow : Window
                 cfg.Ai.Model = ai.Model;
                 cfg.Ai.ApiKey = ai.ApiKey;
                 cfg.Ai.AllowWhenUnavailable = ai.AllowWhenUnavailable;
+                cfg.Ai.FallbackUnlockMinutes = ai.FallbackUnlockMinutes;
                 cfg.Ai.MaxRounds = ai.MaxRounds;
             });
             if (!applied)

@@ -16,6 +16,7 @@ public static class ConfigChangePolicy
         if (after.UnlockDurationMinutes > before.UnlockDurationMinutes) return true;
         // A longer idle threshold keeps counting after longer inactivity, so a shorter one is looser.
         if (after.IdleThresholdSeconds < before.IdleThresholdSeconds) return true;
+        if (before.AutoStart && !after.AutoStart) return true;
 
         if (after.Ai is not null && before.Ai is not null)
         {
@@ -23,6 +24,15 @@ public static class ConfigChangePolicy
             if (!before.Ai.AllowWhenUnavailable && after.Ai.AllowWhenUnavailable) return true;
             if (after.Ai.TimeoutSeconds > before.Ai.TimeoutSeconds) return true;
             if (after.Ai.MaxRounds > before.Ai.MaxRounds) return true;
+            if (after.Ai.FallbackUnlockMinutes > before.Ai.FallbackUnlockMinutes) return true;
+            // With AI enabled, changing the endpoint/model/key can replace the judge with a
+            // permissive one (or make AI unavailable and trigger a fallback offer), so it is a
+            // loosening change even though the new value might also be stricter.
+            if ((before.Ai.Enabled || after.Ai.Enabled)
+                && (!string.Equals(before.Ai.Endpoint, after.Ai.Endpoint, StringComparison.Ordinal)
+                    || !string.Equals(before.Ai.Model, after.Ai.Model, StringComparison.Ordinal)
+                    || !string.Equals(before.Ai.ApiKey, after.Ai.ApiKey, StringComparison.Ordinal)))
+                return true;
         }
 
         if (RulesLoosened(before, after)) return true;
@@ -74,6 +84,8 @@ public static class ConfigChangePolicy
     {
         if (oldRule.Enabled && !newRule.Enabled) return true;
         if (!oldRule.Enabled) return false;
+        if (!string.Equals(RuleEvaluator.NormalizeProcessName(oldRule.ProcessName),
+                RuleEvaluator.NormalizeProcessName(newRule.ProcessName), StringComparison.OrdinalIgnoreCase)) return true;
         if (LimitLoosened(oldRule.DailyLimitMinutes, newRule.DailyLimitMinutes)) return true;
         if (CoverageLost(oldRule.BlockedWindows, newRule.BlockedWindows)) return true;
         // Grouping changes which shared quota and unlock target apply; treat any change as loosening
@@ -87,6 +99,8 @@ public static class ConfigChangePolicy
     {
         if (oldRule.Enabled && !newRule.Enabled) return true;
         if (!oldRule.Enabled) return false;
+        if (!string.Equals(RuleEvaluator.NormalizeDomain(oldRule.Domain),
+                RuleEvaluator.NormalizeDomain(newRule.Domain), StringComparison.OrdinalIgnoreCase)) return true;
         if (LimitLoosened(oldRule.DailyLimitMinutes, newRule.DailyLimitMinutes)) return true;
         if (CoverageLost(oldRule.BlockedWindows, newRule.BlockedWindows)) return true;
         if (!string.Equals(RuleEvaluator.NormalizeServiceGroup(oldRule.ServiceGroup),
@@ -165,7 +179,7 @@ public static class ConfigChangePolicy
             var newLimit = RuleEvaluator.GetCategoryLimitMinutes(after, newCategory);
             if (oldLimit > 0 && (newLimit <= 0 || newLimit > oldLimit)) return true;
             // Moving a service out of a night-scoped category can remove it from the night lock.
-            if (NightCoversCategory(before, key, oldCategory ?? "") && !NightCoversCategory(after, key, newCategory ?? "")) return true;
+            if (NightCoversService(before, key) && !NightCoversService(after, key)) return true;
         }
         return false;
     }
@@ -183,18 +197,16 @@ public static class ConfigChangePolicy
         return result;
     }
 
-    private static bool NightCoversCategory(AnchorConfig config, string serviceId, string category)
+    private static bool NightCoversService(AnchorConfig config, string serviceId)
     {
         var night = config.NightLock;
         if (night is null || !night.Enabled) return false;
-        var inCategoryScope = night.ScopeAll
-                              || (night.ScopeCategories ?? new List<string>()).Any(c =>
-                                  string.Equals((c ?? "").Trim(), category, StringComparison.OrdinalIgnoreCase));
-        var inTargetScope = (night.ScopeTargets ?? new List<string>()).Any(t =>
-            string.Equals((t ?? "").Trim(), serviceId, StringComparison.OrdinalIgnoreCase));
-        if (!inCategoryScope && !inTargetScope) return false;
-        if (night.IncludeRuleless) return true;
-        return HasEnabledRuleForService(config, serviceId);
+        // Use the same evaluator rules as actual blocking. For an enabled rule, ScopeAll or the
+        // selected categories/targets apply. For a ruleless service, IncludeRuleless and the
+        // ScopeAll-means-classified rule also apply, so moving it to 未分类 is a real loosening.
+        return HasEnabledRuleForService(config, serviceId)
+            ? RuleEvaluator.IsNightLockInScope(config, serviceId)
+            : RuleEvaluator.IsNightLockRulelessInScope(config, serviceId);
     }
 
     private static bool HasEnabledRuleForService(AnchorConfig config, string serviceId)

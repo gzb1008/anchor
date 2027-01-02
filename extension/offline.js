@@ -17,28 +17,31 @@ hostEl.textContent = '「' + name + '」' + (host ? '（' + host + '）' : '');
 if (safeReturn) retryLink.href = safeReturn;
 else retryLink.hidden = true;
 
-async function fetchWithTimeout(url, options = {}) {
+async function fetchTextWithTimeout(url, options = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const text = await response.text();
+    return { response, text };
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function canReconnect() {
-  const healthResponse = await fetchWithTimeout(API + '/api/health', { cache: 'no-store' });
-  if (!healthResponse.ok) return false;
-  const health = await healthResponse.json();
+  const healthResult = await fetchTextWithTimeout(API + '/api/health', { cache: 'no-store' });
+  if (!healthResult.response.ok) return false;
+  const health = JSON.parse(healthResult.text);
   if (!health.ok) return false;
   let pairing = null;
   try {
-    const stored = await chrome.storage.local.get([PAIRING_ID_KEY, PAIRING_SECRET_KEY]);
+    const stored = await chrome.storage.local.get([PAIRING_ID_KEY, PAIRING_SECRET_KEY, 'anchorInstallId']);
     const id = stored[PAIRING_ID_KEY];
     const secret = stored[PAIRING_SECRET_KEY];
+    const installId = typeof stored.anchorInstallId === 'string' ? stored.anchorInstallId : '';
     if (typeof id === 'string' && id.length >= 8 && typeof secret === 'string' && secret.length >= 32) {
-      pairing = { clientId: id, secret };
+      pairing = { clientId: id, secret, installId };
     }
   } catch (_) {}
   if (!pairing) return false;
@@ -48,17 +51,17 @@ async function canReconnect() {
   const timestamp = String(Date.now());
   const nonce = AnchorAuth.randomToken(16);
   const signature = await AnchorAuth.signRequest(pairing.secret, 'GET', '/api/rules', '', timestamp, nonce);
-  const response = await fetchWithTimeout(API + '/api/rules', {
+  const { response, text } = await fetchTextWithTimeout(API + '/api/rules', {
     cache: 'no-store',
     headers: {
       'X-Anchor-Client-Id': pairing.clientId,
       'X-Anchor-Timestamp': timestamp,
       'X-Anchor-Nonce': nonce,
       'X-Anchor-Signature': signature,
+      ...(pairing.installId ? { 'X-Anchor-Install-Id': pairing.installId } : {}),
     },
   });
   if (response.status === 401) return false;
-  const text = await response.text();
   if (!response.ok) return false;
   const responseSignature = response.headers.get('X-Anchor-Response-Signature');
   return Boolean(responseSignature)

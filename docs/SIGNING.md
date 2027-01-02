@@ -1,6 +1,6 @@
 # 代码签名（Anchor）
 
-当前发布的 `Anchor-v0.13.1-win-x64.zip` / `Anchor-Setup-0.13.1.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
+当前发布的 `Anchor-v0.14.0-win-x64.zip` / `Anchor-Setup-0.14.0.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
 
 **签名也决定应用内「安装更新」是否可用。** 设置页「版本与更新」下载安装包后会校验 SHA-256，并用 Windows `WinVerifyTrust` 检查嵌入的 Authenticode 签名与信任链：未签名或签名无效时不会出现「安装更新」按钮，只提供「打开安装包所在文件夹」供手动检查后运行；只有安装包带受信任的签名时才会出现一键安装（先备份配置与用量，再静默安装并重启）。因此需要给 `Anchor-Setup-x.y.z.exe` 签名（建议同时签 `Anchor.exe` / `Anchor.dll` / `Anchor.Core.dll`），并按 `sign-release.ps1` 的流程在发布前完成。
 
@@ -27,33 +27,32 @@
 
 ### 签名顺序（重要）
 
-安装器会把 `dist\Anchor\` 里的程序文件压缩进去，所以必须**先签应用文件 → 再打安装器 → 再签安装器**：
+安装器会把 `dist\Anchor\` 里的程序文件压缩进去，所以必须**先签应用文件 → 用已签名应用重打 zip 和安装器 → 再签安装器 → 最后重算 SHA256SUMS**。`scripts\sign-release.ps1 -Mode All` 现在会自动按这个顺序完成（`-Mode App` 会签应用并重建 zip；`-Mode Installer` 只签已经构建好的安装器）：
 
 ```powershell
 # 1. 生成自包含程序
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 
 # 2A. 用证书存储里的证书签应用（换成你的 thumbprint）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mode App -Thumbprint "0123456789ABCDEF..."
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mode All -Thumbprint "0123456789ABCDEF..."
 # 或 2B. PFX（密码通过环境变量传入，避免写进命令历史）
 $env:ANCHOR_SIGN_PFX_PASSWORD = 'pfx-password'
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mode App -PfxPath C:\secure\anchor-codesign.pfx
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mode All -PfxPath C:\secure\anchor-codesign.pfx
 
-# 3. 重新打安装器（里面就是已签名的 exe/dll）
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
-
-# 4. 签安装器
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mode Installer -Thumbprint "0123456789ABCDEF..."
+# 脚本会自动：签 Anchor.exe/Anchor.dll/Anchor.Core.dll → 用已签名文件重建 zip →
+# 重建安装器（build-installer.ps1）→ 签安装器 → 从最终产物重算 SHA256SUMS.txt。
 ```
 
 验证：
 
 ```powershell
-Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.13.1.exe |
+Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.14.0.exe |
   Format-Table Status, SignerCertificate, TimeStamperCertificate -AutoSize
 ```
 
-全部应为 `Valid`。`signtool verify /pa /v <文件>` 也可用于二次核验（需要安装 Windows SDK）。`sign-release.ps1` 在签名完成后会按 `dist` 里当前文件重新计算并刷新 `SHA256SUMS.txt`；注意已生成的 zip 不会自动替换为签名后的应用文件，需要签名 zip 时请在签应用后重新打包，正式签名交付以签过名的安装器为准。
+全部应为 `Valid`。`signtool verify /pa /v <文件>` 也可用于二次核验（需要安装 Windows SDK）。`sign-release.ps1` 现在会在签完应用后自动重建 zip、签完安装器后按最终产物重算 `SHA256SUMS.txt`，因此 zip 内 `Anchor/Anchor.exe` 与校验值一致。
+
+**自动更新的发布者固定：** `AuthenticodeVerifier.VerifyForUpdate` 在 `PinnedPublisherSha256` 为空时 **fail-closed**，即使安装包有任意受信任证书签名也不会显示一键安装；当前发布包没有签名，本来也不会出现按钮。取得正式证书后，把证书原始 DER 的 SHA-256（可用 `certutil -dump <cer>` 或 PowerShell `[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($cert.RawData))`）填入 `src/Anchor.Core/Updates.cs` 的 `PinnedPublisherSha256`，重新构建并测试。该路径会要求吊销检查（whole chain）并比对签名者证书指纹；旧的 `Verify` 只保留给链/诊断测试。
 
 ## 注意事项
 

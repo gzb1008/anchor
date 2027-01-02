@@ -199,7 +199,7 @@ public sealed class LocalApiServer : IDisposable
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.13.1",
+                        ok = true, name = "anchor", version = "0.14.0",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
                     return;
@@ -243,7 +243,7 @@ public sealed class LocalApiServer : IDisposable
                         .ToList();
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.13.1", now = _service.Now,
+                        name = "anchor", version = "0.14.0", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
@@ -285,7 +285,8 @@ public sealed class LocalApiServer : IDisposable
                         return;
                     }
                     var seconds = doc.RootElement.TryGetProperty("seconds", out var sEl) && sEl.TryGetInt32(out var s) ? s : 0;
-                    var d = _service.HeartbeatSite(dEl.GetString() ?? "", seconds);
+                    var audible = doc.RootElement.TryGetProperty("audible", out var aEl) && aEl.ValueKind == JsonValueKind.True;
+                    var d = _service.HeartbeatSite(dEl.GetString() ?? "", seconds, audible);
                     await WriteJsonAsync(stream, 200, new
                     {
                         allowed = d.Allowed,
@@ -577,7 +578,7 @@ public sealed class LocalApiServer : IDisposable
 
     private static object NegotiationPayload(NegotiationReply r) => new
     {
-        success = r.Success, error = r.Error, target = r.Target, aiEnabled = r.AiEnabled,
+        success = r.Success, error = r.Error, errorCode = r.ErrorCode, target = r.Target, aiEnabled = r.AiEnabled,
         round = r.Round, maxRounds = r.MaxRounds, roundLimitReached = r.RoundLimitReached,
         hasOffer = r.HasOffer, offeredMinutes = r.OfferedMinutes, aiComment = r.AiComment,
         aiChecked = r.AiChecked, ticketsRemaining = r.TicketsRemaining,
@@ -585,7 +586,7 @@ public sealed class LocalApiServer : IDisposable
 
     private static object UnlockPayload(UnlockCompleteResult r) => new
     {
-        success = r.Success, error = r.Error, target = r.Target, unlockUntil = r.UnlockUntil,
+        success = r.Success, error = r.Error, errorCode = r.ErrorCode, target = r.Target, unlockUntil = r.UnlockUntil,
         durationMinutes = r.DurationMinutes, ticketsRemaining = r.TicketsRemaining,
         aiChecked = r.AiChecked, aiRejected = r.AiRejected, aiComment = r.AiComment,
         record = r.Record is null ? null : new

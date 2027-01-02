@@ -328,6 +328,22 @@ Test("site subdomains share their rule quota and heartbeat clamps seconds", () =
     True(d.Allowed);
 });
 
+Test("audible browser heartbeats keep the desktop media clock active until playback stops", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var svc = NewService(clock, "media-active");
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    svc.NoteForegroundProcess("msedge.exe");
+    svc.HeartbeatSite("youtube.com", 5, audible: true);
+    True(svc.IsMediaActiveForProcess("msedge.exe"));
+    False(svc.IsMediaActiveForProcess("chrome.exe"));
+    svc.HeartbeatSite("youtube.com", 0, audible: false);
+    False(svc.IsMediaActiveForProcess("msedge.exe"));
+    svc.HeartbeatSite("youtube.com", 5, audible: true);
+    clock.Now = clock.Now.AddSeconds(136);
+    False(svc.IsMediaActiveForProcess("msedge.exe"));
+});
+
 Test("website heartbeat is attributed only to matched rules", () =>
 {
     var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
@@ -1016,9 +1032,29 @@ Test("AI approval without a positive minutes value is treated as unavailable", (
     var fallback = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料").GetAwaiter().GetResult();
     True(fallback.Success);
     False(fallback.AiChecked);
-    Eq(15, fallback.DurationMinutes); // fallback uses the configured default/cap
+    Eq(10, fallback.DurationMinutes); // fallback uses the fixed default fallback minutes, not the per-unlock cap
     True(fallback.AiComment.Contains("没有给出有效的解锁时长"));
     Eq(1, fallback.TicketsRemaining);
+});
+
+Test("AI configuration or security errors never trigger the unavailable fallback", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 9, 0, 0));
+    var judge = new FakeAiJudge();
+    judge.Respond(new AiVerdict { Available = false, ConfigurationError = true, Error = "非回环明文 HTTP 地址被安全策略拒绝" });
+    var svc = NewService(clock, "ai-config-error", judge);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.Ai.AllowWhenUnavailable = true; c.Ai.FallbackUnlockMinutes = 10; });
+    EnableAi(svc);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    for (var i = 0; i < 12; i++) svc.HeartbeatSite("youtube.com", 5);
+    svc.StartUnlock("site:youtube.com");
+    var result = svc.CompleteUnlockAsync("site:youtube.com", "要查报告资料，大概 5 分钟。").GetAwaiter().GetResult();
+    False(result.Success);
+    True(result.Error!.Contains("不能使用备用放行"));
+    True(result.Error!.Contains("安全策略"));
+    Eq(2, svc.TicketsRemaining);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    False(svc.GetSiteDecision("youtube.com").Allowed);
 });
 
 Test("async unlock with AI disabled keeps the old behaviour and never calls the judge", () =>
@@ -1532,7 +1568,7 @@ Test("negotiation unavailable: fail-closed without consuming a round; fallback p
     var n2 = svc.NegotiateAsync("site:youtube.com", "要查报告资料，大概 10 分钟。").GetAwaiter().GetResult();
     True(n2.Success);
     True(n2.HasOffer);
-    Eq(15, n2.OfferedMinutes); // fixed fallback uses the configured cap/default
+    Eq(10, n2.OfferedMinutes); // fixed fallback uses the default 10 minutes, not the per-unlock cap
     False(n2.AiChecked);
     Eq(0, n2.Round);
     True(n2.AiComment.Contains("备用设置放行"));
@@ -1546,12 +1582,12 @@ Test("negotiation unavailable: fail-closed without consuming a round; fallback p
     var accepted = svc.AcceptNegotiationOffer("site:youtube.com");
     True(accepted.Success);
     False(accepted.AiChecked);
-    Eq(15, accepted.DurationMinutes);
+    Eq(10, accepted.DurationMinutes);
     Eq(1, accepted.TicketsRemaining);
     Eq(2, judge.Calls.Count);
     True(accepted.AiComment.Contains("备用设置放行"));
     False(accepted.Record!.AiChecked);
-    Eq(15, accepted.Record.DurationMinutes);
+    Eq(10, accepted.Record.DurationMinutes);
     True(svc.GetSiteDecision("youtube.com").Allowed);
 });
 
@@ -2790,6 +2826,7 @@ Test("authenticode verifier reports unsigned files and verifies a signed system 
     // Microsoft Edge has an embedded Authenticode signature; it must verify as Trusted when present.
     var edge = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application", "msedge.exe");
     if (File.Exists(edge)) Eq(UpdateSignatureState.Trusted, AuthenticodeVerifier.Verify(edge));
+    Eq(UpdateSignatureState.Invalid, AuthenticodeVerifier.VerifyForUpdate(edge)); // no publisher pin configured => fail closed
 });
 
 Test("night lock can cover only selected services or categories", () =>
@@ -3748,14 +3785,13 @@ Test("loosening settings wait for cooldown while tightening applies now and pend
     True(svc.HasPendingRelaxation);
     Eq(900, svc.PendingRelaxationSecondsRemaining);
 
-    // Tightening takes effect at once and is folded into the pending snapshot so it cannot be reverted.
+    // Tightening takes effect at once. The queued loosening no longer weakens anything, so it is dropped.
     True(svc.UpdateConfig(c => c.UnlockDurationMinutes = 5));
     Eq(5, svc.Config.UnlockDurationMinutes);
-    True(svc.HasPendingRelaxation);
+    False(svc.HasPendingRelaxation);
     mono += 14 * 60 * 1000;
     svc.ApplyPendingRelaxationIfDue();
     Eq(5, svc.Config.UnlockDurationMinutes);
-    True(svc.HasPendingRelaxation);
     mono += 61 * 1000;
     svc.ApplyPendingRelaxationIfDue();
     Eq(5, svc.Config.UnlockDurationMinutes);
@@ -3765,6 +3801,7 @@ Test("loosening settings wait for cooldown while tightening applies now and pend
     False(svc.UpdateConfig(c => c.UnlockTicketsPerDay = 10));
     Eq(2, svc.Config.UnlockTicketsPerDay);
     clock.Now = clock.Now.AddMinutes(5);
+    mono += 5 * 60 * 1000;
     var restartedStore = new AnchorStore(new AnchorPaths(root));
     var restarted = new AnchorService(restartedStore, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
     Eq(2, restarted.Config.UnlockTicketsPerDay);
@@ -3784,6 +3821,70 @@ Test("loosening settings wait for cooldown while tightening applies now and pend
     False(File.Exists(restartedStore.Paths.PendingConfigFile));
 });
 
+Test("cooldown merges only changed fields and never replays the UI closure", () =>
+{
+    var root = NewRoot("cooldown-merge");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+    True(svc.UpdateConfig(c => c.AppRules.Add(new AppRule { Id = "rule-r", ProcessName = "r.exe", Enabled = true, DailyLimitMinutes = 60 })));
+
+    // Queue deletion of R, then tighten R while it is queued. The tightening must cancel the deletion.
+    False(svc.UpdateConfig(c => c.AppRules.RemoveAll(r => r.Id == "rule-r")));
+    True(svc.Config.AppRules.Any(r => r.Id == "rule-r"));
+    True(svc.UpdateConfig(c => c.AppRules.First(r => r.Id == "rule-r").DailyLimitMinutes = 30));
+    Eq(30, svc.Config.AppRules.Single(r => r.Id == "rule-r").DailyLimitMinutes);
+    False(svc.HasPendingRelaxation);
+
+    // Queue more tickets, then change only the duration (a tightening). The stale form's ticket
+    // value must not overwrite the queued ticket increase.
+    False(svc.UpdateConfig(c => c.UnlockTicketsPerDay = 10));
+    True(svc.UpdateConfig(c => c.UnlockDurationMinutes = 5));
+    Eq(2, svc.Config.UnlockTicketsPerDay);
+    Eq(5, svc.Config.UnlockDurationMinutes);
+    True(svc.HasPendingRelaxation);
+    mono += 15 * 60 * 1000;
+    svc.ApplyPendingRelaxationIfDue();
+    Eq(10, svc.Config.UnlockTicketsPerDay);
+    Eq(5, svc.Config.UnlockDurationMinutes);
+});
+
+Test("a queued category deletion does not turn a later successful rename into a false UI error", () =>
+{
+    var root = NewRoot("cooldown-category-rename");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var store = new AnchorStore(new AnchorPaths(root));
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.UsageCategories = new List<string> { "娱乐", "工作" };
+    cfg.CategoryLimits = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase) { ["娱乐"] = 60 };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["app:msedge.exe"] = "娱乐" };
+    store.SaveConfig(cfg);
+    var svc = new AnchorService(store, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+
+    var deleted = false;
+    var affected = 0;
+    var error = "";
+    False(svc.UpdateConfig(c => deleted = RuleEvaluator.TryDeleteCategory(c, "娱乐", out affected, out error)));
+    True(deleted);
+    Eq("", error);
+
+    var renamed = false;
+    var applied = svc.UpdateConfig(c => renamed = RuleEvaluator.TryRenameCategory(c, "娱乐", "休闲", out error));
+    True(renamed);
+    // Renaming moves a category-limit key, which the conservative policy cannot prove is neutral,
+    // so it may be queued. The important regression is that the UI callback still reports success.
+    False(applied);
+    Eq("", error);
+    True(svc.Config.UsageCategories.Contains("娱乐"));
+    mono += 15 * 60 * 1000;
+    svc.ApplyPendingRelaxationIfDue();
+    True(svc.Config.UsageCategories.Contains("休闲"));
+    False(svc.Config.UsageCategories.Contains("娱乐"));
+    True(svc.Config.ServiceCategories["app:msedge.exe"] == "休闲");
+});
+
 Test("the relaxation policy notices prompt, limit, night, category and AI loosening", () =>
 {
     var cfg = AnchorConfig.CreateDefault();
@@ -3798,6 +3899,7 @@ Test("the relaxation policy notices prompt, limit, night, category and AI loosen
     cfg.NightLock.IncludeRuleless = true;
     cfg.CategoryLimits["娱乐"] = 60;
     cfg.ServiceCategories["app:msedge.exe"] = "娱乐";
+    cfg.ServiceCategories["app:other.exe"] = "学习";
     cfg.Ai.Enabled = true;
     static AnchorConfig Clone(AnchorConfig c) => JsonSerializer.Deserialize<AnchorConfig>(JsonSerializer.Serialize(c))!;
 
@@ -3822,6 +3924,16 @@ Test("the relaxation policy notices prompt, limit, night, category and AI loosen
     c = Clone(cfg); c.CategoryLimits["娱乐"] = 90; True(ConfigChangePolicy.IsLoosening(cfg, c));
     c = Clone(cfg); c.CategoryLimits["娱乐"] = 30; False(ConfigChangePolicy.IsLoosening(cfg, c));
     c = Clone(cfg); c.ServiceCategories["app:msedge.exe"] = "工作"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.ServiceCategories.Remove("app:other.exe"); True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules[0].ProcessName = "other.exe"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.Ai.Endpoint = "https://permissive.example.test/v1/chat/completions"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.Ai.Model = "permissive-model"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.Ai.ApiKey = "sk-different-key"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AutoStart = false; c.AutoStart = false; // baseline AutoStart is false
+    cfg.AutoStart = true;
+    c = Clone(cfg); c.AutoStart = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    cfg.AutoStart = false;
+    c = Clone(cfg); c.Ai.FallbackUnlockMinutes = 20; True(ConfigChangePolicy.IsLoosening(cfg, c));
     c = Clone(cfg); c.AppRules.Add(new AppRule { ProcessName = "game.exe", Enabled = false }); True(ConfigChangePolicy.IsLoosening(cfg, c));
 });
 
@@ -3860,6 +3972,31 @@ Test("browser-attributed website time is deducted from the same browser category
     Eq(1800, legacyCategories.Sum(c => c.UsedSeconds));
 });
 
+Test("excess audible website time is not shifted onto another browser's category", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "社交", "娱乐", "其他" };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["app:chrome.exe"] = "社交",
+        ["app:msedge.exe"] = "其他",
+        ["site:youtube.com"] = "娱乐",
+    };
+    var usage = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["chrome.exe"] = 1000, ["msedge.exe"] = 500 },
+        SiteSeconds = new() { ["youtube.com"] = 700 },
+        BrowserSiteSeconds = new() { ["msedge.exe|youtube.com"] = 700 },
+    };
+    var categories = RuleEvaluator.BuildCategoryUsage(cfg, usage);
+    Eq(1000, categories.Single(c => c.Name == "社交").UsedSeconds); // Chrome's unrelated time is untouched
+    Eq(700, categories.Single(c => c.Name == "娱乐").UsedSeconds);
+    False(categories.Any(c => c.Name == "其他" && c.UsedSeconds > 0)); // Edge's 500s app time is fully deducted, excess is not moved
+});
+
 Test("unclassified merged groups keep their website seconds and browser detection covers forks", () =>
 {
     var cfg = AnchorConfig.CreateDefault();
@@ -3876,7 +4013,10 @@ Test("unclassified merged groups keep their website seconds and browser detectio
     var categories = RuleEvaluator.BuildCategoryUsage(cfg, usage);
     Eq(500, categories.Single(c => c.Name == "未分类").UsedSeconds);
     True(UsageDisplay.IsBrowserProcess("app:zen.exe"));
-    True(UsageDisplay.IsBrowserProcess("app:some-browser.exe"));
+    True(UsageDisplay.IsBrowserProcess("app:ungoogled-chromium.exe"));
+    True(UsageDisplay.IsBrowserProcess("app:opera-beta.exe"));
+    False(UsageDisplay.IsBrowserProcess("app:chromedriver.exe"));
+    False(UsageDisplay.IsBrowserProcess("app:some-browser.exe"));
     False(UsageDisplay.IsBrowserProcess("app:code.exe"));
 });
 
@@ -3933,6 +4073,67 @@ Test("moving the clock back a day drops grants instead of granting free future t
     Eq(1, svc.TicketsRemaining); // today's earlier ticket is still spent, and no free grant appears
 });
 
+Test("moving to an empty past day and back cannot carry a fresh past-day grant into today", () =>
+{
+    var root = NewRoot("clock-past-day");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var svc = new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now, monotonicMs: () => mono);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 2; });
+
+    clock.Now = new DateTime(2026, 12, 25, 10, 0, 0); // no usage file for this day
+    True(svc.Usage.Backdated);
+    True(svc.StartUnlock("site:youtube.com").Success);
+    True(svc.CompleteUnlockWithoutAi("site:youtube.com", "查一条资料，五分钟够。").Success);
+    Eq(1, svc.TicketsRemaining);
+
+    clock.Now = new DateTime(2026, 12, 27, 10, 1, 0);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    Eq(2, svc.TicketsRemaining);
+    False(svc.Usage.Backdated);
+});
+
+Test("a same-boot restart keeps monotonic cooldown and grant deadlines despite a wall-clock jump", () =>
+{
+    var root = NewRoot("monotonic-restart-cooldown");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+    False(svc.UpdateConfig(c => c.UnlockDurationMinutes = 30)); // queued loosening
+    True(svc.HasPendingRelaxation);
+
+    // Simulate process restart 2 real minutes later, with the wall clock moved forward an hour.
+    mono = 2 * 60 * 1000;
+    clock.Now = clock.Now.AddHours(1);
+    var restarted = new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now,
+        relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+    Eq(15, restarted.Config.UnlockDurationMinutes);
+    True(restarted.HasPendingRelaxation);
+    restarted.ApplyPendingRelaxationIfDue();
+    Eq(15, restarted.Config.UnlockDurationMinutes);
+    mono = 16 * 60 * 1000;
+    restarted.ApplyPendingRelaxationIfDue();
+    Eq(30, restarted.Config.UnlockDurationMinutes);
+
+    // Grants also use the persisted monotonic deadline after a same-boot restart.
+    var grantRoot = NewRoot("monotonic-restart-grant");
+    var grantClock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var grantMono = 0L;
+    var grantStore = new AnchorStore(new AnchorPaths(grantRoot));
+    var grantSvc = new AnchorService(grantStore, () => grantClock.Now, monotonicMs: () => grantMono);
+    EnableSite(grantSvc, "youtube.com", "YouTube", 1);
+    grantSvc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
+    True(grantSvc.StartUnlock("site:youtube.com").Success);
+    True(grantSvc.CompleteUnlockWithoutAi("site:youtube.com", "查一条资料，五分钟够。").Success);
+    grantMono = 5 * 60 * 1000;
+    grantClock.Now = grantClock.Now.AddHours(-2); // wall moved back two hours after a 5-minute real wait
+    var grantRestarted = new AnchorService(new AnchorStore(new AnchorPaths(grantRoot)), () => grantClock.Now, monotonicMs: () => grantMono);
+    var grant = grantRestarted.Usage.UnlockGrants["site:youtube.com"];
+    True(Math.Abs((grant - grantClock.Now).TotalMinutes - 10) < 0.1);
+});
+
 Test("read-only history never restores a deleted usage file from its backup", () =>
 {
     var root = NewRoot("usage-readonly-history");
@@ -3950,6 +4151,64 @@ Test("read-only history never restores a deleted usage file from its backup", ()
     False(File.Exists(usageFile));
     Eq(0, svc.GetAllUnlockRecords().Count);
     False(File.Exists(usageFile));
+});
+
+Test("a write-blocked usage date never overwrites a readable but corrupt file", () =>
+{
+    var root = NewRoot("usage-blocked-corrupt");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var date = "2026-12-27";
+    store.SaveUsage(new DailyUsage { Date = date, AppSeconds = new() { ["steam.exe"] = 300 } });
+    var path = store.Paths.UsageFile(date);
+    var blocked = new AnchorStore(new AnchorPaths(root));
+    using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+    {
+        var loaded = blocked.LoadUsage(date);
+        True(loaded is not null); // read error marks this date write-blocked and falls back to last-good
+    }
+    File.WriteAllText(path, "{ broken");
+    False(blocked.SaveUsage(new DailyUsage { Date = date, AppSeconds = new() { ["steam.exe"] = 999 } }));
+    Eq("{ broken", File.ReadAllText(path));
+});
+
+Test("FlushUsage retries a failed write even when no new usage revision arrived", () =>
+{
+    var root = NewRoot("usage-flush-retry");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    var path = store.Paths.UsageFile(svc.Usage.Date);
+    var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    svc.RecordAppTick("steam.exe", 3);
+    var release = Task.Run(async () =>
+    {
+        await Task.Delay(60);
+        hold.Dispose();
+    });
+    svc.FlushUsage();
+    release.Wait(2000);
+    var reopened = new AnchorStore(new AnchorPaths(root)).LoadUsage(svc.Usage.Date);
+    True(reopened is not null);
+    True(reopened!.AppSeconds["steam.exe"] >= 3);
+});
+
+Test("a failed old-day save before midnight is retried after rollover", () =>
+{
+    var root = NewRoot("usage-rollover-retry");
+    var clock = new Clock(new DateTime(2026, 12, 27, 23, 59, 0));
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    var day1 = svc.Usage.Date;
+    var path = store.Paths.UsageFile(day1);
+    var hold = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    svc.RecordAppTick("steam.exe", 5);
+    clock.Now = new DateTime(2026, 12, 28, 0, 1, 0);
+    _ = svc.Usage; // rollover defers the old-day snapshot when its file cannot be replaced
+    hold.Dispose();
+    svc.FlushUsage();
+    var reopened = new AnchorStore(new AnchorPaths(root)).LoadUsage(day1);
+    True(reopened is not null);
+    True(reopened!.AppSeconds["steam.exe"] >= 5);
 });
 
 Test("non-loopback plaintext AI endpoints are refused even when config is edited directly", () =>

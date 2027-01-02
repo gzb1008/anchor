@@ -22,6 +22,8 @@ public partial class OverlayWindow : Window
     private int _flowMaxRounds;
     private int? _currentOfferMinutes;
     private DateTime _eligibleAt;
+    private int _flowGeneration;
+    private CancellationTokenSource? _flowCts;
 
     public OverlayWindow(AnchorService service)
     {
@@ -218,6 +220,10 @@ public partial class OverlayWindow : Window
     private void UnlockButton_Click(object sender, RoutedEventArgs e)
     {
         if (_decision is null) return;
+        _flowCts?.Cancel();
+        _flowCts?.Dispose();
+        _flowCts = new CancellationTokenSource();
+        _flowGeneration++;
         var result = _service.StartUnlock(_decision.Target);
         if (!result.Success)
         {
@@ -277,6 +283,8 @@ public partial class OverlayWindow : Window
     {
         if (_decision is null || _unlockInProgress) return;
         var target = _decision.Target;
+        var generation = _flowGeneration;
+        var flowCts = _flowCts;
         if (_flowAiEnabled)
         {
             if (string.IsNullOrWhiteSpace(ReasonBox.Text))
@@ -295,8 +303,8 @@ public partial class OverlayWindow : Window
             UpdateCountdown();
             try
             {
-                var reply = await _service.NegotiateAsync(target, ReasonBox.Text);
-                if (_decision?.Target != target) return;
+                var reply = await _service.NegotiateAsync(target, ReasonBox.Text, flowCts?.Token ?? default);
+                if (_decision?.Target != target || generation != _flowGeneration) return;
                 ApplyNegotiationState(reply);
                 if (!reply.Success)
                 {
@@ -309,13 +317,17 @@ public partial class OverlayWindow : Window
             }
             catch (Exception ex)
             {
+                if (_decision?.Target != target || generation != _flowGeneration) return;
                 AppLog.Write("negotiation failed: " + ex);
                 FlowErrorText.Text = "协商请求失败：" + ex.Message;
             }
             finally
             {
-                _unlockInProgress = false;
-                if (_decision?.Target == target) UpdateCountdown();
+                if (generation == _flowGeneration)
+                {
+                    _unlockInProgress = false;
+                    if (_decision?.Target == target) UpdateCountdown();
+                }
             }
             return;
         }
@@ -332,20 +344,24 @@ public partial class OverlayWindow : Window
                 HideOverlay();
                 return;
             }
-            if (_decision?.Target == target)
+            if (_decision?.Target == target && generation == _flowGeneration)
             {
                 FlowErrorText.Text = result.Error ?? "解锁没有成功。";
             }
         }
         catch (Exception ex)
         {
+            if (_decision?.Target != target || generation != _flowGeneration) return;
             AppLog.Write("unlock failed: " + ex);
             FlowErrorText.Text = "解锁失败：" + ex.Message;
         }
         finally
         {
-            _unlockInProgress = false;
-            if (_decision?.Target == target) UpdateCountdown();
+            if (generation == _flowGeneration)
+            {
+                _unlockInProgress = false;
+                if (_decision?.Target == target) UpdateCountdown();
+            }
         }
     }
 
@@ -411,6 +427,10 @@ public partial class OverlayWindow : Window
 
     private void ResetFlow()
     {
+        _flowGeneration++;
+        _flowCts?.Cancel();
+        _flowCts?.Dispose();
+        _flowCts = null;
         _flowActive = false;
         _unlockInProgress = false;
         _flowAiEnabled = false;

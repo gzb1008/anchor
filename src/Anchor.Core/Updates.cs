@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 
@@ -310,6 +311,14 @@ public static class AuthenticodeVerifier
     private const uint WtdStateActionVerify = 1;
     private const uint WtdStateActionClose = 2;
     private const uint WtdCacheOnlyUrlRetrieval = 0x1000;
+    private const uint WtdRevokeWholeChain = 1;
+
+    /// <summary>
+    /// SHA-256 fingerprint of the official release signing certificate (hex). Fill this constant
+    /// before shipping signed releases. While empty, automatic update installation fails closed:
+    /// a valid OS-trusted signature from an arbitrary publisher is not enough to auto-run an installer.
+    /// </summary>
+    public const string PinnedPublisherSha256 = "";
 
     private static readonly Guid WinTrustActionGenericVerifyV2 = new("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
 
@@ -345,8 +354,33 @@ public static class AuthenticodeVerifier
 
     public static UpdateSignatureState Verify(string? path) => VerifyDetailed(path, out _);
 
+    /// <summary>Verification used for automatic update installation: trust chain + revocation + publisher pin.</summary>
+    public static UpdateSignatureState VerifyForUpdate(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(PinnedPublisherSha256)) return UpdateSignatureState.Invalid;
+        var state = VerifyDetailed(path, out _, checkRevocation: true);
+        if (state != UpdateSignatureState.Trusted) return state;
+        try
+        {
+#pragma warning disable SYSLIB0057 // no X509CertificateLoader replacement extracts a signer from a signed file yet
+            using var signed = X509Certificate.CreateFromSignedFile(path!);
+#pragma warning restore SYSLIB0057
+            var fingerprint = Convert.ToHexString(SHA256.HashData(signed.GetRawCertData()));
+            return string.Equals(fingerprint, PinnedPublisherSha256.Trim(), StringComparison.OrdinalIgnoreCase)
+                ? UpdateSignatureState.Trusted
+                : UpdateSignatureState.Invalid;
+        }
+        catch
+        {
+            return UpdateSignatureState.Invalid;
+        }
+    }
+
     /// <summary>Same as Verify, also returning the raw WinVerifyTrust result (useful for diagnostics).</summary>
     public static UpdateSignatureState VerifyDetailed(string? path, out int winTrustResult)
+        => VerifyDetailed(path, out winTrustResult, checkRevocation: false);
+
+    private static UpdateSignatureState VerifyDetailed(string? path, out int winTrustResult, bool checkRevocation)
     {
         winTrustResult = 0;
         if (!OperatingSystem.IsWindows()) return UpdateSignatureState.Invalid;
@@ -362,7 +396,7 @@ public static class AuthenticodeVerifier
         {
             cbStruct = (uint)Marshal.SizeOf<WinTrustData>(),
             dwUIChoice = WtdUiNone,
-            fdwRevocationChecks = WtdRevokeNone,
+            fdwRevocationChecks = checkRevocation ? WtdRevokeWholeChain : WtdRevokeNone,
             dwUnionChoice = WtdChoiceFile,
             dwStateAction = WtdStateActionVerify,
             dwProvFlags = WtdCacheOnlyUrlRetrieval,

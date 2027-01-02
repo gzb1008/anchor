@@ -45,25 +45,10 @@ if ($Thumbprint) {
     throw 'No signing certificate. Pass -Thumbprint or -PfxPath, or set ANCHOR_SIGN_CERT_THUMBPRINT / ANCHOR_SIGN_PFX (+ ANCHOR_SIGN_PFX_PASSWORD). See docs\SIGNING.md.'
 }
 
-$targets = New-Object System.Collections.Generic.List[string]
-if ($Mode -eq 'App' -or $Mode -eq 'All') {
-    foreach ($name in @('Anchor.exe', 'Anchor.dll', 'Anchor.Core.dll')) {
-        $file = Join-Path $AppDir $name
-        if (-not (Test-Path -LiteralPath $file)) { throw "Missing app file to sign: $file. Run scripts\publish.ps1 first." }
-        $targets.Add($file)
-    }
-}
-if ($Mode -eq 'Installer' -or $Mode -eq 'All') {
-    if (-not $InstallerPath -or -not (Test-Path -LiteralPath $InstallerPath)) {
-        throw 'Installer not found. Run scripts\build-installer.ps1 first, or pass -InstallerPath.'
-    }
-    $targets.Add($InstallerPath)
-}
-
 Write-Host "Signing certificate: $($cert.Subject)"
 Write-Host "SHA1 thumbprint: $($cert.Thumbprint)"
 Write-Host "Timestamp server: $TimestampServer"
-foreach ($file in $targets) {
+function Sign-WithCheck([string]$file) {
     Write-Host "Signing $file"
     $sig = Set-AuthenticodeSignature -FilePath $file -Certificate $cert -TimestampServer $TimestampServer -HashAlgorithm SHA256 -ErrorAction Stop
     $check = Get-AuthenticodeSignature -FilePath $file
@@ -72,11 +57,46 @@ foreach ($file in $targets) {
     }
     Write-Host "  Valid: signer=$($check.SignerCertificate.Subject) timestamp=$($check.TimeStamperCertificate.NotBefore)"
 }
+
+# Sign the app files first, then rebuild the zip from those signed files. For Mode=All the installer must
+# also be rebuilt AFTER app signing (a previously built installer contains the unsigned app copy), and only
+# then signed. This keeps the zip, installer contents, installer signature and SHA256SUMS.txt consistent.
+$appSigned = $false
+if ($Mode -eq 'App' -or $Mode -eq 'All') {
+    foreach ($name in @('Anchor.exe', 'Anchor.dll', 'Anchor.Core.dll')) {
+        $file = Join-Path $AppDir $name
+        if (-not (Test-Path -LiteralPath $file)) { throw "Missing app file to sign: $file. Run scripts\publish.ps1 first." }
+        Sign-WithCheck $file
+    }
+    $appSigned = $true
+}
+
+if ($appSigned) {
+    $proj = Get-Content (Join-Path $root 'src\Anchor\Anchor.csproj') -Raw -Encoding UTF8
+    $versionMatch = [regex]::Match($proj, '<Version>\s*([^<\s]+)\s*</Version>')
+    $version = if ($versionMatch.Success) { $versionMatch.Groups[1].Value } else { '0.0.0' }
+    $zip = Join-Path $root "dist\Anchor-v$version-win-x64.zip"
+    if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+    Compress-Archive -Path $AppDir -DestinationPath $zip -CompressionLevel Optimal -Force
+    Write-Host "Rebuilt zip from signed app files: $zip"
+}
+
+if ($Mode -eq 'All') {
+    # Rebuild the installer from the signed dist\Anchor files before signing the installer itself.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\build-installer.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'build-installer.ps1 failed after app signing.' }
+}
+
+if ($Mode -eq 'Installer' -or $Mode -eq 'All') {
+    if (-not $InstallerPath -or -not (Test-Path -LiteralPath $InstallerPath)) {
+        throw 'Installer not found. Run scripts\build-installer.ps1 first, or pass -InstallerPath.'
+    }
+    Sign-WithCheck $InstallerPath
+}
 Write-Host 'All requested files signed and verified.'
 
-# Signing changes the bytes of the signed files. Refresh the hashes of the already-listed release assets so
-# SHA256SUMS.txt does not describe the pre-signing binaries. (The zip still contains the pre-signing app
-# files unless it is rebuilt from signed inputs; the signed installer is the supported signed delivery.)
+# Signing changes the bytes of signed files. Refresh every hash listed in SHA256SUMS.txt from the final
+# artifacts (the zip now contains the signed app files and the installer was rebuilt/signed as well).
 $sums = Join-Path $root 'dist\SHA256SUMS.txt'
 if (Test-Path -LiteralPath $sums) {
     $dist = Join-Path $root 'dist'

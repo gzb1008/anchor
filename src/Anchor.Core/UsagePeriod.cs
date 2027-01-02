@@ -10,6 +10,9 @@ public static class UsageDisplay
         "librewolf.exe", "iexplore.exe", "zen.exe", "floorp.exe", "thorium.exe", "operagx.exe",
         "yandex.exe", "browser.exe", "centbrowser.exe", "mullvad.exe", "torbrowser.exe", "palemoon.exe",
         "seamonkey.exe", "duckduckgo.exe", "naverwhale.exe", "whale.exe", "maxthon.exe", "icecat.exe",
+        "opera-beta.exe", "brave-browser.exe", "ungoogled-chromium.exe", "chromium-browser.exe",
+        "chrome-beta.exe", "chrome-dev.exe", "chrome-sxs.exe", "msedge-beta.exe", "msedge-dev.exe",
+        "msedge-canary.exe", "firefox-beta.exe", "firefox-developer-edition.exe", "firefox-esr.exe",
     };
 
     // Windows shell/system helper processes are noise in a "how did I spend my time" list.
@@ -32,16 +35,9 @@ public static class UsageDisplay
     private static bool IsBrowserProcessName(string processName)
     {
         var p = RuleEvaluator.NormalizeProcessName(processName);
-        if (BrowserProcesses.Contains(p)) return true;
-        var stem = p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p[..^4] : p;
-        // Cover renamed/forked browser builds (e.g. "something-browser.exe", "msedge-beta.exe")
-        // without matching unrelated apps that merely happen to be Chromium-based.
-        return stem.EndsWith("browser", StringComparison.OrdinalIgnoreCase)
-               || stem.StartsWith("msedge", StringComparison.OrdinalIgnoreCase)
-               || stem.StartsWith("chrome", StringComparison.OrdinalIgnoreCase)
-               || stem.StartsWith("chromium", StringComparison.OrdinalIgnoreCase)
-               || stem.StartsWith("firefox", StringComparison.OrdinalIgnoreCase)
-               || stem.StartsWith("zen-", StringComparison.OrdinalIgnoreCase);
+        // Explicit allowlist only. Broad prefixes/endings misclassified chromedriver, chromecast
+        // and filebrowser as browsers (and wrongly exempted them from night-lock coverage).
+        return BrowserProcesses.Contains(p);
     }
 
     /// <summary>True for a row the dashboard/history should display: positive time and not an unruled shell helper.</summary>

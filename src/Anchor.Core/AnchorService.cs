@@ -42,6 +42,12 @@ public sealed class AnchorService
     private readonly Dictionary<string, long> _grantDeadlinesMono = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _pendingEligibleMono = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _pendingExpiryMono = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _mediaActiveUntilMono = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _pendingAttemptIds = new(StringComparer.Ordinal);
+    private long _attemptSequence;
+    private readonly List<DailyUsage> _deferredUsageWrites = new();
+    private int _deferredUsagePending;
+    private readonly List<(long At, string Process)> _foregroundHistory = new();
 
     public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null,
         TimeSpan? relaxationCooldown = null, Func<long>? monotonicMs = null)
@@ -80,8 +86,14 @@ public sealed class AnchorService
             {
                 _pendingConfig = pending.Value.Config;
                 _pendingEffectiveUtc = pending.Value.EffectiveAtUtc.ToUniversalTime();
-                _pendingRemainingMs = Math.Max(0, (long)Math.Ceiling((_pendingEffectiveUtc - now.ToUniversalTime()).TotalMilliseconds));
-                _pendingStartedTick = _monotonicMs();
+                var monoNow = _monotonicMs();
+                var sameBoot = pending.Value.MonotonicDeadlineMs > 0
+                               && monoNow >= pending.Value.MonotonicUptimeAtWrite;
+                var remainingFromMono = sameBoot ? pending.Value.MonotonicDeadlineMs - monoNow : long.MinValue;
+                _pendingRemainingMs = remainingFromMono != long.MinValue
+                    ? Math.Max(0, remainingFromMono)
+                    : Math.Max(0, (long)Math.Ceiling((_pendingEffectiveUtc - now.ToUniversalTime()).TotalMilliseconds));
+                _pendingStartedTick = monoNow;
                 if (_pendingRemainingMs <= 0) ApplyPendingConfigIfDueLocked(now);
             }
         }
@@ -404,6 +416,22 @@ public sealed class AnchorService
         }
     }
 
+    /// <summary>True when quitting would stop at least one active protection mechanism.</summary>
+    public bool HasActiveProtection
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (_config.AppRules.Any(r => r.Enabled)) return true;
+                if (_config.SiteRules.Any(r => r.Enabled)) return true;
+                if (_config.NightLock is { Enabled: true }) return true;
+                if (_config.CategoryLimits is not null && _config.CategoryLimits.Values.Any(v => v > 0)) return true;
+                return false;
+            }
+        }
+    }
+
     /// <summary>Snapshot of unlock grants that are still in force (target key + local expiry), for reminders/diagnostics.</summary>
     public List<(string Target, DateTime Until)> ActiveUnlockGrants()
     {
@@ -437,21 +465,32 @@ public sealed class AnchorService
             {
                 if (_pendingConfig is not null)
                 {
-                    var pendingCandidate = CloneConfig(_pendingConfig);
-                    mutate(pendingCandidate);
-                    NormalizeConfig(pendingCandidate);
+                    // Never re-run the UI closure on the pending snapshot: the closure reads fields
+                    // from the live form and would overwrite unrelated queued changes (or fail on a
+                    // rule the queue is deleting). Merge only the fields that actually changed.
+                    ConfigChangeMerge.MergeIntoPending(_pendingConfig, _config, candidate);
+                    NormalizeConfig(_pendingConfig);
                     if (ConfigChangePolicy.IsLoosening(_config, candidate))
                     {
                         // Another loosening change during the cooling window extends the window.
-                        QueueRelaxationLocked(pendingCandidate, now);
+                        QueueRelaxationLocked(_pendingConfig, now);
                         return false;
                     }
-                    // Tightening (or neutral) changes apply at once and are also folded into the
-                    // pending snapshot so applying it later cannot revert them.
+                    // Tightening (or neutral) changes apply at once. Save the merged pending snapshot
+                    // first; a failure writing the live config then leaves the tightening queued
+                    // rather than losing it or reviving an old loosening later.
+                    if (!ConfigChangePolicy.IsLoosening(_config, _pendingConfig))
+                    {
+                        _pendingConfig = null;
+                        _pendingRemainingMs = 0;
+                        _store.ClearPendingConfigChange();
+                        _store.SaveConfig(candidate);
+                        _config = candidate;
+                        return true;
+                    }
+                    SavePendingConfigLocked();
                     _store.SaveConfig(candidate);
                     _config = candidate;
-                    _pendingConfig = pendingCandidate;
-                    _store.SavePendingConfigChange(pendingCandidate, _pendingEffectiveUtc);
                     return true;
                 }
                 if (ConfigChangePolicy.IsLoosening(_config, candidate))
@@ -485,6 +524,7 @@ public sealed class AnchorService
         if (string.IsNullOrWhiteSpace(candidate.Ai.Endpoint)) candidate.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
         if (string.IsNullOrWhiteSpace(candidate.Ai.Model)) candidate.Ai.Model = AiJudgeConfig.DefaultModel;
         candidate.Ai.ApiKey ??= "";
+        candidate.Ai.FallbackUnlockMinutes = Math.Clamp(candidate.Ai.FallbackUnlockMinutes, 1, 30);
         candidate.Ai.TimeoutSeconds = Math.Clamp(candidate.Ai.TimeoutSeconds, 1, 120);
         candidate.Ai.MaxRounds = Math.Clamp(candidate.Ai.MaxRounds, 1, 10);
         candidate.NightLock ??= new NightLockConfig();
@@ -495,11 +535,23 @@ public sealed class AnchorService
     private void QueueRelaxationLocked(AnchorConfig candidate, DateTime now)
     {
         var effective = now.Add(_relaxationCooldown);
-        _store.SavePendingConfigChange(candidate, effective);
+        var remaining = Math.Max(1, (long)Math.Ceiling(_relaxationCooldown.TotalMilliseconds));
+        var monoStart = _monotonicMs();
+        _store.SavePendingConfigChange(candidate, effective, monoStart + remaining, monoStart);
         _pendingConfig = candidate;
         _pendingEffectiveUtc = effective.ToUniversalTime();
-        _pendingRemainingMs = Math.Max(1, (long)Math.Ceiling(_relaxationCooldown.TotalMilliseconds));
-        _pendingStartedTick = _monotonicMs();
+        _pendingRemainingMs = remaining;
+        _pendingStartedTick = monoStart;
+    }
+
+    private void SavePendingConfigLocked()
+    {
+        if (_pendingConfig is null) return;
+        var monoNow = _monotonicMs();
+        var remaining = Math.Max(0, _pendingRemainingMs - (monoNow - _pendingStartedTick));
+        _pendingRemainingMs = remaining;
+        _pendingStartedTick = monoNow;
+        _store.SavePendingConfigChange(_pendingConfig, _pendingEffectiveUtc, monoNow + remaining, monoNow);
     }
 
     private void ApplyPendingConfigIfDueLocked(DateTime now)
@@ -522,6 +574,7 @@ public sealed class AnchorService
             _pendingRemainingMs = 30_000;
             _pendingStartedTick = _monotonicMs();
             _pendingEffectiveUtc = now.ToUniversalTime().AddSeconds(30);
+            try { SavePendingConfigLocked(); } catch { /* keep retrying in memory */ }
             return;
         }
         _config = candidate;
@@ -610,7 +663,7 @@ public sealed class AnchorService
     /// Called by the browser extension roughly every few seconds. Seconds are clamped to 30 per
     /// heartbeat; time is attributed to the matched rule's canonical domain so subdomains share a quota.
     /// </summary>
-    public RuleDecision HeartbeatSite(string hostOrDomain, int seconds)
+    public RuleDecision HeartbeatSite(string hostOrDomain, int seconds, bool audible = false)
     {
         lock (_sync)
         {
@@ -622,6 +675,14 @@ public sealed class AnchorService
 
             var rule = RuleEvaluator.FindSiteRule(_config, host);
             var bucket = rule is not null ? RuleEvaluator.NormalizeDomain(rule.Domain) : host;
+            var currentBrowser = RuleEvaluator.NormalizeProcessName(_foregroundProcess);
+            if (UsageDisplay.IsBrowserProcess("app:" + currentBrowser))
+            {
+                if (audible)
+                    _mediaActiveUntilMono[currentBrowser] = _monotonicMs() + 135_000;
+                else
+                    _mediaActiveUntilMono.Remove(currentBrowser);
+            }
             if (seconds > 0 && bucket.Length > 0)
             {
                 // MV3 alarms are nominally 30 s but can arrive late; accept up to 120 s of real
@@ -631,13 +692,7 @@ public sealed class AnchorService
                 // Attribute the website seconds to the browser process that was foreground when
                 // they arrived, so category de-duplication can subtract them from that same
                 // browser's row instead of shifting time between unrelated categories.
-                var browser = RuleEvaluator.NormalizeProcessName(_foregroundProcess);
-                if (UsageDisplay.IsBrowserProcess("app:" + browser))
-                {
-                    _usage.BrowserSiteSeconds ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    var key = browser + "|" + bucket;
-                    _usage.BrowserSiteSeconds[key] = GetSeconds(_usage.BrowserSiteSeconds, key) + add;
-                }
+                AddBrowserSiteSecondsLocked(bucket, add, _monotonicMs());
                 MarkUsageDirtyLocked();
             }
 
@@ -651,7 +706,74 @@ public sealed class AnchorService
     public void NoteForegroundProcess(string? processName)
     {
         var normalized = RuleEvaluator.NormalizeProcessName(processName);
-        if (normalized.Length > 0) Volatile.Write(ref _foregroundProcess, normalized);
+        if (normalized.Length == 0) return;
+        lock (_sync)
+        {
+            var monoNow = _monotonicMs();
+            if (_foregroundHistory.Count == 0 || _foregroundHistory[^1].Process != normalized)
+            {
+                _foregroundHistory.Add((monoNow, normalized));
+                if (_foregroundHistory.Count > 512) _foregroundHistory.RemoveRange(0, 128);
+            }
+            _foregroundProcess = normalized;
+        }
+    }
+
+    /// <summary>True while a focused browser tab reported audible playback recently.</summary>
+    public bool IsMediaActiveForProcess(string? processName)
+    {
+        lock (_sync)
+        {
+            var p = RuleEvaluator.NormalizeProcessName(processName);
+            if (p.Length == 0 || !_mediaActiveUntilMono.TryGetValue(p, out var until)) return false;
+            if (until > _monotonicMs()) return true;
+            _mediaActiveUntilMono.Remove(p);
+            return false;
+        }
+    }
+
+    private void AddBrowserSiteSecondsLocked(string bucket, int seconds, long monoNow)
+    {
+        if (seconds <= 0) return;
+        _usage.BrowserSiteSeconds ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var windowStart = monoNow - seconds * 1000L;
+        var totals = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        long attributedMs = 0;
+        for (var i = 0; i < _foregroundHistory.Count; i++)
+        {
+            var start = _foregroundHistory[i].At;
+            var end = i + 1 < _foregroundHistory.Count ? _foregroundHistory[i + 1].At : monoNow;
+            if (i == 0 && start > windowStart) start = windowStart;
+            start = Math.Max(start, windowStart);
+            end = Math.Min(end, monoNow);
+            if (end <= start) continue;
+            var process = RuleEvaluator.NormalizeProcessName(_foregroundHistory[i].Process);
+            if (!UsageDisplay.IsBrowserProcess("app:" + process)) continue;
+            totals[process] = totals.GetValueOrDefault(process) + (end - start);
+            attributedMs += end - start;
+        }
+        if (attributedMs <= 0)
+        {
+            var current = RuleEvaluator.NormalizeProcessName(_foregroundProcess);
+            if (UsageDisplay.IsBrowserProcess("app:" + current))
+                totals[current] = 1;
+            else
+                return;
+            attributedMs = 1;
+        }
+        var remaining = seconds;
+        var keys = totals.Keys.ToList();
+        for (var i = 0; i < keys.Count && remaining > 0; i++)
+        {
+            var share = i == keys.Count - 1
+                ? remaining
+                : (int)Math.Floor(seconds * totals[keys[i]] / (double)attributedMs);
+            share = Math.Min(share, remaining);
+            if (share <= 0) continue;
+            var key = keys[i] + "|" + bucket;
+            _usage.BrowserSiteSeconds[key] = GetSeconds(_usage.BrowserSiteSeconds, key) + share;
+            remaining -= share;
+        }
     }
 
     /// <summary>Tracks how many separate times protection kicked in today (transition-based).</summary>
@@ -694,6 +816,7 @@ public sealed class AnchorService
                 _pendingUnlocks[target] = eligibleAt;
                 _pendingEligibleMono[target] = eligibleMono;
                 _pendingExpiryMono[target] = eligibleMono + 10 * 60 * 1000L;
+                _pendingAttemptIds[target] = ++_attemptSequence;
                 _negotiations.Remove(target);
             }
             else
@@ -778,15 +901,17 @@ public sealed class AnchorService
             var unavailable = verdict.Available && verdict.Approved
                 ? "AI 同意解锁但没有给出有效的解锁时长。"
                 : (verdict.Error ?? "AI 审核暂时不可用。");
-            if (gate.Ai.AllowWhenUnavailable)
+            if (gate.Ai.AllowWhenUnavailable && !verdict.ConfigurationError)
             {
                 // Explicit opt-in fallback: unavailable AI lets a written reason through, but the unlock still costs a ticket.
-                return ApplyUnlockLocked(gate, gate.MaxGrantMinutes, aiChecked: false, aiApproved: false,
+                return ApplyUnlockLocked(gate, FallbackMinutes(gate.Ai, gate.MaxGrantMinutes), aiChecked: false, aiApproved: false,
                     aiComment: "AI 审核不可用，已按备用设置放行：" + unavailable, aiModel: "");
             }
             return new UnlockCompleteResult
             {
-                Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target,
+                Success = false,
+                Error = (verdict.ConfigurationError ? "AI 审核配置或安全策略需要修正，不能使用备用放行，未扣券：" : "AI 审核暂时不可用，未扣券：") + unavailable,
+                Target = gate.Target,
                 TicketsRemaining = tickets,
             };
         }
@@ -900,11 +1025,12 @@ public sealed class AnchorService
             var maxRounds = gate.Ai.MaxRounds;
             _negotiations.TryGetValue(gate.Target, out var stateBefore);
             var (stillTarget, _) = ResolveTargetLocked(gate.Target);
-            if (stillTarget is null || tickets <= 0 || !IsPendingUnlockActiveLocked(gate.Target))
+            if (stillTarget is null || tickets <= 0 || !IsAttemptCurrentLocked(gate.Target, gate.AttemptId))
             {
                 return new NegotiationReply
                 {
                     Success = false, Error = "规则或解锁状态已经变化，本次协商未生效，请重新发起解锁。",
+                    ErrorCode = "attempt_expired",
                     Target = gate.Target, AiEnabled = true, Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds,
                     HasOffer = stateBefore?.OfferMinutes is > 0, OfferedMinutes = stateBefore?.OfferMinutes ?? 0,
                     AiComment = stateBefore?.OfferComment ?? "", AiChecked = stateBefore?.OfferAiChecked ?? false,
@@ -928,6 +1054,7 @@ public sealed class AnchorService
             if (validOffer || validReject)
             {
                 var state = stateBefore ?? new NegotiationState { Target = gate.Target };
+                state.AttemptId = gate.AttemptId;
                 state.History.Add(new AiChatTurn { Role = "user", Content = gate.Reason });
                 var assistantRaw = string.IsNullOrWhiteSpace(verdict.RawContent)
                     ? JsonSerializer.Serialize(new { approved = validOffer, minutes = validOffer ? verdict.Minutes : 0, comment = verdict.Comment ?? "" }, AiHistoryJson)
@@ -954,12 +1081,13 @@ public sealed class AnchorService
             var unavailable = verdict.Available && verdict.Approved && verdict.Minutes <= 0
                 ? "AI 同意放行但没有给出有效的解锁时长。"
                 : (verdict.Error ?? "AI 审核暂时不可用。");
-            if (gate.Ai.AllowWhenUnavailable)
+            if (gate.Ai.AllowWhenUnavailable && !verdict.ConfigurationError)
             {
                 // Explicit opt-in fallback: offer the fixed per-unlock cap; still requires the user to accept and spend a ticket.
                 var state = stateBefore ?? new NegotiationState { Target = gate.Target };
+                state.AttemptId = gate.AttemptId;
                 state.LastUserMessage = gate.Reason;
-                state.OfferMinutes = gate.MaxGrantMinutes;
+                state.OfferMinutes = FallbackMinutes(gate.Ai, gate.MaxGrantMinutes);
                 state.OfferComment = "AI 审核不可用，已按备用设置放行：" + unavailable;
                 state.OfferAiChecked = false;
                 state.OfferAiApproved = false;
@@ -969,13 +1097,15 @@ public sealed class AnchorService
                 return new NegotiationReply
                 {
                     Success = true, Target = gate.Target, AiEnabled = true, Round = state.Rounds, MaxRounds = maxRounds,
-                    RoundLimitReached = state.Rounds >= maxRounds, HasOffer = true, OfferedMinutes = gate.MaxGrantMinutes,
+                    RoundLimitReached = state.Rounds >= maxRounds, HasOffer = true, OfferedMinutes = state.OfferMinutes ?? 0,
                     AiComment = state.OfferComment, AiChecked = false, TicketsRemaining = tickets,
                 };
             }
                 return new NegotiationReply
                 {
-                    Success = false, Error = "AI 审核暂时不可用，未扣券：" + unavailable, Target = gate.Target, AiEnabled = true,
+                    Success = false,
+                    Error = (verdict.ConfigurationError ? "AI 审核配置或安全策略需要修正，不能使用备用放行，未扣券：" : "AI 审核暂时不可用，未扣券：") + unavailable,
+                    Target = gate.Target, AiEnabled = true,
                     Round = stateBefore?.Rounds ?? 0, MaxRounds = maxRounds, HasOffer = stateBefore?.OfferMinutes is > 0,
                     OfferedMinutes = stateBefore?.OfferMinutes ?? 0, AiComment = stateBefore?.OfferComment ?? "",
                     AiChecked = stateBefore?.OfferAiChecked ?? false, TicketsRemaining = tickets,
@@ -1042,6 +1172,15 @@ public sealed class AnchorService
     private bool IsPendingUnlockEligibleLocked(string target)
         => _pendingEligibleMono.TryGetValue(target, out var eligibleMono) && _monotonicMs() >= eligibleMono;
 
+    private bool IsAttemptCurrentLocked(string target, long attemptId)
+        => attemptId > 0
+           && _pendingAttemptIds.TryGetValue(target, out var current)
+           && current == attemptId
+           && IsPendingUnlockActiveLocked(target);
+
+    private static int FallbackMinutes(AiJudgeConfig ai, int maxGrantMinutes)
+        => Math.Max(1, Math.Min(maxGrantMinutes, Math.Clamp(ai.FallbackUnlockMinutes, 1, 30)));
+
     /// <summary>Common synchronous checks shared by both paths. Must be called while holding _sync.</summary>
     private UnlockGate CheckUnlockGateLocked(string rawTarget, string reason, DateTime now)
     {
@@ -1055,6 +1194,7 @@ public sealed class AnchorService
         }
         gate.Target = target;
         gate.RuleName = ruleName;
+        gate.AttemptId = _pendingAttemptIds.TryGetValue(target, out var attemptId) ? attemptId : 0;
 
         if (gate.TicketsRemaining <= 0)
         {
@@ -1080,10 +1220,12 @@ public sealed class AnchorService
             // A started unlock is valid for ten minutes after its countdown. Without this, a local
             // API caller (or a tab left open all day) could skip the pause much later with stale state.
             _pendingUnlocks.Remove(target);
+            _pendingAttemptIds.Remove(target);
             _negotiations.Remove(target);
             gate.Failure = new UnlockCompleteResult
             {
                 Success = false, Error = "解锁流程已过期，请重新点「使用解锁券」并等待倒计时。", Target = target,
+                ErrorCode = "attempt_expired",
                 TicketsRemaining = gate.TicketsRemaining,
             };
             return gate;
@@ -1110,6 +1252,7 @@ public sealed class AnchorService
         {
             Enabled = ai.Enabled, Endpoint = ai.Endpoint, Model = ai.Model, ApiKey = ai.ApiKey,
             TimeoutSeconds = ai.TimeoutSeconds, AllowWhenUnavailable = ai.AllowWhenUnavailable, MaxRounds = ai.MaxRounds,
+            FallbackUnlockMinutes = ai.FallbackUnlockMinutes,
         };
 
         if (target.StartsWith("app:", StringComparison.Ordinal))
@@ -1159,8 +1302,8 @@ public sealed class AnchorService
             return new UnlockCompleteResult { Success = false, Error = "规则已变更或停用，本次解锁未生效。", TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
         if (remainingTickets <= 0)
             return new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，本次解锁未生效。", Target = target, TicketsRemaining = 0, AiChecked = aiChecked, AiComment = aiComment };
-        if (!IsPendingUnlockActiveLocked(target) || !IsPendingUnlockEligibleLocked(target))
-            return new UnlockCompleteResult { Success = false, Error = "解锁流程已失效，请重新点「使用解锁券」。", Target = target, TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
+        if (!IsAttemptCurrentLocked(target, gate.AttemptId) || !IsPendingUnlockEligibleLocked(target))
+            return new UnlockCompleteResult { Success = false, Error = "解锁流程已失效，请重新点「使用解锁券」。", ErrorCode = "attempt_expired", Target = target, TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
 
         // Re-clamp against the current configuration: the cap may have been lowered while the AI was answering.
         var grantedMinutes = Math.Clamp(requestedDurationMinutes, 1, Math.Max(1, _config.UnlockDurationMinutes));
@@ -1176,7 +1319,9 @@ public sealed class AnchorService
         // must never cost a ticket and reduce the remaining time.
         var until = baseUntil.AddMinutes(grantedMinutes);
         _usage.UnlockGrants[grantKey] = until;
-        _grantDeadlinesMono[grantKey] = _monotonicMs() + (long)Math.Ceiling(Math.Max(0, (until - now).TotalMilliseconds));
+        var grantDeadline = _monotonicMs() + (long)Math.Ceiling(Math.Max(0, (until - now).TotalMilliseconds));
+        _grantDeadlinesMono[grantKey] = grantDeadline;
+        _usage.UnlockGrantDeadlinesMono[grantKey] = grantDeadline;
         var record = new UnlockRecord
         {
             At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,
@@ -1185,6 +1330,7 @@ public sealed class AnchorService
         };
         _usage.Unlocks.Add(record);
         _pendingUnlocks.Remove(target);
+        _pendingAttemptIds.Remove(target);
         _negotiations.Remove(target);
         SaveUsageImmediateLocked();
 
@@ -1210,11 +1356,13 @@ public sealed class AnchorService
         public int MaxGrantMinutes { get; set; } = 15;
         public string ContextNote { get; set; } = "";
         public AiJudgeConfig Ai { get; set; } = new();
+        public long AttemptId { get; set; }
     }
 
     private sealed class NegotiationState
     {
         public string Target { get; set; } = "";
+        public long AttemptId { get; set; }
         public List<AiChatTurn> History { get; set; } = new();
         public int Rounds { get; set; }
         public int? OfferMinutes { get; set; }
@@ -1287,15 +1435,24 @@ public sealed class AnchorService
         _blockStates[target] = blocked;
     }
 
-    private void InitializeGrantDeadlinesLocked(DateTime now)
+    private void InitializeGrantDeadlinesLocked(DateTime now, IReadOnlyDictionary<string, long>? overrides = null)
     {
         _grantDeadlinesMono.Clear();
         var monoNow = _monotonicMs();
+        var storedUptime = _usage.MonotonicUptimeAtWrite;
+        var sameBoot = monoNow >= storedUptime && _usage.UnlockGrantDeadlinesMono.Count > 0;
         foreach (var pair in _usage.UnlockGrants)
         {
-            _grantDeadlinesMono[pair.Key] = monoNow
-                + (long)Math.Ceiling(Math.Max(0, (pair.Value - now).TotalMilliseconds));
+            if (overrides is not null && overrides.TryGetValue(pair.Key, out var overrideDeadline))
+                _grantDeadlinesMono[pair.Key] = overrideDeadline;
+            else if (sameBoot && _usage.UnlockGrantDeadlinesMono.TryGetValue(pair.Key, out var persistedDeadline))
+                _grantDeadlinesMono[pair.Key] = persistedDeadline;
+            else
+                _grantDeadlinesMono[pair.Key] = monoNow
+                    + (long)Math.Ceiling(Math.Max(0, (pair.Value - now).TotalMilliseconds));
         }
+        _usage.UnlockGrantDeadlinesMono = new Dictionary<string, long>(_grantDeadlinesMono, StringComparer.Ordinal);
+        _usage.MonotonicUptimeAtWrite = monoNow;
     }
 
     /// <summary>
@@ -1318,12 +1475,15 @@ public sealed class AnchorService
             {
                 deadline = monoNow + (long)Math.Ceiling((until - now).TotalMilliseconds);
                 _grantDeadlinesMono[key] = deadline;
+                _usage.UnlockGrantDeadlinesMono[key] = deadline;
+                changed = true;
             }
             var remaining = deadline - monoNow;
             if (remaining <= 0)
             {
                 _usage.UnlockGrants.Remove(key);
                 _grantDeadlinesMono.Remove(key);
+                _usage.UnlockGrantDeadlinesMono.Remove(key);
                 changed = true;
                 continue;
             }
@@ -1345,17 +1505,26 @@ public sealed class AnchorService
         if (_usage.Date == date) return;
         // The last seconds of the old day may still be in the debounced background queue; write them
         // synchronously before replacing _usage, otherwise the midnight rollover would drop them.
-        if (_usageSavedRevision < _usageRevision) SaveUsageImmediateLocked();
+        if (_usageSavedRevision < _usageRevision) SaveUsageImmediateLocked(deferOnFailure: true);
         var oldDate = _usage.Date;
         // Moving the clock back to an earlier day is not a normal midnight rollover. Dropping active
         // grants (and any grants already stored in the earlier day) prevents the "unlock tomorrow,
         // then set the date back" trick from producing a free grant that is absent from today's records.
         var rolledBack = string.CompareOrdinal(date, oldDate) < 0;
-        var carryGrants = rolledBack
+        var leavingBackdated = _usage.Backdated;
+        var noCarry = rolledBack || leavingBackdated;
+        if (noCarry && _usage.UnlockGrants.Count > 0)
+        {
+            // Clear the grants on the day being left too, so setting the clock back and forth cannot
+            // retrieve a grant from the other side.
+            _usage.UnlockGrants.Clear();
+            SaveUsageImmediateLocked(deferOnFailure: true);
+        }
+        var carryGrants = noCarry
             ? new Dictionary<string, DateTime>(StringComparer.Ordinal)
             : _usage.UnlockGrants.Where(kv => kv.Value > now)
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
-        var carriedDeadlines = rolledBack
+        var carriedDeadlines = noCarry
             ? new Dictionary<string, long>(StringComparer.Ordinal)
             : _grantDeadlinesMono.Where(kv => carryGrants.ContainsKey(kv.Key))
                 .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
@@ -1363,27 +1532,24 @@ public sealed class AnchorService
         _grantDeadlinesMono.Clear();
         if (rolledBack)
         {
-            if (_usage.UnlockGrants.Count > 0)
-            {
-                _usage.UnlockGrants.Clear();
-                SaveUsageImmediateLocked();
-            }
+            _usage.UnlockGrants.Clear();
+            _usage.UnlockGrantDeadlinesMono.Clear();
+            _usage.MonotonicUptimeAtWrite = _monotonicMs();
+            // A day entered by moving the clock backwards is marked. Its grants are never carried
+            // forward, even if a ticket is later used while the clock is still set to that day.
+            _usage.Backdated = true;
+            SaveUsageImmediateLocked(deferOnFailure: true);
         }
         else
         {
             // A ticket approved just before midnight must still run for its granted minutes after 00:00.
             foreach (var kv in carryGrants) _usage.UnlockGrants[kv.Key] = kv.Value;
-            var monoNow = _monotonicMs();
-            foreach (var kv in _usage.UnlockGrants.ToList())
-            {
-                _grantDeadlinesMono[kv.Key] = carriedDeadlines.TryGetValue(kv.Key, out var deadline)
-                    ? deadline
-                    : monoNow + (long)Math.Ceiling(Math.Max(0, (kv.Value - now).TotalMilliseconds));
-            }
+            InitializeGrantDeadlinesLocked(now, carriedDeadlines);
             if (carryGrants.Count > 0) SaveUsageImmediateLocked();
         }
         _blockStates.Clear();
         _pendingUnlocks.Clear();
+        _pendingAttemptIds.Clear();
         _pendingEligibleMono.Clear();
         _pendingExpiryMono.Clear();
         _negotiations.Clear();
@@ -1405,20 +1571,28 @@ public sealed class AnchorService
     /// </summary>
     public void FlushUsageIfDue(TimeSpan minimumInterval)
     {
-        DailyUsage snapshot;
-        long revision;
+        DailyUsage? snapshot = null;
+        long revision = 0;
+        var hasDeferred = Volatile.Read(ref _deferredUsagePending) != 0;
         lock (_sync)
         {
-            if (_usageSavedRevision >= _usageRevision) return;
+            if (_usageSavedRevision >= _usageRevision && !hasDeferred) return;
             var nowUtc = DateTime.UtcNow;
             if (nowUtc - _lastUsageFlushAttemptUtc < minimumInterval) return;
             _lastUsageFlushAttemptUtc = nowUtc;
-            snapshot = CloneUsage(_usage);
-            revision = _usageRevision;
+            if (_usageSavedRevision < _usageRevision)
+            {
+                snapshot = SnapshotCurrentUsageLocked();
+                revision = _usageRevision;
+            }
         }
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            try { WriteUsageSnapshot(snapshot, revision); }
+            try
+            {
+                if (snapshot is not null) WriteUsageSnapshot(snapshot, revision);
+                else FlushDeferredUsage();
+            }
             catch { /* keep dirty state; the next flush attempt retries */ }
         });
     }
@@ -1428,16 +1602,27 @@ public sealed class AnchorService
     {
         for (var attempt = 0; attempt < 3; attempt++)
         {
-            DailyUsage snapshot;
-            long revision;
+            DailyUsage? snapshot = null;
+            long revision = 0;
             lock (_sync)
             {
-                if (_usageSavedRevision >= _usageRevision) return;
-                snapshot = CloneUsage(_usage);
-                revision = _usageRevision;
+                if (_usageSavedRevision < _usageRevision)
+                {
+                    snapshot = SnapshotCurrentUsageLocked();
+                    revision = _usageRevision;
+                }
             }
-            WriteUsageSnapshot(snapshot, revision);
-            if (Volatile.Read(ref _usageRevision) == revision) return;
+            var currentOk = snapshot is null || WriteUsageSnapshot(snapshot, revision);
+            var deferredOk = FlushDeferredUsage();
+            if (currentOk && deferredOk)
+            {
+                lock (_sync)
+                {
+                    if (_usageSavedRevision >= _usageRevision
+                        && Volatile.Read(ref _deferredUsagePending) == 0) return;
+                }
+            }
+            Thread.Sleep(40 * (attempt + 1));
         }
     }
 
@@ -1448,10 +1633,10 @@ public sealed class AnchorService
     }
 
     /// <summary>Critical state (unlock grant, block count, rollover, a fresh day) is persisted immediately.</summary>
-    private void SaveUsageImmediateLocked()
+    private bool SaveUsageImmediateLocked(bool deferOnFailure = false)
     {
         var revision = ++_usageRevision;
-        var snapshot = CloneUsage(_usage);
+        var snapshot = SnapshotCurrentUsageLocked();
         lock (_usageWriteGate)
         {
             try
@@ -1459,39 +1644,97 @@ public sealed class AnchorService
                 if (!_store.SaveUsage(snapshot))
                 {
                     Interlocked.Exchange(ref _usageDirty, 1);
-                    return;
+                    if (deferOnFailure) QueueDeferredUsageLocked(snapshot);
+                    return false;
                 }
                 Volatile.Write(ref _usageSavedRevision, revision);
                 if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Keep the state dirty so exit/next flush retries; never let a disk failure stop blocking.
                 Interlocked.Exchange(ref _usageDirty, 1);
+                if (deferOnFailure) QueueDeferredUsageLocked(snapshot);
+                return false;
             }
         }
     }
 
-    private void WriteUsageSnapshot(DailyUsage snapshot, long revision)
+    private void QueueDeferredUsageLocked(DailyUsage snapshot)
+    {
+        _deferredUsageWrites.RemoveAll(u => string.Equals(u.Date, snapshot.Date, StringComparison.Ordinal));
+        _deferredUsageWrites.Add(CloneUsage(snapshot));
+        Interlocked.Exchange(ref _deferredUsagePending, 1);
+    }
+
+    private bool FlushDeferredUsageLocked()
+    {
+        if (_deferredUsageWrites.Count == 0)
+        {
+            Interlocked.Exchange(ref _deferredUsagePending, 0);
+            return true;
+        }
+        var pending = new List<DailyUsage>();
+        foreach (var usage in _deferredUsageWrites)
+        {
+            try
+            {
+                if (!_store.SaveUsage(usage)) pending.Add(usage);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                pending.Add(usage);
+            }
+        }
+        _deferredUsageWrites.Clear();
+        _deferredUsageWrites.AddRange(pending);
+        Interlocked.Exchange(ref _deferredUsagePending, pending.Count > 0 ? 1 : 0);
+        return pending.Count == 0;
+    }
+
+    private bool FlushDeferredUsage()
+    {
+        lock (_usageWriteGate) return FlushDeferredUsageLocked();
+    }
+
+    private bool WriteUsageSnapshot(DailyUsage snapshot, long revision)
     {
         lock (_usageWriteGate)
         {
-            if (revision <= Volatile.Read(ref _usageSavedRevision)) return;
+            if (revision <= Volatile.Read(ref _usageSavedRevision))
+            {
+                _ = FlushDeferredUsageLocked();
+                return true;
+            }
             try
             {
                 if (!_store.SaveUsage(snapshot))
                 {
                     Interlocked.Exchange(ref _usageDirty, 1);
-                    return;
+                    _ = FlushDeferredUsageLocked();
+                    return false;
                 }
                 Volatile.Write(ref _usageSavedRevision, revision);
                 if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+                _ = FlushDeferredUsageLocked();
+                return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 Interlocked.Exchange(ref _usageDirty, 1);
+                _ = FlushDeferredUsageLocked();
+                return false;
             }
         }
+    }
+
+    private DailyUsage SnapshotCurrentUsageLocked()
+    {
+        var snapshot = CloneUsage(_usage);
+        snapshot.UnlockGrantDeadlinesMono = new Dictionary<string, long>(_grantDeadlinesMono, StringComparer.Ordinal);
+        snapshot.MonotonicUptimeAtWrite = _monotonicMs();
+        return snapshot;
     }
 
     private static DailyUsage CloneUsage(DailyUsage usage)
@@ -1501,7 +1744,9 @@ public sealed class AnchorService
         clone.Date = usage.Date;
         clone.AppSeconds ??= new();
         clone.SiteSeconds ??= new();
+        clone.BrowserSiteSeconds ??= new();
         clone.UnlockGrants ??= new();
+        clone.UnlockGrantDeadlinesMono ??= new();
         clone.Unlocks ??= new();
         return clone;
     }

@@ -1,7 +1,7 @@
 ; 锚点 Anchor — Inno Setup 安装脚本（Windows x64，当前用户安装，无需管理员）
 #define MyAppName "锚点 Anchor"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.13.1"
+  #define MyAppVersion "0.14.0"
 #endif
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"
@@ -58,6 +58,7 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--minimized"; Description: "启�
 var
   RestartAfterSilent: Boolean;
   DataDirParam: String;
+  DataExitToken: String;
 
 function InitializeSetup(): Boolean;
 var
@@ -65,12 +66,15 @@ var
 begin
   RestartAfterSilent := False;
   DataDirParam := '';
+  DataExitToken := '';
   for I := 1 to ParamCount do
   begin
     if CompareText(ParamStr(I), '/ANCHORRESTART=1') = 0 then
       RestartAfterSilent := True;
     if Pos('/ANCHORDATADIR=', ParamStr(I)) = 1 then
       DataDirParam := Copy(ParamStr(I), 16, Length(ParamStr(I)));
+    if Pos('/ANCHOREXITTOKEN=', ParamStr(I)) = 1 then
+      DataExitToken := Copy(ParamStr(I), 18, Length(ParamStr(I)));
   end;
   Result := True;
 end;
@@ -116,6 +120,8 @@ begin
   Args := '--request-exit';
   if DataDirParam <> '' then
     Args := Args + ' --data-dir "' + DataDirParam + '"';
+  if DataExitToken <> '' then
+    Args := Args + ' --maintenance-token "' + DataExitToken + '"';
   if FileExists(ExpandConstant('{app}\Anchor.exe')) then
     Exec(ExpandConstant('{app}\Anchor.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   if WaitDefault then

@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 
 ```powershell
 # 静默安装到一个隔离目录（不创建图标）
-Start-Process dist\Anchor-Setup-0.13.1.exe -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\temp\AnchorInstallerTest','/NOICONS','/MERGETASKS=!desktopicon'
+Start-Process dist\Anchor-Setup-0.14.0.exe -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/DIR=C:\temp\AnchorInstallerTest','/NOICONS','/MERGETASKS=!desktopicon'
 # 卸载测试目录
 Start-Process C:\temp\AnchorInstallerTest\unins000.exe -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
 ```

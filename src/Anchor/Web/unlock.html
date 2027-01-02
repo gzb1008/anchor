@@ -266,22 +266,44 @@
     $('fatalMsg').textContent = message;
   }
 
+  function showTokenExpired() {
+    if (RETURN_URL) {
+      showFatal('解锁页面的验证已失效（锚点可能重启过）。正在返回原网站重新进入…');
+      setTimeout(function () { location.href = RETURN_URL; }, 1500);
+    } else {
+      showFatal('解锁页面的验证已失效（锚点可能重启过）。请关闭本页，回到原网站后重新进入解锁页。');
+    }
+  }
+
   function markExpiredIfNeeded(message) {
     if (/过期|失效|重新点|状态已经变化/.test(String(message || ''))) attemptExpiresAt = Date.now() - 1;
   }
 
   async function postJson(path, payload) {
-    var response = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Anchor-Page-Token': PAGE_TOKEN },
-      body: JSON.stringify(payload),
-      cache: 'no-store'
-    });
-    var text = await response.text();
-    var data;
-    try { data = JSON.parse(text); } catch (e) { throw new Error('本机服务返回了无法识别的内容'); }
-    if (!response.ok) throw new Error(data.error || ('请求失败（' + response.status + '）'));
-    return data;
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 150000);
+    try {
+      var response = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Anchor-Page-Token': PAGE_TOKEN },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      var text = await response.text();
+      var data = null;
+      try { data = JSON.parse(text); } catch (e) { data = null; }
+      if (!response.ok) {
+        var error = new Error((data && data.error) || ('请求失败（' + response.status + '）'));
+        error.code = (response.status === 401 || response.status === 403) ? 'token_invalid'
+          : ((data && data.errorCode) || 'http_error');
+        throw error;
+      }
+      if (data === null) throw new Error('本机服务返回了无法识别的内容');
+      return data;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   function showAiReply(reply) {
@@ -409,7 +431,8 @@
         if (!result.success) {
           var failMessage = result.error || '解锁没有成功，请再试一次。';
           $('error').textContent = failMessage;
-          markExpiredIfNeeded(failMessage);
+          if (result.errorCode === 'attempt_expired') attemptExpiresAt = Date.now() - 1;
+          else markExpiredIfNeeded(failMessage);
           return;
         }
         showSuccess(result);
@@ -420,13 +443,16 @@
       if (!reply.success) {
         var replyMessage = reply.error || '这次没有成功发送给 AI。';
         $('error').textContent = replyMessage;
-        markExpiredIfNeeded(replyMessage);
+        if (reply.errorCode === 'attempt_expired') attemptExpiresAt = Date.now() - 1;
+        else markExpiredIfNeeded(replyMessage);
         return;
       }
       $('reason').value = '';
       $('count').textContent = '0';
       $('error').textContent = '';
     } catch (err) {
+      if (err && err.code === 'token_invalid') { showTokenExpired(); return; }
+      if (err && err.code === 'attempt_expired') attemptExpiresAt = Date.now() - 1;
       $('error').textContent = (aiEnabled ? '协商请求失败：' : '解锁失败：') + err.message;
     } finally {
       busy = false;
@@ -446,12 +472,15 @@
       if (!result.success) {
         var acceptMessage = result.error || '接受报价没有成功。';
         $('error').textContent = acceptMessage;
-        markExpiredIfNeeded(acceptMessage);
+        if (result.errorCode === 'attempt_expired') attemptExpiresAt = Date.now() - 1;
+        else markExpiredIfNeeded(acceptMessage);
         return;
       }
       currentOffer = 0;
       showSuccess(result);
     } catch (err) {
+      if (err && err.code === 'token_invalid') { showTokenExpired(); return; }
+      if (err && err.code === 'attempt_expired') attemptExpiresAt = Date.now() - 1;
       $('error').textContent = '接受报价失败：' + err.message;
     } finally {
       busy = false;
@@ -505,6 +534,7 @@
       timer = setInterval(tick, 250);
       return true;
     } catch (err) {
+      if (err && err.code === 'token_invalid') { showTokenExpired(); return false; }
       showFatal('无法连接锚点主程序：' + err.message + '。请确认锚点正在运行，然后重试。');
       return false;
     }

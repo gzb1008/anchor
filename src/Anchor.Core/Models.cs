@@ -54,6 +54,8 @@ public sealed class AiJudgeConfig
     public int TimeoutSeconds { get; set; } = 20;
     /// <summary>When the judge is unreachable or answers garbage: true = let the written reason through (still costs a ticket), false = keep blocking.</summary>
     public bool AllowWhenUnavailable { get; set; }
+    /// <summary>Fixed smaller fallback offer when AI review is unavailable and fallback is enabled (1–30 minutes).</summary>
+    public int FallbackUnlockMinutes { get; set; } = 10;
     /// <summary>Maximum number of user messages in one negotiation before only accepting the latest offer or giving up remains.</summary>
     public int MaxRounds { get; set; } = 5;
 }
@@ -183,6 +185,12 @@ public sealed class DailyUsage
     public Dictionary<string, DateTime> UnlockGrants { get; set; } = new();
     public List<UnlockRecord> Unlocks { get; set; } = new();
     public int BlocksToday { get; set; }
+    /// <summary>This day's file was entered by moving the clock backwards; grants may not be carried forward from it.</summary>
+    public bool Backdated { get; set; }
+    /// <summary>Absolute monotonic deadlines for the grants in this file, valid while the same boot period is detected.</summary>
+    public Dictionary<string, long> UnlockGrantDeadlinesMono { get; set; } = new();
+    /// <summary>System uptime when this snapshot was written; used to decide whether persisted monotonic deadlines are comparable.</summary>
+    public long MonotonicUptimeAtWrite { get; set; }
 }
 
 public enum DecisionCode
@@ -267,6 +275,7 @@ public sealed class UnlockCompleteResult
 {
     public bool Success { get; init; }
     public string? Error { get; init; }
+    public string ErrorCode { get; init; } = "";
     public string Target { get; init; } = "";
     public DateTime UnlockUntil { get; init; }
     public int DurationMinutes { get; init; }
@@ -283,6 +292,7 @@ public sealed class NegotiationReply
 {
     public bool Success { get; init; }
     public string? Error { get; init; }
+    public string ErrorCode { get; init; } = "";
     public string Target { get; init; } = "";
     public bool AiEnabled { get; init; }
     /// <summary>Number of completed user→AI exchanges in this negotiation (only valid AI replies count).</summary>

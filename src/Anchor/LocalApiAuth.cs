@@ -183,6 +183,8 @@ public sealed class LocalApiAuth
         headers.TryGetValue("X-Anchor-Timestamp", out var timestamp);
         headers.TryGetValue("X-Anchor-Nonce", out var nonce);
         headers.TryGetValue("X-Anchor-Signature", out var signature);
+        headers.TryGetValue("X-Anchor-Install-Id", out var installIdHeader);
+        var installId = (installIdHeader ?? "").Trim();
         if (string.IsNullOrEmpty(clientId) || string.IsNullOrEmpty(timestamp) || string.IsNullOrEmpty(nonce) || string.IsNullOrEmpty(signature))
         {
             error = "pairing_required";
@@ -203,6 +205,11 @@ public sealed class LocalApiAuth
             return false;
         }
         if (!IsValidId(clientId) || !IsValidToken(nonce) || !IsValidToken(signature, 32, 64))
+        {
+            error = "pairing_required";
+            return false;
+        }
+        if (installId.Length > 0 && !IsValidToken(installId, 8, 64))
         {
             error = "pairing_required";
             return false;
@@ -234,6 +241,21 @@ public sealed class LocalApiAuth
                 error = "pairing_required";
                 return false;
             }
+            if (client.InstallId.Length > 0
+                && !string.Equals(client.InstallId, installId, StringComparison.Ordinal))
+            {
+                // A pairing string is bound to the first browser profile that authenticates with
+                // it. Copying the same string into another browser profile is rejected; generate
+                // a separate invite for the new browser.
+                error = "pairing_required";
+                return false;
+            }
+            var boundInstallId = false;
+            if (client.InstallId.Length == 0 && installId.Length > 0)
+            {
+                client.InstallId = installId;
+                boundInstallId = true;
+            }
             _usedNonces[nonceKey] = now.AddSeconds(NonceLifetimeSeconds);
             if (_usedNonces.Count > 4096)
             {
@@ -242,7 +264,7 @@ public sealed class LocalApiAuth
             }
             client.LastSeenUtc = now;
             if (firstSeen) client.PendingUntilUtc = default;
-            if (firstSeen || (now - _lastSavedUtc).TotalSeconds >= 30) SaveLocked();
+            if (firstSeen || boundInstallId || (now - _lastSavedUtc).TotalSeconds >= 30) SaveLocked();
             context = new LocalApiAuthContext { ClientId = client.Id, Secret = client.Secret, Nonce = nonce };
             return true;
         }
@@ -383,6 +405,7 @@ public sealed class LocalApiAuth
                         {
                             Id = record.Id, Name = SanitizeName(record.Name), Secret = "",
                             SecretProtected = record.SecretProtected, Unreadable = true,
+                            InstallId = record.InstallId ?? "",
                             CreatedUtc = record.CreatedUtc.ToUniversalTime(),
                             LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
                             PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
@@ -393,6 +416,7 @@ public sealed class LocalApiAuth
                     {
                         Id = record.Id, Name = SanitizeName(record.Name), Secret = secret,
                         SecretProtected = record.SecretProtected,
+                        InstallId = record.InstallId ?? "",
                         CreatedUtc = record.CreatedUtc.ToUniversalTime(),
                         LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
                         PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
@@ -407,6 +431,7 @@ public sealed class LocalApiAuth
                     {
                         Id = record.Id, Name = SanitizeName(record.Name), Secret = "",
                         SecretProtected = record.SecretProtected, Unreadable = true,
+                        InstallId = record.InstallId ?? "",
                         CreatedUtc = record.CreatedUtc.ToUniversalTime(),
                         LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
                         PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
@@ -448,6 +473,7 @@ public sealed class LocalApiAuth
                     .Select(c => new ClientRecord
                 {
                     Id = c.Id, Name = c.Name, SecretProtected = c.SecretProtected,
+                    InstallId = c.InstallId,
                     CreatedUtc = c.CreatedUtc, LastSeenUtc = c.LastSeenUtc,
                     PendingUntilUtc = c.PendingUntilUtc,
                 }).ToList(),
@@ -499,6 +525,7 @@ public sealed class LocalApiAuth
         [JsonIgnore]
         public string Secret { get; set; } = "";
         public string SecretProtected { get; set; } = "";
+        public string InstallId { get; set; } = "";
         public DateTime CreatedUtc { get; set; }
         public DateTime LastSeenUtc { get; set; }
         public DateTime PendingUntilUtc { get; set; }

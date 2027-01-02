@@ -24,6 +24,7 @@ public sealed class ForegroundGuard : IDisposable
     private DateTime _overlayGraceUntilUtc = DateTime.MinValue;
     private DateTime _lastErrorLogUtc = DateTime.MinValue;
     private int _suppressedErrorLogs;
+    private string _carryProcess = "";
 
     public ForegroundGuard(AnchorService service, OverlayWindow overlay, App app)
     {
@@ -47,7 +48,8 @@ public sealed class ForegroundGuard : IDisposable
         {
             var now = DateTime.Now;
             _service.ApplyPendingRelaxationIfDue();
-            var elapsed = Math.Clamp((now - _lastTick).TotalSeconds, 0, 1.5);
+            _app.ProcessPendingExit();
+            var elapsed = Math.Clamp((now - _lastTick).TotalSeconds, 0, 10);
             _lastTick = now;
             // Usage increments are snapshotted off the UI thread at most once every two seconds.
             _service.FlushUsageIfDue(TimeSpan.FromSeconds(2));
@@ -60,13 +62,31 @@ public sealed class ForegroundGuard : IDisposable
             _service.NoteForegroundProcess(info.ProcessName);
             // Our own dashboard / overlay is never counted or judged as a blocked app. Compare the
             // actual process id, not the file name: any unrelated program can be named Anchor.exe.
-            if (info.Pid == Environment.ProcessId) return;
+            if (info.Pid == Environment.ProcessId)
+            {
+                _carry = 0;
+                _carryProcess = "";
+                return;
+            }
+
+            var effectiveProcess = AppProcessInheritance.ResolveEffectiveProcess(
+                _service.Config, info.ProcessName,
+                () => ProcessTreeInspector.GetAncestorProcessNames(info.Pid));
+            if (!string.Equals(_carryProcess, effectiveProcess, StringComparison.OrdinalIgnoreCase))
+            {
+                _carry = 0; // never carry a previous application's fractional second into this one
+                _carryProcess = effectiveProcess;
+            }
 
             var idleSeconds = ForegroundInspector.GetIdleSeconds();
             var idleThreshold = _service.ProcessIdleThresholdSeconds;
             // GetLastInputInfo only sees mouse/keyboard. While a gamepad is being used, keep counting.
             var gamepadActive = idleSeconds >= idleThreshold && GamepadInspector.IsActive();
-            var idle = ActivityState.IsIdle(idleSeconds, idleThreshold, gamepadActive);
+            // A focused browser tab playing audible media also keeps the desktop clock running, so
+            // browser AppSeconds and the extension's SiteSeconds use the same wall of truth.
+            var mediaActive = _service.IsMediaActiveForProcess(info.ProcessName)
+                              || _service.IsMediaActiveForProcess(effectiveProcess);
+            var idle = ActivityState.IsIdle(idleSeconds, idleThreshold, gamepadActive || mediaActive);
             var whole = 0;
             if (!idle)
             {
@@ -85,9 +105,6 @@ public sealed class ForegroundGuard : IDisposable
             // A child launched by a configured launcher (for example a game started by Steam)
             // inherits the nearest enabled ancestor app rule. Direct enabled rules win, and usage,
             // limits, categories and unlock targets follow the effective launcher process.
-            var effectiveProcess = AppProcessInheritance.ResolveEffectiveProcess(
-                _service.Config, info.ProcessName,
-                () => ProcessTreeInspector.GetAncestorProcessNames(info.Pid));
             var decision = _service.RecordAppTick(effectiveProcess, whole);
             if (!decision.Allowed)
             {

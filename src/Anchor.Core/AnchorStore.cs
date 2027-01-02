@@ -64,6 +64,7 @@ public sealed class AnchorStore
     private string? _unreadableApiKeyToken;
     private bool _apiKeyMigrated;
     private readonly HashSet<string> _usageWriteBlocked = new(StringComparer.Ordinal);
+    private readonly object _usageBlockSync = new();
 
     /// <summary>True when a stored ciphertext could not be decrypted with the current Windows user.</summary>
     public bool ApiKeyUnavailable => _apiKeyUnreadable;
@@ -196,7 +197,8 @@ public sealed class AnchorStore
     }
 
     /// <summary>Persists a delayed loosening change. The snapshot carries the API key only as DPAPI ciphertext.</summary>
-    public void SavePendingConfigChange(AnchorConfig candidate, DateTime effectiveAtUtc)
+    public void SavePendingConfigChange(AnchorConfig candidate, DateTime effectiveAtUtc,
+        long monotonicDeadlineMs = 0, long monotonicUptimeAtWrite = 0)
     {
         if (_configWriteBlocked)
             throw new IOException("配置文件暂时无法读取；为避免覆盖原文件，本次运行暂停保存设置。请关闭占用程序后重启锚点。");
@@ -204,11 +206,13 @@ public sealed class AnchorStore
         {
             EffectiveAtUtc = effectiveAtUtc.ToUniversalTime(),
             ConfigJson = SerializeConfigForStorage(candidate),
+            MonotonicDeadlineMs = monotonicDeadlineMs,
+            MonotonicUptimeAtWrite = monotonicUptimeAtWrite,
         };
         WriteAtomic(Paths.PendingConfigFile, JsonSerializer.Serialize(file, JsonOptions));
     }
 
-    public (AnchorConfig Config, DateTime EffectiveAtUtc)? LoadPendingConfigChange()
+    public (AnchorConfig Config, DateTime EffectiveAtUtc, long MonotonicDeadlineMs, long MonotonicUptimeAtWrite)? LoadPendingConfigChange()
     {
         try
         {
@@ -217,7 +221,7 @@ public sealed class AnchorStore
             var file = JsonSerializer.Deserialize<PendingConfigFile>(raw, JsonOptions);
             if (file is null || file.Applied || string.IsNullOrWhiteSpace(file.ConfigJson)) return null;
             var parsed = ParseConfig(file.ConfigJson);
-            return (parsed.Config, file.EffectiveAtUtc.ToUniversalTime());
+            return (parsed.Config, file.EffectiveAtUtc.ToUniversalTime(), file.MonotonicDeadlineMs, file.MonotonicUptimeAtWrite);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -299,7 +303,7 @@ public sealed class AnchorStore
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Do not turn a transient lock into empty usage and then overwrite the original file.
-            _usageWriteBlocked.Add(date);
+            lock (_usageBlockSync) _usageWriteBlocked.Add(date);
             if (File.Exists(backupPath) && TryLoadUsageFile(backupPath, date, out var restored))
             {
                 LastLoadWarning = $"用量文件暂时无法读取（可能被其他程序占用），已使用最近可用副本；本次运行不会覆盖原文件，请关闭占用程序后重启锚点。";
@@ -331,17 +335,27 @@ public sealed class AnchorStore
 
     public bool SaveUsage(DailyUsage usage)
     {
-        if (_usageWriteBlocked.Contains(usage.Date))
+        bool writeBlocked;
+        lock (_usageBlockSync) writeBlocked = _usageWriteBlocked.Contains(usage.Date);
+        if (writeBlocked)
         {
             // A read error at startup must not permanently suppress writes for the rest of the day.
             // Keep refusing only while the existing main file is still unreadable.
             var path = Paths.UsageFile(usage.Date);
             if (File.Exists(path))
             {
-                try { _ = ReadAllTextWithRetry(path); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+                try
+                {
+                    // A readable but corrupt/partial file is still not safe to overwrite with an old
+                    // in-memory snapshot. Require valid JSON with the expected usage shape first.
+                    _ = ParseUsage(ReadAllTextWithRetry(path), usage.Date);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+                {
+                    return false;
+                }
             }
-            _usageWriteBlocked.Remove(usage.Date);
+            lock (_usageBlockSync) _usageWriteBlocked.Remove(usage.Date);
         }
         var json = JsonSerializer.Serialize(usage, JsonOptions);
         try { WriteAtomic(Paths.UsageFile(usage.Date), json); }
@@ -466,6 +480,7 @@ public sealed class AnchorStore
         if (string.IsNullOrWhiteSpace(config.Ai.Model)) config.Ai.Model = AiJudgeConfig.DefaultModel;
         var storedKey = config.Ai.ApiKey ?? "";
         config.Ai.ApiKey = storedKey;
+        config.Ai.FallbackUnlockMinutes = Math.Clamp(config.Ai.FallbackUnlockMinutes, 1, 30);
         config.Ai.TimeoutSeconds = Math.Clamp(config.Ai.TimeoutSeconds, 1, 120);
         config.Ai.MaxRounds = Math.Clamp(config.Ai.MaxRounds, 1, 10);
         config.NightLock ??= new NightLockConfig();
@@ -536,6 +551,7 @@ public sealed class AnchorStore
         usage.SiteSeconds ??= new();
         usage.BrowserSiteSeconds ??= new();
         usage.UnlockGrants ??= new();
+        usage.UnlockGrantDeadlinesMono ??= new();
         usage.Unlocks ??= new();
         usage.Date = date;
         return usage;
@@ -609,6 +625,8 @@ public sealed class AnchorStore
     {
         public DateTime EffectiveAtUtc { get; set; }
         public string ConfigJson { get; set; } = "";
+        public long MonotonicDeadlineMs { get; set; }
+        public long MonotonicUptimeAtWrite { get; set; }
         public bool Applied { get; set; }
     }
 
