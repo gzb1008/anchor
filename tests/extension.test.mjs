@@ -95,7 +95,7 @@ async function startServer() {
         return;
       }
       if (req.method === 'GET' && req.url === '/api/health') {
-        sendJson(200, { ok: true, version: '0.12.0', ticketsRemaining: 2 });
+        sendJson(200, { ok: true, version: '0.12.1', ticketsRemaining: 2 });
         return;
       }
       const protectedPath = req.url === '/api/rules' || req.url === '/api/site/heartbeat' || req.url === '/api/unlock/page';

@@ -1,4 +1,4 @@
-# v0.12.0 人工验收清单
+# v0.12.1 人工验收清单
 
 这份清单只针对自动化测试覆盖不到、或需要真实桌面/浏览器/启动器才能确认的部分。自动化测试与本地 mock E2E 见 `README.md` 的「测试与验证」和 `scripts/e2e-local.ps1`。**不要用真实用量、解锁理由或真实 API Key 做界面/模型试验；优先使用隔离数据目录和合成规则。**
 
@@ -7,11 +7,11 @@
 1. 退出锚点后备份 `%LOCALAPPDATA%\Anchor`（或 `--data-dir` 指定目录）到隔离位置。
 2. 确认旧版本是否留下 `updates\backup-v*\config.json`、升级时保留的旧安装目录 `%LOCALAPPDATA%\Programs\Anchor\data\config.json`，或旧版生成的 `config.corrupt-*.json`。旧版本可能在这些文件里以明文保存 `Ai.ApiKey`。在确认新版本可回滚后，删除这些旧备份/损坏副本，或手动编辑其中的 `config.json`，把 `Ai` 下的 `ApiKey` 清空（不要把旧备份上传或发给他人）。v0.12 起新生成的更新备份与 corrupt 诊断副本不会包含 Key。
 3. 升级完成后，如果之前使用过云端 AI，建议到 AI 服务商控制台**重置一次 API Key**，再填回新版本；旧版本曾经把明文写到磁盘。
-4. 升级到 v0.12.0 后检查 `config.json`：`Ai.ApiKey` 应为 `dpapi:v1:…`，不应出现旧的关键字面值；`config.last-good.json` 同样；`pairing.json` 中的 `SecretProtected` 也应是 `dpapi:v1:…`。
+4. 升级到 v0.12.1 后检查 `config.json`：`Ai.ApiKey` 应为 `dpapi:v1:…`，不应出现旧的关键字面值；`config.last-good.json` 同样；`pairing.json` 中的 `SecretProtected` 也应是 `dpapi:v1:…`。
 
 ## 1. 浏览器扩展配对与撤销
 
-前置：浏览器里加载的是 `extension/` 里 v0.12.0 的代码（在扩展管理页点一次「重新加载」）。
+前置：浏览器里加载的是 `extension/` 里 v0.12.1 的代码（在扩展管理页点一次「重新加载」）。
 
 1. 桌面端「设置 → 本机接口与浏览器配对」应显示尚未配对，按钮可点；总览应提示还没有配对浏览器扩展。
 2. 点「生成配对码」，记下 6 位数字（2 分钟有效，只能成功一次）。
