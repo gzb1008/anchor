@@ -3,6 +3,7 @@ using System.Threading;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using System.Diagnostics;
 using Anchor.Core;
 using Drawing = System.Drawing;
 using WF = System.Windows.Forms;
@@ -20,14 +21,17 @@ public partial class App : Application
     private Mutex? _instanceMutex;
     private const string ShowEventName = @"Local\Anchor.Desktop.Show";
     private const string ExitEventName = @"Local\Anchor.Desktop.Exit";
+    private const string InstanceRegistryDirName = "instances";
     private string _showEventName = ShowEventName;
     private string _exitEventName = ExitEventName;
+    private string? _instanceMutexName;
     private EventWaitHandle? _showEvent;
     private EventWaitHandle? _exitEvent;
     private WF.ToolStripMenuItem? _cancelExitMenuItem;
     private DateTime? _exitScheduledAtUtc;
     private string? _maintenanceToken;
     private DateTime _maintenanceTokenExpiresUtc = DateTime.MinValue;
+    private string? _instanceFile;
     private Thread? _showListener;
     private volatile bool _stopShowListener;
     private ReminderToastWindow? _reminderToast;
@@ -58,6 +62,7 @@ public partial class App : Application
         string? dataDirArg = null;
         string? tourDirArg = null;
         string? maintenanceTokenArg = null;
+        string? exitEventArg = null;
         var allowDemoData = false;
         for (var i = 0; i < e.Args.Length; i++)
         {
@@ -77,6 +82,14 @@ public partial class App : Application
                      && i + 1 < e.Args.Length)
             {
                 maintenanceTokenArg = e.Args[i + 1];
+            }
+            else if (e.Args[i].Equals("--exit-event", StringComparison.OrdinalIgnoreCase)
+                     && i + 1 < e.Args.Length)
+            {
+                var candidate = e.Args[i + 1];
+                if (candidate.StartsWith(ExitEventName + ".", StringComparison.Ordinal)
+                    && candidate.IndexOfAny(new[] { '\0', '\r', '\n', '"' }) < 0)
+                    exitEventArg = candidate;
             }
         }
         var requestExit = e.Args.Any(arg => arg.Equals("--request-exit", StringComparison.OrdinalIgnoreCase));
@@ -126,8 +139,11 @@ public partial class App : Application
         if (string.IsNullOrWhiteSpace(mutexDataDir))
         {
             var envDataDir = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
-            if (!string.IsNullOrWhiteSpace(envDataDir) && Path.IsPathFullyQualified(envDataDir))
-                mutexDataDir = Path.GetFullPath(envDataDir);
+            if (!string.IsNullOrWhiteSpace(envDataDir))
+            {
+                try { mutexDataDir = Path.GetFullPath(envDataDir); }
+                catch { mutexDataDir = null; }
+            }
         }
         if (mutexDataDir is not null && !tourRequested)
         {
@@ -150,8 +166,13 @@ public partial class App : Application
             if (string.IsNullOrWhiteSpace(exitDir))
             {
                 var envDir = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
-                if (!string.IsNullOrWhiteSpace(envDir) && Path.IsPathFullyQualified(envDir)) exitDir = envDir;
+                if (!string.IsNullOrWhiteSpace(envDir))
+                {
+                    try { exitDir = Path.GetFullPath(envDir); }
+                    catch { exitDir = null; }
+                }
             }
+            var explicitExitDir = exitDir;
             if (string.IsNullOrWhiteSpace(exitDir))
             {
                 var local = AnchorPaths.LocalAppDataRoot;
@@ -161,6 +182,13 @@ public partial class App : Application
                     : File.Exists(Path.Combine(portable, "config.json")) ? portable : local;
             }
             var requestPath = Path.Combine(exitDir, "maintenance-request.json");
+            if (exitEventArg is not null && explicitExitDir is not null && !Directory.Exists(explicitExitDir))
+            {
+                // A stale registration points at a data directory that no longer exists. Do not
+                // recreate it just to leave a request behind.
+                Shutdown(0);
+                return;
+            }
             var wroteRequest = false;
             try
             {
@@ -171,7 +199,13 @@ public partial class App : Application
                     atUtc = DateTime.UtcNow,
                 }));
                 wroteRequest = true;
-                using var exit = EventWaitHandle.OpenExisting(_exitEventName);
+                // Registered custom-data instances publish their exact exit event. The helper still
+                // needs the instance's own data directory for the request file, so ignore an event
+                // name that arrived without one.
+                var targetEvent = exitEventArg is not null && explicitExitDir is not null
+                    ? exitEventArg
+                    : _exitEventName;
+                using var exit = EventWaitHandle.OpenExisting(targetEvent);
                 exit.Set();
             }
             catch
@@ -183,9 +217,10 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
-        _instanceMutex = new Mutex(true,
-            tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton" + instanceSuffix,
-            out var createdNew);
+        var mutexName = tourRequested
+            ? @"Local\Anchor.Desktop.Singleton.Tour"
+            : @"Local\Anchor.Desktop.Singleton" + instanceSuffix;
+        _instanceMutex = new Mutex(true, mutexName, out var createdNew);
         if (!createdNew)
         {
             _instanceMutex.Dispose();
@@ -199,6 +234,7 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
+        _instanceMutexName = mutexName;
 
         try
         {
@@ -212,7 +248,7 @@ public partial class App : Application
             // banner or queue tour setup changes.
             Service = AnchorService.CreateDefault(relaxationCooldown: tourRequested ? TimeSpan.Zero : null);
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.14.0 starting ----");
+            AppLog.Write("---- Anchor 0.14.1 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
             try
             {
@@ -220,6 +256,7 @@ public partial class App : Application
                 if (File.Exists(staleRequest)) File.Delete(staleRequest);
             }
             catch { /* a stale maintenance request must not prevent startup */ }
+            if (_tourDir is null && instanceSuffix.Length > 0) RegisterInstance();
 
             if (Service.Config.AutoStart)
             {
@@ -519,6 +556,8 @@ public partial class App : Application
         try { _showListener?.Join(300); } catch { /* ignore */ }
         try { _showEvent?.Dispose(); } catch { /* ignore */ }
         try { _exitEvent?.Dispose(); } catch { /* ignore */ }
+        try { if (_instanceFile is not null) File.Delete(_instanceFile); } catch { /* best effort */ }
+        _instanceFile = null;
         _showEvent = null;
         _exitEvent = null;
         _showListener = null;
@@ -533,6 +572,80 @@ public partial class App : Application
         }
         catch { /* the process is exiting anyway */ }
         base.OnExit(e);
+    }
+
+    /// <summary>
+    /// Registers a custom --data-dir / ANCHOR_DATA_DIR instance in a fixed per-user folder so the
+    /// installer/uninstaller can find and ask it to exit. Default instances are discovered through
+    /// their well-known mutex and are not registered. The file contains only process-local identifiers
+    /// (event, mutex, data directory, executable and pid); no pairing or AI secrets are written.
+    /// </summary>
+    private void RegisterInstance()
+    {
+        if (_instanceMutexName is null || Service is null) return;
+        try
+        {
+            var directory = Path.Combine(AnchorPaths.LocalAppDataRoot, InstanceRegistryDirName);
+            Directory.CreateDirectory(directory);
+            var processPath = Environment.ProcessPath
+                              ?? Path.Combine(AppContext.BaseDirectory, "Anchor.exe");
+            var lines = new[]
+            {
+                "version=1",
+                "pid=" + Environment.ProcessId,
+                "event=" + _exitEventName,
+                "mutex=" + _instanceMutexName,
+                "dataDir=" + Service.RootDir,
+                "exe=" + processPath,
+            };
+            if (lines.Any(line => line.IndexOfAny(new[] { '\r', '\n' }) >= 0))
+                throw new InvalidOperationException("instance registry value contains a line break");
+            var path = Path.Combine(directory, "pid-" + Environment.ProcessId + ".txt");
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(temp, string.Join("\n", lines) + "\n",
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.Move(temp, path, overwrite: true);
+            _instanceFile = path;
+            PruneStaleInstanceFiles(directory, path);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("instance registry write failed: " + ex.Message);
+        }
+    }
+
+    private static void PruneStaleInstanceFiles(string directory, string currentFile)
+    {
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "pid-*.txt"))
+            {
+                if (string.Equals(file, currentFile, StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var name = Path.GetFileNameWithoutExtension(file);
+                    if (!name.StartsWith("pid-", StringComparison.OrdinalIgnoreCase)
+                        || !int.TryParse(name.AsSpan(4), out var pid)
+                        || pid == Environment.ProcessId)
+                        continue;
+                    var alive = true;
+                    try
+                    {
+                        using var process = Process.GetProcessById(pid);
+                        alive = !process.HasExited;
+                    }
+                    catch (ArgumentException) { alive = false; }
+                    catch (InvalidOperationException) { alive = false; }
+                    catch { /* cannot prove it is stale; keep the registration */ }
+                    if (!alive) File.Delete(file);
+                }
+                catch { /* a later start or the installer will skip stale entries */ }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("instance registry cleanup failed: " + ex.Message);
+        }
     }
 
     /// <summary>
@@ -580,7 +693,8 @@ public partial class App : Application
                         if (signaled == 1)
                         {
                             Dispatcher.BeginInvoke(new Action(HandleMaintenanceExitRequest));
-                            break;
+                            // Keep listening after the request: the user may decline (or an invalid
+                            // token request may be shown), and the installer/uninstaller can ask again.
                         }
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
