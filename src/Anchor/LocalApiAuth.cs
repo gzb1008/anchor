@@ -13,9 +13,13 @@ public sealed class LocalApiAuthContext
     public string Nonce { get; init; } = "";
 }
 
-public sealed class PairingCodeInfo
+public sealed class PairingInviteInfo
 {
-    public string Code { get; init; } = "";
+    /// <summary>The complete desktop-generated pairing string to paste into the extension popup.</summary>
+    public string Invite { get; init; } = "";
+    public string ClientId { get; init; } = "";
+    /// <summary>Present for tests and diagnostics; the desktop UI only displays Invite.</summary>
+    public string Secret { get; init; } = "";
     public DateTime ExpiresUtc { get; init; }
 }
 
@@ -25,27 +29,37 @@ public sealed class PairingClientInfo
     public string Name { get; init; } = "";
     public DateTime CreatedUtc { get; init; }
     public DateTime LastSeenUtc { get; init; }
+    public DateTime PendingUntilUtc { get; init; }
+    public bool Pending => LastSeenUtc == default && PendingUntilUtc != default;
+    public bool Unreadable { get; init; }
+
+    public bool IsPendingExpired(DateTime nowUtc) => LastSeenUtc == default && PendingUntilUtc <= nowUtc;
 
     public string Display
     {
         get
         {
-            var seen = LastSeenUtc == default ? "尚未连接" : "最近连接 " + LastSeenUtc.ToLocalTime().ToString("MM-dd HH:mm");
+            if (Unreadable)
+                return $"{Name} · 密钥无法在当前用户下解密（原记录已保留，可撤销后重新配对）";
+            if (LastSeenUtc == default)
+                return $"{Name} · 等待导入配对串（有效至 {PendingUntilUtc.ToLocalTime():HH:mm}）";
+            var seen = "最近连接 " + LastSeenUtc.ToLocalTime().ToString("MM-dd HH:mm");
             return $"{Name} · 配对于 {CreatedUtc.ToLocalTime():MM-dd HH:mm} · {seen}";
         }
     }
 }
 
 /// <summary>
-/// Pairing-code enrollment and HMAC request/replay checks for the loopback API. The browser
-/// extension gets a per-profile random secret after presenting a short-lived code; each request
-/// is signed with HMAC-SHA256, and responses are signed too so a port squatter cannot impersonate
-/// Anchor. The pairing secret is stored in pairing.json only as DPAPI ciphertext.
+/// Pairing-invite enrollment and HMAC request/replay checks for the loopback API. The desktop
+/// generates the per-profile client id and secret and shows them as a one-time pairing string;
+/// the extension only imports that string locally. The secret is never uploaded over HTTP, so a
+/// port squatter cannot learn it during pairing. Each request is signed with HMAC-SHA256, and
+/// responses are signed too. The secret is stored in pairing.json only as DPAPI ciphertext.
 /// </summary>
 public sealed class LocalApiAuth
 {
-    public const int PairingCodeLifetimeSeconds = 120;
-    public const int MaxPairingAttempts = 5;
+    public const int PairingInviteLifetimeSeconds = 120;
+    public const string PairingInvitePrefix = "ANCHORPAIR1.";
     public const int ClockSkewSeconds = 120;
     public const int NonceLifetimeSeconds = 300;
     public const int PageTokenLifetimeSeconds = 30 * 60;
@@ -64,7 +78,6 @@ public sealed class LocalApiAuth
     private readonly List<ClientRecord> _clients = new();
     private readonly Dictionary<string, DateTime> _usedNonces = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PageTokenState> _pageTokens = new(StringComparer.Ordinal);
-    private PairingCodeState? _pairingCode;
     private DateTime _lastSavedUtc;
     private bool _writeBlocked;
 
@@ -80,27 +93,47 @@ public sealed class LocalApiAuth
         Load();
     }
 
-    public PairingCodeInfo CreatePairingCode()
+    public bool TryCreatePairingInvite(out PairingInviteInfo? invite, out string error)
     {
+        invite = null;
+        error = "";
         lock (_sync)
         {
-            var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
-            var expires = _utcNow().ToUniversalTime().AddSeconds(PairingCodeLifetimeSeconds);
-            _pairingCode = new PairingCodeState { Code = code, ExpiresUtc = expires, FailedAttempts = 0 };
-            return new PairingCodeInfo { Code = code, ExpiresUtc = expires };
-        }
-    }
-
-    /// <summary>Returns the active in-memory pairing code's expiry, for a UI countdown.</summary>
-    public DateTime? CurrentCodeExpiresUtc
-    {
-        get
-        {
-            lock (_sync)
+            if (_writeBlocked)
             {
-                if (_pairingCode is null || _pairingCode.ExpiresUtc <= _utcNow()) return null;
-                return _pairingCode.ExpiresUtc;
+                error = "配对文件暂时不可用；为保护原文件，本次运行不会覆盖它，请重启锚点后重试。";
+                return false;
             }
+            var now = _utcNow().ToUniversalTime();
+            string id;
+            do { id = "client-" + LocalApiProtocol.RandomToken(16); }
+            while (_clients.Any(c => string.Equals(c.Id, id, StringComparison.Ordinal)));
+            var secret = LocalApiProtocol.RandomToken(32);
+            var record = new ClientRecord
+            {
+                Id = id,
+                Name = "浏览器扩展",
+                Secret = secret,
+                SecretProtected = DpapiSecretProtector.Protect(secret),
+                CreatedUtc = now,
+                LastSeenUtc = default,
+                PendingUntilUtc = now.AddSeconds(PairingInviteLifetimeSeconds),
+            };
+            _clients.Add(record);
+            if (!SaveLocked())
+            {
+                _clients.Remove(record);
+                error = "配对信息保存失败，请确认数据目录可写后重试。";
+                return false;
+            }
+            invite = new PairingInviteInfo
+            {
+                Invite = PairingInvitePrefix + id + "." + secret,
+                ClientId = id,
+                Secret = secret,
+                ExpiresUtc = record.PendingUntilUtc,
+            };
+            return true;
         }
     }
 
@@ -109,10 +142,12 @@ public sealed class LocalApiAuth
         lock (_sync)
         {
             return _clients
+                .Where(c => !(c.LastSeenUtc == default && c.PendingUntilUtc <= _utcNow().ToUniversalTime()))
                 .OrderBy(c => c.CreatedUtc)
                 .Select(c => new PairingClientInfo
                 {
                     Id = c.Id, Name = c.Name, CreatedUtc = c.CreatedUtc, LastSeenUtc = c.LastSeenUtc,
+                    PendingUntilUtc = c.PendingUntilUtc, Unreadable = c.Unreadable,
                 })
                 .ToList();
         }
@@ -134,92 +169,6 @@ public sealed class LocalApiAuth
                 _usedNonces.Remove(key);
             foreach (var key in _pageTokens.Where(p => string.Equals(p.Value.ClientId, clientId, StringComparison.Ordinal)).Select(p => p.Key).ToList())
                 _pageTokens.Remove(key);
-            return true;
-        }
-    }
-
-    public bool TryPair(string? code, string? clientId, string? secret, string? name, out PairingClientInfo? client, out string error)
-    {
-        client = null;
-        error = "";
-        lock (_sync)
-        {
-            if (_writeBlocked)
-            {
-                error = "配对文件暂时不可用；为保护原文件，本次运行不会覆盖它，请重启锚点后重试。";
-                return false;
-            }
-            var now = _utcNow().ToUniversalTime();
-            if (_pairingCode is null || _pairingCode.ExpiresUtc <= now)
-            {
-                _pairingCode = null;
-                error = "配对码已过期，请在锚点设置页重新生成。";
-                return false;
-            }
-            if (_pairingCode.FailedAttempts >= MaxPairingAttempts)
-            {
-                _pairingCode = null;
-                error = "配对码尝试次数过多，请在锚点设置页重新生成。";
-                return false;
-            }
-            if (string.IsNullOrWhiteSpace(code) || code.Length != 6 || code.Any(c => c is < '0' or > '9')
-                || !LocalApiProtocol.FixedTimeEquals(code, _pairingCode.Code))
-            {
-                _pairingCode.FailedAttempts++;
-                error = "配对码不正确或已失效，请在锚点设置页确认后重试。";
-                return false;
-            }
-            if (!IsValidId(clientId))
-            {
-                error = "浏览器标识无效。";
-                return false;
-            }
-            if (!IsValidSecret(secret))
-            {
-                error = "配对密钥格式无效。";
-                return false;
-            }
-            var safeName = SanitizeName(name);
-            var protectedSecret = DpapiSecretProtector.Protect(secret!);
-            var nowUtc = now;
-            var existing = _clients.FirstOrDefault(c => string.Equals(c.Id, clientId, StringComparison.Ordinal));
-            var isNew = existing is null;
-            var old = existing is null ? null : new ClientRecord
-            {
-                Id = existing.Id, Name = existing.Name, Secret = existing.Secret,
-                SecretProtected = existing.SecretProtected,
-                CreatedUtc = existing.CreatedUtc, LastSeenUtc = existing.LastSeenUtc,
-            };
-            if (existing is null)
-            {
-                existing = new ClientRecord { Id = clientId!, CreatedUtc = nowUtc };
-                _clients.Add(existing);
-            }
-            existing.Name = safeName;
-            existing.Secret = secret!;
-            existing.SecretProtected = protectedSecret;
-            existing.CreatedUtc = nowUtc;
-            existing.LastSeenUtc = nowUtc;
-            if (!SaveLocked())
-            {
-                if (isNew) _clients.Remove(existing);
-                else
-                {
-                    existing.Name = old!.Name;
-                    existing.Secret = old.Secret;
-                    existing.SecretProtected = old.SecretProtected;
-                    existing.CreatedUtc = old.CreatedUtc;
-                    existing.LastSeenUtc = old.LastSeenUtc;
-                }
-                error = "配对信息保存失败，请确认数据目录可写后重试。";
-                return false;
-            }
-            // The code is one-time. A rotated/re-paired client gets a fresh secret.
-            _pairingCode = null;
-            client = new PairingClientInfo
-            {
-                Id = existing.Id, Name = existing.Name, CreatedUtc = existing.CreatedUtc, LastSeenUtc = existing.LastSeenUtc,
-            };
             return true;
         }
     }
@@ -262,7 +211,13 @@ public sealed class LocalApiAuth
         lock (_sync)
         {
             var client = _clients.FirstOrDefault(c => string.Equals(c.Id, clientId, StringComparison.Ordinal));
-            if (client is null)
+            if (client is null || client.Unreadable || client.Secret.Length == 0)
+            {
+                error = "pairing_required";
+                return false;
+            }
+            var firstSeen = client.LastSeenUtc == default;
+            if (firstSeen && client.PendingUntilUtc <= now)
             {
                 error = "pairing_required";
                 return false;
@@ -286,7 +241,8 @@ public sealed class LocalApiAuth
                     _usedNonces.Remove(stale);
             }
             client.LastSeenUtc = now;
-            if ((now - _lastSavedUtc).TotalSeconds >= 30) SaveLocked();
+            if (firstSeen) client.PendingUntilUtc = default;
+            if (firstSeen || (now - _lastSavedUtc).TotalSeconds >= 30) SaveLocked();
             context = new LocalApiAuthContext { ClientId = client.Id, Secret = client.Secret, Nonce = nonce };
             return true;
         }
@@ -423,6 +379,14 @@ public sealed class LocalApiAuth
                     if (!IsValidSecret(secret))
                     {
                         warning = "部分已配对浏览器的密钥无法在当前 Windows 用户下解密；请撤销后重新配对。";
+                        clients.Add(new ClientRecord
+                        {
+                            Id = record.Id, Name = SanitizeName(record.Name), Secret = "",
+                            SecretProtected = record.SecretProtected, Unreadable = true,
+                            CreatedUtc = record.CreatedUtc.ToUniversalTime(),
+                            LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
+                            PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
+                        });
                         continue;
                     }
                     clients.Add(new ClientRecord
@@ -431,11 +395,22 @@ public sealed class LocalApiAuth
                         SecretProtected = record.SecretProtected,
                         CreatedUtc = record.CreatedUtc.ToUniversalTime(),
                         LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
+                        PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
                     });
                 }
                 catch (Exception ex) when (ex is CryptographicException or FormatException or PlatformNotSupportedException)
                 {
                     warning = "部分已配对浏览器的密钥无法在当前 Windows 用户下解密；请撤销后重新配对。";
+                    // Keep the unreadable record so a later save can never erase it. It is skipped
+                    // by authentication and can still be explicitly revoked by the user.
+                    clients.Add(new ClientRecord
+                    {
+                        Id = record.Id, Name = SanitizeName(record.Name), Secret = "",
+                        SecretProtected = record.SecretProtected, Unreadable = true,
+                        CreatedUtc = record.CreatedUtc.ToUniversalTime(),
+                        LastSeenUtc = record.LastSeenUtc.ToUniversalTime(),
+                        PendingUntilUtc = record.PendingUntilUtc.ToUniversalTime(),
+                    });
                 }
             }
             return true;
@@ -468,10 +443,13 @@ public sealed class LocalApiAuth
         {
             var doc = new PairingFile
             {
-                Clients = _clients.Select(c => new ClientRecord
+                // Expired pending invites are dropped; unreadable records are preserved verbatim.
+                Clients = _clients.Where(c => !(c.LastSeenUtc == default && c.PendingUntilUtc <= _utcNow().ToUniversalTime()))
+                    .Select(c => new ClientRecord
                 {
                     Id = c.Id, Name = c.Name, SecretProtected = c.SecretProtected,
                     CreatedUtc = c.CreatedUtc, LastSeenUtc = c.LastSeenUtc,
+                    PendingUntilUtc = c.PendingUntilUtc,
                 }).ToList(),
             };
             var json = JsonSerializer.Serialize(doc, JsonOptions);
@@ -523,18 +501,14 @@ public sealed class LocalApiAuth
         public string SecretProtected { get; set; } = "";
         public DateTime CreatedUtc { get; set; }
         public DateTime LastSeenUtc { get; set; }
+        public DateTime PendingUntilUtc { get; set; }
+        [JsonIgnore]
+        public bool Unreadable { get; set; }
     }
 
     private sealed class PairingFile
     {
         public List<ClientRecord> Clients { get; set; } = new();
-    }
-
-    private sealed class PairingCodeState
-    {
-        public string Code { get; set; } = "";
-        public DateTime ExpiresUtc { get; set; }
-        public int FailedAttempts { get; set; }
     }
 
     private sealed class PageTokenState

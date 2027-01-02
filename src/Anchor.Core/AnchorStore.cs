@@ -22,6 +22,7 @@ public sealed class AnchorPaths
     public string UsageFile(string date) => Path.Combine(UsageDir, $"usage-{date}.json");
     public string UsageBackupFile(string date) => Path.Combine(UsageDir, $"usage-{date}.last-good.json");
     public string ReviewsDir => Path.Combine(RootDir, "reviews");
+    public string PendingConfigFile => Path.Combine(RootDir, "pending-config.json");
 
     /// <summary>ANCHOR_DATA_DIR overrides the location (used by development and tests). Default: %LOCALAPPDATA%\Anchor.</summary>
     public static string DefaultRootDir()
@@ -191,6 +192,50 @@ public sealed class AnchorStore
             // to be preserved once the new one has been written safely.
             _apiKeyUnreadable = false;
             _unreadableApiKeyToken = null;
+        }
+    }
+
+    /// <summary>Persists a delayed loosening change. The snapshot carries the API key only as DPAPI ciphertext.</summary>
+    public void SavePendingConfigChange(AnchorConfig candidate, DateTime effectiveAtUtc)
+    {
+        if (_configWriteBlocked)
+            throw new IOException("配置文件暂时无法读取；为避免覆盖原文件，本次运行暂停保存设置。请关闭占用程序后重启锚点。");
+        var file = new PendingConfigFile
+        {
+            EffectiveAtUtc = effectiveAtUtc.ToUniversalTime(),
+            ConfigJson = SerializeConfigForStorage(candidate),
+        };
+        WriteAtomic(Paths.PendingConfigFile, JsonSerializer.Serialize(file, JsonOptions));
+    }
+
+    public (AnchorConfig Config, DateTime EffectiveAtUtc)? LoadPendingConfigChange()
+    {
+        try
+        {
+            if (!File.Exists(Paths.PendingConfigFile)) return null;
+            var raw = ReadAllTextWithRetry(Paths.PendingConfigFile);
+            var file = JsonSerializer.Deserialize<PendingConfigFile>(raw, JsonOptions);
+            if (file is null || file.Applied || string.IsNullOrWhiteSpace(file.ConfigJson)) return null;
+            var parsed = ParseConfig(file.ConfigJson);
+            return (parsed.Config, file.EffectiveAtUtc.ToUniversalTime());
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    public void ClearPendingConfigChange()
+    {
+        try
+        {
+            if (File.Exists(Paths.PendingConfigFile)) File.Delete(Paths.PendingConfigFile);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // If deletion fails, leave an applied marker so a stale snapshot can never overwrite
+            // later settings after a restart.
+            try { WriteAtomic(Paths.PendingConfigFile, "{\"Applied\":true}"); } catch { /* best effort */ }
         }
     }
 
@@ -470,6 +515,7 @@ public sealed class AnchorStore
         if (usage is null) throw new JsonException("Usage file was empty.");
         usage.AppSeconds ??= new();
         usage.SiteSeconds ??= new();
+        usage.BrowserSiteSeconds ??= new();
         usage.UnlockGrants ??= new();
         usage.Unlocks ??= new();
         usage.Date = date;
@@ -538,6 +584,13 @@ public sealed class AnchorStore
                 WriteAtomic(backupPath, raw);
         }
         catch { /* the main usage file is valid; a stale backup is not fatal */ }
+    }
+
+    private sealed class PendingConfigFile
+    {
+        public DateTime EffectiveAtUtc { get; set; }
+        public string ConfigJson { get; set; } = "";
+        public bool Applied { get; set; }
     }
 
     private static void WriteAtomic(string path, string content)

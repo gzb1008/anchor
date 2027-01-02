@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Threading;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using Anchor.Core;
 using Drawing = System.Drawing;
 using WF = System.Windows.Forms;
@@ -17,8 +19,11 @@ public partial class App : Application
     private string? _tourDir;
     private Mutex? _instanceMutex;
     private const string ShowEventName = @"Local\Anchor.Desktop.Show";
+    private const string ExitEventName = @"Local\Anchor.Desktop.Exit";
     private string _showEventName = ShowEventName;
+    private string _exitEventName = ExitEventName;
     private EventWaitHandle? _showEvent;
+    private EventWaitHandle? _exitEvent;
     private Thread? _showListener;
     private volatile bool _stopShowListener;
     private ReminderToastWindow? _reminderToast;
@@ -64,6 +69,7 @@ public partial class App : Application
                 allowDemoData = true;
             }
         }
+        var requestExit = e.Args.Any(arg => arg.Equals("--request-exit", StringComparison.OrdinalIgnoreCase));
 
         // The offscreen UI tour seeds synthetic config/usage and has no protection guard. It must never
         // run against real data or an accidentally omitted output directory.
@@ -101,17 +107,36 @@ public partial class App : Application
         // One tracker per desktop session; a second copy would only fight over the same files and port.
         // The tour uses its own mutex and isolated validated data directory, so it can run for documentation
         // even while the real app is open.
-        // Development/E2E isolation: ANCHOR_INSTANCE_SUFFIX plus an explicit --data-dir selects a
-        // separate mutex and show-event, so an isolated instance can run beside the installed app.
+        // An explicit --data-dir binds the single-instance mutex to that exact directory. Two
+        // instances (even with different ANCHOR_INSTANCE_SUFFIX values) can no longer race over the
+        // same config/usage files, while a test instance with its own directory can still run beside
+        // the installed app.
         var instanceSuffix = "";
         if (dataDirArg is not null && !tourRequested)
         {
-            var requestedSuffix = (Environment.GetEnvironmentVariable("ANCHOR_INSTANCE_SUFFIX") ?? "").Trim();
-            if (requestedSuffix.Length is > 0 and <= 32
-                && requestedSuffix.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
-                instanceSuffix = "." + requestedSuffix;
+            var normalized = Path.GetFullPath(dataDirArg).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .ToUpperInvariant();
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)))[..16];
+            instanceSuffix = ".data-" + hash;
         }
-        if (instanceSuffix.Length > 0) _showEventName += instanceSuffix;
+        if (instanceSuffix.Length > 0)
+        {
+            _showEventName += instanceSuffix;
+            _exitEventName += instanceSuffix;
+        }
+        if (requestExit)
+        {
+            // Used by the installer/uninstaller to ask the matching instance to flush and exit
+            // cleanly instead of killing it (which would lose the last debounced usage seconds).
+            try
+            {
+                using var exit = EventWaitHandle.OpenExisting(_exitEventName);
+                exit.Set();
+            }
+            catch { /* no running instance for this data directory */ }
+            Shutdown(0);
+            return;
+        }
         _instanceMutex = new Mutex(true,
             tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton" + instanceSuffix,
             out var createdNew);
@@ -137,9 +162,11 @@ public partial class App : Application
                 if (arg.Equals("--minimized", StringComparison.OrdinalIgnoreCase)) StartMinimized = true;
             _tourDir = tourRequested ? tourDirArg : null;
 
-            Service = AnchorService.CreateDefault();
+            // The offscreen UI tour is synthetic and must not show a real 15-minute cooldown
+            // banner or queue tour setup changes.
+            Service = AnchorService.CreateDefault(relaxationCooldown: tourRequested ? TimeSpan.Zero : null);
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.12.2 starting ----");
+            AppLog.Write("---- Anchor 0.13.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)
@@ -379,9 +406,12 @@ public partial class App : Application
         try { _tray?.Dispose(); } catch { /* ignore */ }
         _stopShowListener = true;
         try { _showEvent?.Set(); } catch { /* ignore */ }
+        try { _exitEvent?.Set(); } catch { /* ignore */ }
         try { _showListener?.Join(300); } catch { /* ignore */ }
         try { _showEvent?.Dispose(); } catch { /* ignore */ }
+        try { _exitEvent?.Dispose(); } catch { /* ignore */ }
         _showEvent = null;
+        _exitEvent = null;
         _showListener = null;
         try
         {
@@ -427,6 +457,7 @@ public partial class App : Application
         try
         {
             _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, _showEventName);
+            _exitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, _exitEventName);
             _stopShowListener = false;
             _showListener = new Thread(() =>
             {
@@ -434,8 +465,14 @@ public partial class App : Application
                 {
                     try
                     {
-                        if (!_showEvent!.WaitOne(250)) continue;
+                        var signaled = WaitHandle.WaitAny(new WaitHandle[] { _showEvent!, _exitEvent! }, 250);
+                        if (signaled == WaitHandle.WaitTimeout) continue;
                         if (_stopShowListener) break;
+                        if (signaled == 1)
+                        {
+                            Dispatcher.BeginInvoke(new Action(ExitForUpdate));
+                            break;
+                        }
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             if (!IsExiting) ShowSection("overview");
@@ -457,6 +494,16 @@ public partial class App : Application
         {
             AppLog.Write("show listener init failed: " + ex.Message);
         }
+    }
+
+    private void ExitForUpdate()
+    {
+        if (IsExiting) return;
+        IsExiting = true;
+        AppLog.Write("graceful exit requested by installer");
+        // OnExit disposes the guard/server/tray and flushes usage synchronously before the
+        // single-instance mutex is released, so the installer can safely replace files.
+        Shutdown(0);
     }
 
     private static string? FindExtensionDir()

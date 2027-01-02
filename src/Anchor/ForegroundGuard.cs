@@ -22,6 +22,8 @@ public sealed class ForegroundGuard : IDisposable
     private string? _blockedTarget;
     private bool _disposed;
     private DateTime _overlayGraceUntilUtc = DateTime.MinValue;
+    private DateTime _lastErrorLogUtc = DateTime.MinValue;
+    private int _suppressedErrorLogs;
 
     public ForegroundGuard(AnchorService service, OverlayWindow overlay, App app)
     {
@@ -44,6 +46,7 @@ public sealed class ForegroundGuard : IDisposable
         try
         {
             var now = DateTime.Now;
+            _service.ApplyPendingRelaxationIfDue();
             var elapsed = Math.Clamp((now - _lastTick).TotalSeconds, 0, 1.5);
             _lastTick = now;
             // Usage increments are snapshotted off the UI thread at most once every two seconds.
@@ -54,6 +57,7 @@ public sealed class ForegroundGuard : IDisposable
 
             var info = ForegroundInspector.Capture();
             if (info is null) return;
+            _service.NoteForegroundProcess(info.ProcessName);
             // Our own dashboard / overlay is never counted or judged as a blocked app. Compare the
             // actual process id, not the file name: any unrelated program can be named Anchor.exe.
             if (info.Pid == Environment.ProcessId) return;
@@ -124,7 +128,15 @@ public sealed class ForegroundGuard : IDisposable
         }
         catch (Exception ex)
         {
-            AppLog.Write("guard tick failed: " + ex);
+            // A persistent failure must not spam a full stack trace every 400 ms and rotate away
+            // useful logs. Log once per minute and count the suppressed repeats.
+            _suppressedErrorLogs++;
+            if (DateTime.UtcNow - _lastErrorLogUtc >= TimeSpan.FromMinutes(1))
+            {
+                AppLog.Write($"guard tick failed ({_suppressedErrorLogs} occurrence(s) since last log): {ex}");
+                _suppressedErrorLogs = 0;
+                _lastErrorLogUtc = DateTime.UtcNow;
+            }
         }
     }
 

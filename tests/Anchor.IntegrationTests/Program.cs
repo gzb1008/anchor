@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Anchor;
 using Anchor.Core;
@@ -50,7 +51,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.12.2", h.GetProperty("version").GetString());
+    Eq("0.13.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -173,7 +174,7 @@ Test("local API requires signed pairing requests, rejects replays and signs resp
     }
 });
 
-Test("pairing code expiry/attempts, one-time use and revocation are enforced", () =>
+Test("pairing invites are desktop-generated, expire, authenticate once and can be revoked", () =>
 {
     var root = Path.Combine(AppContext.BaseDirectory, "pairing-" + Guid.NewGuid().ToString("N")[..8]);
     Directory.CreateDirectory(root);
@@ -181,22 +182,13 @@ Test("pairing code expiry/attempts, one-time use and revocation are enforced", (
     {
         var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
         var auth = new LocalApiAuth(root, () => now);
-        var id = "client-" + LocalApiProtocol.RandomToken(8);
-        var secret = LocalApiProtocol.RandomToken(32);
-
-        // Wrong codes count toward a per-code attempt limit.
-        var wrongCodeInfo = auth.CreatePairingCode();
-        var wrongCode = wrongCodeInfo.Code == "000000" ? "111111" : "000000";
-        for (var i = 0; i < LocalApiAuth.MaxPairingAttempts; i++)
-            False(auth.TryPair(wrongCode, id, secret, "测试扩展", out _, out _));
-        False(auth.TryPair(wrongCodeInfo.Code, id, secret, "测试扩展", out _, out var lockedError));
-        True(lockedError.Contains("次数过多"));
-        // Regenerate a fresh code; the previous failed code is gone.
-        var code = auth.CreatePairingCode().Code;
-        True(auth.TryPair(code, id, secret, "测试扩展", out var client, out var error));
-        Eq(id, client!.Id);
-        // Pairing codes are one-time.
-        False(auth.TryPair(code, "another-" + id, secret, "测试扩展", out _, out _));
+        True(auth.TryCreatePairingInvite(out var invite, out var inviteError));
+        True(invite is not null);
+        Eq("", inviteError);
+        True(invite!.Invite.StartsWith(LocalApiAuth.PairingInvitePrefix));
+        var id = invite.ClientId;
+        var secret = invite.Secret;
+        Eq(1, auth.ListClients().Count(c => c.Pending));
 
         Dictionary<string, string> Headers(string nonce, string timestamp, string signature) => new(StringComparer.OrdinalIgnoreCase)
         {
@@ -213,12 +205,22 @@ Test("pairing code expiry/attempts, one-time use and revocation are enforced", (
         Eq(id, context!.ClientId);
         False(auth.TryAuthenticate(Headers(nonce, timestamp, signature), "GET", "/api/rules", empty, out _, out _));
 
-        // Expired pairing codes cannot enroll a browser.
-        var expiring = new LocalApiAuth(root + "-expired", () => now);
-        var expiringCode = expiring.CreatePairingCode().Code;
-        now = now.AddSeconds(LocalApiAuth.PairingCodeLifetimeSeconds + 1);
-        False(expiring.TryPair(expiringCode, id, secret, "测试扩展", out _, out var expiredError));
-        True(expiredError.Contains("过期"));
+        // A pairing string that is never imported expires and cannot authenticate afterwards.
+        var expiringNow = now;
+        var expiring = new LocalApiAuth(root + "-expired", () => expiringNow);
+        True(expiring.TryCreatePairingInvite(out var expiredInvite, out _));
+        expiringNow = expiringNow.AddSeconds(LocalApiAuth.PairingInviteLifetimeSeconds + 1);
+        var expiredTimestamp = new DateTimeOffset(expiringNow).ToUnixTimeMilliseconds().ToString();
+        var expiredNonce = LocalApiProtocol.RandomToken(16);
+        var expiredSignature = LocalApiProtocol.SignRequest(expiredInvite!.Secret, "GET", "/api/rules",
+            expiredTimestamp, expiredNonce, empty);
+        False(expiring.TryAuthenticate(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["X-Anchor-Client-Id"] = expiredInvite.ClientId,
+            ["X-Anchor-Timestamp"] = expiredTimestamp,
+            ["X-Anchor-Nonce"] = expiredNonce,
+            ["X-Anchor-Signature"] = expiredSignature,
+        }, "GET", "/api/rules", empty, out _, out _));
 
         var expiringPageToken = auth.CreatePageToken("site:youtube.com", id);
         True(auth.ValidatePageToken(expiringPageToken, "site:youtube.com"));
@@ -260,9 +262,9 @@ Test("pairing database recovers from last-good and never overwrites unreadable f
     {
         var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
         var auth = new LocalApiAuth(root, () => now);
-        var id = "client-" + LocalApiProtocol.RandomToken(8);
-        var secret = LocalApiProtocol.RandomToken(32);
-        True(auth.TryPair(auth.CreatePairingCode().Code, id, secret, "测试扩展", out _, out _));
+        True(auth.TryCreatePairingInvite(out var invite, out _));
+        var id = invite!.ClientId;
+        var secret = invite.Secret;
         var pairingFile = Path.Combine(root, "pairing.json");
         var backupFile = Path.Combine(root, "pairing.last-good.json");
         True(File.Exists(pairingFile));
@@ -289,8 +291,7 @@ Test("pairing database recovers from last-good and never overwrites unreadable f
         File.WriteAllText(brokenFile, "{ broken");
         var blocked = new LocalApiAuth(brokenRoot, () => now);
         True(!string.IsNullOrEmpty(blocked.LastWarning));
-        var code = blocked.CreatePairingCode().Code;
-        True(!blocked.TryPair(code, id, secret, "测试扩展", out _, out var error));
+        True(!blocked.TryCreatePairingInvite(out _, out var error));
         True(error.Contains("暂时不可用"));
         Eq("{ broken", File.ReadAllText(brokenFile));
         Eq(0, blocked.ListClients().Count);
@@ -299,6 +300,44 @@ Test("pairing database recovers from last-good and never overwrites unreadable f
     {
         try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
         try { Directory.Delete(brokenRoot, recursive: true); } catch { /* best effort */ }
+    }
+    await Task.CompletedTask;
+});
+
+Test("an unreadable pairing record is preserved by later saves and can still be revoked", async () =>
+{
+    var root = Path.Combine(AppContext.BaseDirectory, "pairing-bad-secret-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(root);
+    try
+    {
+        var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
+        var auth = new LocalApiAuth(root, () => now);
+        True(auth.TryCreatePairingInvite(out _, out _));
+        var pairingFile = Path.Combine(root, "pairing.json");
+        var node = JsonNode.Parse(File.ReadAllText(pairingFile))!;
+        node["Clients"]!.AsArray().Add(new JsonObject
+        {
+            ["Id"] = "broken-client-01",
+            ["Name"] = "无法解密的旧浏览器",
+            ["SecretProtected"] = "not-a-dpapi-secret",
+            ["CreatedUtc"] = now,
+            ["LastSeenUtc"] = now,
+        });
+        File.WriteAllText(pairingFile, node.ToJsonString());
+
+        var loaded = new LocalApiAuth(root, () => now);
+        Eq(2, loaded.ListClients().Count);
+        True(loaded.LastWarning is not null && loaded.LastWarning.Contains("无法"));
+        True(loaded.ListClients().Single(c => c.Id == "broken-client-01").Unreadable);
+        // Saving another change must not erase the record that could not be decrypted.
+        True(loaded.TryCreatePairingInvite(out _, out _));
+        True(File.ReadAllText(pairingFile).Contains("broken-client-01"));
+        True(loaded.RevokeClient("broken-client-01"));
+        False(File.ReadAllText(pairingFile).Contains("broken-client-01"));
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
     }
     await Task.CompletedTask;
 });
@@ -1104,16 +1143,10 @@ sealed class ApiFixture : IDisposable
         if (!Server.IsRunning) throw new Exception("test server failed to start: " + Server.LastError);
         var baseAddress = new Uri($"http://127.0.0.1:{Port}");
         RawClient = new HttpClient { BaseAddress = baseAddress, Timeout = TimeSpan.FromSeconds(10) };
-        ClientId = "test-" + LocalApiProtocol.RandomToken(12);
-        Secret = LocalApiProtocol.RandomToken(32);
-        var code = Server.CreatePairingCode().Code;
-        var pairResponse = RawClient.PostAsync("/api/pair", new StringContent(JsonSerializer.Serialize(new
-        {
-            code, clientId = ClientId, secret = Secret, name = "集成测试浏览器",
-        }), Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
-        if (!pairResponse.IsSuccessStatusCode)
-            throw new Exception("test client pairing failed: " + pairResponse.StatusCode + " " +
-                                pairResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        if (!Server.TryCreatePairingInvite(out var invite, out var inviteError) || invite is null)
+            throw new Exception("test client pairing failed: " + inviteError);
+        ClientId = invite.ClientId;
+        Secret = invite.Secret;
         Client = new HttpClient(new SignedApiHandler(ClientId, Secret))
         {
             BaseAddress = baseAddress, Timeout = TimeSpan.FromSeconds(10),
@@ -1153,7 +1186,6 @@ sealed class SignedApiHandler : DelegatingHandler
     {
         var pathAndQuery = request.RequestUri?.PathAndQuery ?? "/";
         var isPublic = pathAndQuery.StartsWith("/api/health", StringComparison.Ordinal)
-                       || pathAndQuery.StartsWith("/api/pair", StringComparison.Ordinal)
                        || pathAndQuery.StartsWith("/unlock", StringComparison.Ordinal)
                        || request.Method == HttpMethod.Options;
         if (!isPublic)

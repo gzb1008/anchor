@@ -4,24 +4,42 @@ using System.Runtime.InteropServices;
 namespace Anchor.Core;
 
 /// <summary>
-/// Automatic launcher inheritance: a foreground app with no enabled rule of its own inherits the
-/// nearest enabled app rule found on its parent chain. A direct enabled rule always wins. Usage,
-/// limits, categories and unlock targets are attributed to the inherited launcher process.
+/// Automatic launcher inheritance: a foreground app with no rule of its own inherits the nearest
+/// enabled app rule on its parent chain, but only from a whitelisted game launcher. A direct enabled
+/// rule always wins, and a direct disabled rule explicitly opts out. Usage, limits, categories and
+/// unlock targets are attributed to the inherited launcher process.
 /// </summary>
 public static class AppProcessInheritance
 {
-    // A rule on the desktop shell must not suddenly cover every app the user launches from it.
-    // System hosts that commonly parent unrelated applications are excluded as inheritance sources.
-    private static readonly HashSet<string> InheritanceExemptParents = new(StringComparer.OrdinalIgnoreCase)
+    // Only game launchers may pass their rule down. An enabled rule on an editor, terminal,
+    // installer, browser, or arbitrary process must not silently cover everything it starts.
+    private static readonly HashSet<string> InheritanceLaunchers = new(StringComparer.OrdinalIgnoreCase)
     {
-        "explorer.exe", "searchhost.exe", "runtimebroker.exe", "svchost.exe", "services.exe",
-        "wininit.exe", "winlogon.exe", "userinit.exe", "taskhostw.exe", "sihost.exe",
-        "shellhost.exe", "dllhost.exe", "applicationframehost.exe", "startmenuexperiencehost.exe",
-        "shellexperiencehost.exe", "ctfmon.exe", "textinputhost.exe",
+        // Steam
+        "steam.exe", "steamwebhelper.exe",
+        // Epic Games
+        "epicgameslauncher.exe", "epicwebhelper.exe",
+        // WeGame / Tencent
+        "wegame.exe", "wegameextension.exe",
+        // Battle.net / Blizzard
+        "battle.net.exe", "battle.net launcher.exe", "agent.exe",
+        // GOG Galaxy
+        "galaxyclient.exe", "goggalaxy.exe",
+        // EA app / Origin
+        "origin.exe", "eaapp.exe", "eadesktop.exe",
+        // Ubisoft Connect / Uplay
+        "uplay.exe", "upc.exe", "ubisoftconnect.exe",
+        // Rockstar Games Launcher
+        "rockstarlauncher.exe", "socialclubhelper.exe",
+        // Riot Client
+        "riotclient.exe", "riotclientux.exe", "riotclientservices.exe",
+        // Other common game launchers
+        "bethesdanetlauncher.exe", "itch.exe", "heroic.exe", "playnite.desktopapp.exe",
+        "amazon games.exe", "amazongames.exe", "xboxpcapp.exe",
     };
 
-    public static bool IsInheritanceExemptParent(string? processName)
-        => InheritanceExemptParents.Contains(RuleEvaluator.NormalizeProcessName(processName));
+    public static bool IsInheritanceLauncher(string? processName)
+        => InheritanceLaunchers.Contains(RuleEvaluator.NormalizeProcessName(processName));
 
     public static string ResolveEffectiveProcess(AnchorConfig config, string? directProcessName,
         Func<IReadOnlyList<string>>? ancestorProvider = null)
@@ -30,6 +48,7 @@ public static class AppProcessInheritance
         if (direct.Length == 0) return "";
         var directRule = RuleEvaluator.FindAppRule(config, direct);
         if (directRule is { Enabled: true }) return direct;
+        if (directRule is { Enabled: false }) return direct;
         // Browsers are handled per-site by the extension. Letting a browser launched by a launcher
         // inherit that launcher's app rule would minimize the browser and double-count website time.
         if (UsageDisplay.IsBrowserProcess("app:" + direct)) return direct;
@@ -40,7 +59,7 @@ public static class AppProcessInheritance
         {
             var ancestor = RuleEvaluator.NormalizeProcessName(raw);
             if (ancestor.Length == 0 || ancestor == direct) continue;
-            if (IsInheritanceExemptParent(ancestor)) continue;
+            if (!IsInheritanceLauncher(ancestor)) continue;
             var rule = RuleEvaluator.FindAppRule(config, ancestor);
             if (rule is { Enabled: true }) return ancestor;
         }

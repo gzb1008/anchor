@@ -98,8 +98,10 @@ Test("launcher children inherit the nearest enabled ancestor rule while direct r
     config.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 60, ServiceGroup = "steam" });
     config.AppRules.Add(new AppRule { ProcessName = "game.exe", DisplayName = "Game", Enabled = true, DailyLimitMinutes = 10 });
     config.AppRules.Add(new AppRule { ProcessName = "disabled.exe", Enabled = false, DailyLimitMinutes = 5 });
-    config.AppRules.Add(new AppRule { ProcessName = "src.exe", Enabled = true, DailyLimitMinutes = 20 });
-    config.AppRules.Add(new AppRule { ProcessName = "mid.exe", Enabled = true, DailyLimitMinutes = 15 });
+    config.AppRules.Add(new AppRule { ProcessName = "epicgameslauncher.exe", Enabled = true, DailyLimitMinutes = 20 });
+    config.AppRules.Add(new AppRule { ProcessName = "wegame.exe", Enabled = true, DailyLimitMinutes = 15 });
+    config.AppRules.Add(new AppRule { ProcessName = "origin.exe", Enabled = false, DailyLimitMinutes = 15 });
+    config.AppRules.Add(new AppRule { ProcessName = "code.exe", Enabled = true, DailyLimitMinutes = 30 });
     config.AppRules.Add(new AppRule { ProcessName = "explorer.exe", Enabled = true, DailyLimitMinutes = 5 });
     config.ServiceCategories["group:steam"] = "游戏";
 
@@ -109,17 +111,23 @@ Test("launcher children inherit the nearest enabled ancestor rule while direct r
     // A direct enabled rule is more specific and always wins over any ancestor.
     Eq("game.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "game.exe",
         () => new[] { "steam.exe" }));
-    // A direct disabled rule does not opt a process out of an enabled ancestor's inherited rule.
-    Eq("steam.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "disabled.exe",
+    // A direct disabled rule explicitly opts out of launcher inheritance.
+    Eq("disabled.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "disabled.exe",
         () => new[] { "steam.exe" }));
     // Verify the effective launcher keeps its group and category mapping.
     Eq("group:steam", RuleEvaluator.ServiceId(config, "app:steam.exe"));
     Eq("游戏", RuleEvaluator.GetCategoryForService(config, "app:steam.exe"));
-    // Disabled ancestors are skipped; the nearest enabled ancestor wins.
-    Eq("mid.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
-        () => new[] { "mid.exe", "src.exe" }));
-    Eq("src.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
-        () => new[] { "disabled.exe", "src.exe" }));
+    // Only known game launchers can pass a rule down; an enabled rule on an editor or terminal
+    // must not cover every GUI/debug target it starts.
+    Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "code.exe" }));
+    Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "some-old-launcher.exe" }));
+    // Disabled launcher ancestors are skipped; the nearest enabled whitelisted launcher wins.
+    Eq("wegame.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "wegame.exe", "epicgameslauncher.exe" }));
+    Eq("epicgameslauncher.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "origin.exe", "epicgameslauncher.exe" }));
     // Explorer/system hosts are not inheritance sources, but a direct rule on Explorer still applies.
     Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
         () => new[] { "explorer.exe", "svchost.exe" }));
@@ -315,7 +323,7 @@ Test("site subdomains share their rule quota and heartbeat clamps seconds", () =
 
     d = svc.HeartbeatSite("example.org", 500);
     True(d.Allowed);
-    Eq(30, svc.Usage.SiteSeconds["example.org"]);
+    Eq(120, svc.Usage.SiteSeconds["example.org"]);
     d = svc.HeartbeatSite("   ", 5);
     True(d.Allowed);
 });
@@ -3723,6 +3731,151 @@ Test("concurrent AI negotiations are limited per target and globally", () =>
     True(after.Success); // both per-target and global slots were released
     Eq(1, after.Round);
     Eq(3, judge.Calls.Count);
+});
+
+Test("loosening settings wait for cooldown while tightening applies now and pending survives restart", () =>
+{
+    var root = NewRoot("cooldown");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+    Eq(15, svc.Config.UnlockDurationMinutes);
+    False(svc.UpdateConfig(c => c.UnlockDurationMinutes = 30)); // loosening is queued
+    Eq(15, svc.Config.UnlockDurationMinutes);
+    True(svc.HasPendingRelaxation);
+    Eq(900, svc.PendingRelaxationSecondsRemaining);
+
+    // Tightening takes effect at once and is folded into the pending snapshot so it cannot be reverted.
+    True(svc.UpdateConfig(c => c.UnlockDurationMinutes = 5));
+    Eq(5, svc.Config.UnlockDurationMinutes);
+    True(svc.HasPendingRelaxation);
+    mono += 14 * 60 * 1000;
+    svc.ApplyPendingRelaxationIfDue();
+    Eq(5, svc.Config.UnlockDurationMinutes);
+    True(svc.HasPendingRelaxation);
+    mono += 61 * 1000;
+    svc.ApplyPendingRelaxationIfDue();
+    Eq(5, svc.Config.UnlockDurationMinutes);
+    False(svc.HasPendingRelaxation);
+
+    // A pending loosening survives a restart and continues its remaining wall time.
+    False(svc.UpdateConfig(c => c.UnlockTicketsPerDay = 10));
+    Eq(2, svc.Config.UnlockTicketsPerDay);
+    clock.Now = clock.Now.AddMinutes(5);
+    var restartedStore = new AnchorStore(new AnchorPaths(root));
+    var restarted = new AnchorService(restartedStore, () => clock.Now, relaxationCooldown: TimeSpan.FromMinutes(15), monotonicMs: () => mono);
+    Eq(2, restarted.Config.UnlockTicketsPerDay);
+    True(restarted.HasPendingRelaxation);
+    clock.Now = clock.Now.AddMinutes(11);
+    mono += 11 * 60 * 1000;
+    restarted.ApplyPendingRelaxationIfDue();
+    Eq(10, restarted.Config.UnlockTicketsPerDay);
+    False(restarted.HasPendingRelaxation);
+
+    // Cancelling a pending loosening applies nothing and leaves the current setting intact.
+    False(restarted.UpdateConfig(c => c.UnlockWaitSeconds = 0));
+    True(restarted.HasPendingRelaxation);
+    True(restarted.CancelPendingRelaxation());
+    False(restarted.HasPendingRelaxation);
+    Eq(60, restarted.Config.UnlockWaitSeconds);
+    False(File.Exists(restartedStore.Paths.PendingConfigFile));
+});
+
+Test("the relaxation policy notices prompt, limit, night, category and AI loosening", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.AppRules.Add(new AppRule { ProcessName = "steam.exe", Enabled = true, DailyLimitMinutes = 60 });
+    cfg.SiteRules.Add(new SiteRule { Domain = "youtube.com", Enabled = true, DailyLimitMinutes = 30 });
+    cfg.NightLock.Enabled = true;
+    cfg.NightLock.Start = "00:00";
+    cfg.NightLock.End = "07:00";
+    cfg.NightLock.ScopeAll = true;
+    cfg.NightLock.IncludeRuleless = true;
+    cfg.CategoryLimits["娱乐"] = 60;
+    cfg.ServiceCategories["app:msedge.exe"] = "娱乐";
+    cfg.Ai.Enabled = true;
+    static AnchorConfig Clone(AnchorConfig c) => JsonSerializer.Deserialize<AnchorConfig>(JsonSerializer.Serialize(c))!;
+
+    var c = Clone(cfg); c.UnlockTicketsPerDay = 3; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.UnlockTicketsPerDay = 0; False(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.UnlockWaitSeconds = 10; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.UnlockDurationMinutes = 30; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.UnlockDurationMinutes = 5; False(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules[0].Enabled = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules[0].DailyLimitMinutes = 90; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules[0].DailyLimitMinutes = 30; False(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules[0].DailyLimitMinutes = 0; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules.Clear(); True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.SiteRules.Clear(); True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.NightLock.Enabled = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.NightLock.End = "06:00"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.NightLock.Start = "22:00"; c.NightLock.End = "07:00"; False(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.NightLock.ScopeAll = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.NightLock.IncludeRuleless = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.Ai.Enabled = false; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.Ai.AllowWhenUnavailable = true; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.CategoryLimits["娱乐"] = 90; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.CategoryLimits["娱乐"] = 30; False(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.ServiceCategories["app:msedge.exe"] = "工作"; True(ConfigChangePolicy.IsLoosening(cfg, c));
+    c = Clone(cfg); c.AppRules.Add(new AppRule { ProcessName = "game.exe", Enabled = false }); True(ConfigChangePolicy.IsLoosening(cfg, c));
+});
+
+Test("browser-attributed website time is deducted from the same browser category only", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.UsageCategories = new List<string> { "娱乐", "工作" };
+    cfg.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["app:chrome.exe"] = "工作",
+        ["app:firefox.exe"] = "娱乐",
+        ["site:youtube.com"] = "娱乐",
+    };
+    var usage = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["chrome.exe"] = 1200, ["firefox.exe"] = 600 },
+        SiteSeconds = new() { ["youtube.com"] = 600 },
+        BrowserSiteSeconds = new() { ["firefox.exe|youtube.com"] = 600 },
+    };
+    var categories = RuleEvaluator.BuildCategoryUsage(cfg, usage);
+    Eq(1200, categories.Single(c => c.Name == "工作").UsedSeconds); // Chrome's work time must not be cut
+    Eq(600, categories.Single(c => c.Name == "娱乐").UsedSeconds);  // Firefox's site time does not double count
+    Eq(1800, categories.Sum(c => c.UsedSeconds));
+
+    // Old files without browser attribution still produce the previous aggregate fallback.
+    var legacy = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["chrome.exe"] = 1200, ["firefox.exe"] = 600 },
+        SiteSeconds = new() { ["youtube.com"] = 600 },
+    };
+    var legacyCategories = RuleEvaluator.BuildCategoryUsage(cfg, legacy);
+    Eq(1800, legacyCategories.Sum(c => c.UsedSeconds));
+});
+
+Test("unclassified merged groups keep their website seconds and browser detection covers forks", () =>
+{
+    var cfg = AnchorConfig.CreateDefault();
+    cfg.AppRules.Clear();
+    cfg.SiteRules.Clear();
+    cfg.AppRules.Add(new AppRule { ProcessName = "bilibili.exe", Enabled = true, DailyLimitMinutes = 60, ServiceGroup = "bili" });
+    cfg.SiteRules.Add(new SiteRule { Domain = "bilibili.com", Enabled = true, DailyLimitMinutes = 60, ServiceGroup = "bili" });
+    var usage = new DailyUsage
+    {
+        Date = "2026-12-27",
+        AppSeconds = new() { ["bilibili.exe"] = 300 },
+        SiteSeconds = new() { ["bilibili.com"] = 200 },
+    };
+    var categories = RuleEvaluator.BuildCategoryUsage(cfg, usage);
+    Eq(500, categories.Single(c => c.Name == "未分类").UsedSeconds);
+    True(UsageDisplay.IsBrowserProcess("app:zen.exe"));
+    True(UsageDisplay.IsBrowserProcess("app:some-browser.exe"));
+    False(UsageDisplay.IsBrowserProcess("app:code.exe"));
 });
 
 // ---------- runner ----------

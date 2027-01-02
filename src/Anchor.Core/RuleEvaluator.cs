@@ -349,8 +349,7 @@ public static class RuleEvaluator
     {
         var rows = BuildServiceUsage(config, usage).Where(UsageDisplay.IsDisplayRow).ToList();
         // Only a named category takes over the website portion from the browser's category.
-        // "未分类" has no quota; its website seconds stay with the browser foreground entry instead
-        // of being moved into 未分类 (which would under-count a named browser category).
+        // "未分类" has no quota; its website seconds stay with the browser foreground entry.
         var siteTotal = rows
             .Where(r => !string.IsNullOrWhiteSpace(r.Category) && r.Category.Trim() != "未分类")
             .Sum(r => r.SiteUsedSeconds);
@@ -358,20 +357,43 @@ public static class RuleEvaluator
             .Where(r => r.AppUsedSeconds > 0 && HasBrowserAppPortion(config, r))
             .OrderBy(r => r.AppUsedSeconds)
             .ToList();
-        var browserTotal = browserRows.Sum(r => r.AppUsedSeconds);
-        var reduce = Math.Min(siteTotal, browserTotal);
         var deduction = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var remaining = reduce;
-        for (var i = 0; i < browserRows.Count && remaining > 0; i++)
+        var attributed = 0;
+        // New data records which browser process was foreground for each website heartbeat.
+        // Subtract that browser's own website time from its own row, so time never moves between
+        // unrelated browser categories (e.g. a 工作 Chrome row vs an 娱乐 Firefox row).
+        foreach (var row in browserRows)
         {
-            var row = browserRows[i];
-            var cut = i == browserRows.Count - 1
-                ? remaining
-                : (int)Math.Floor(row.AppUsedSeconds * (double)reduce / browserTotal);
-            cut = Math.Min(cut, Math.Min(row.AppUsedSeconds, remaining));
+            var cut = BrowserAttributedNamedSiteSeconds(config, usage, row);
+            cut = Math.Min(cut, row.AppUsedSeconds);
             if (cut <= 0) continue;
-            deduction[row.ServiceId] = deduction.TryGetValue(row.ServiceId, out var prior) ? prior + cut : cut;
-            remaining -= cut;
+            deduction[row.ServiceId] = cut;
+            attributed += cut;
+        }
+        // Website seconds with no browser attribution (older usage files, or a heartbeat that
+        // arrived before the guard had observed a browser) are allocated across the remaining
+        // browser foreground time. On fully attributed data this residual is zero.
+        var residual = Math.Max(0, siteTotal - attributed);
+        if (residual > 0)
+        {
+            var candidates = browserRows
+                .Select(row => (Row: row, Remaining: Math.Max(0, row.AppUsedSeconds - (deduction.TryGetValue(row.ServiceId, out var cut) ? cut : 0))))
+                .Where(x => x.Remaining > 0)
+                .ToList();
+            var capacity = candidates.Sum(x => x.Remaining);
+            var reduce = Math.Min(residual, capacity);
+            var remaining = reduce;
+            for (var i = 0; i < candidates.Count && remaining > 0; i++)
+            {
+                var candidate = candidates[i];
+                var cut = i == candidates.Count - 1
+                    ? remaining
+                    : (int)Math.Floor(candidate.Remaining * (double)reduce / capacity);
+                cut = Math.Min(cut, Math.Min(candidate.Remaining, remaining));
+                if (cut <= 0) continue;
+                deduction[candidate.Row.ServiceId] = deduction.TryGetValue(candidate.Row.ServiceId, out var prior) ? prior + cut : cut;
+                remaining -= cut;
+            }
         }
 
         var totals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -379,13 +401,59 @@ public static class RuleEvaluator
         {
             var category = string.IsNullOrWhiteSpace(row.Category) ? "未分类" : row.Category.Trim();
             var cut = deduction.TryGetValue(row.ServiceId, out var value) ? value : 0;
-            var effective = category == "未分类"
-                ? Math.Max(0, row.AppUsedSeconds - cut)
-                : Math.Max(0, row.UsedSeconds - cut);
+            int effective;
+            if (category == "未分类")
+            {
+                // A standalone unclassified site is already part of the browser foreground row, so
+                // adding it to 未分类 would double count. A merged service group, however, owns its
+                // website portion and must keep it in 未分类 totals.
+                effective = row.GroupKey.Length > 0
+                    ? Math.Max(0, row.UsedSeconds - cut)
+                    : Math.Max(0, row.AppUsedSeconds - cut);
+            }
+            else
+            {
+                effective = Math.Max(0, row.UsedSeconds - cut);
+            }
             if (effective <= 0) continue;
             totals[category] = totals.TryGetValue(category, out var prior) ? prior + effective : effective;
         }
         return totals;
+    }
+
+    private static int BrowserAttributedNamedSiteSeconds(AnchorConfig config, DailyUsage usage, ServiceUsageInfo row)
+    {
+        if (usage.BrowserSiteSeconds is null || usage.BrowserSiteSeconds.Count == 0) return 0;
+        var processes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (row.ServiceId.StartsWith("app:", StringComparison.OrdinalIgnoreCase))
+        {
+            var p = NormalizeProcessName(row.ServiceId[4..]);
+            if (UsageDisplay.IsBrowserProcess("app:" + p)) processes.Add(p);
+        }
+        if (row.GroupKey.Length > 0)
+        {
+            foreach (var rule in config.AppRules)
+            {
+                if (!string.Equals(NormalizeServiceGroup(rule.ServiceGroup), row.GroupKey, StringComparison.OrdinalIgnoreCase)) continue;
+                var p = NormalizeProcessName(rule.ProcessName);
+                if (UsageDisplay.IsBrowserProcess("app:" + p)) processes.Add(p);
+            }
+        }
+        if (processes.Count == 0) return 0;
+        var total = 0;
+        foreach (var pair in usage.BrowserSiteSeconds)
+        {
+            var key = pair.Key ?? "";
+            var separator = key.IndexOf('|');
+            if (separator <= 0 || separator == key.Length - 1) continue;
+            var process = NormalizeProcessName(key[..separator]);
+            if (!processes.Contains(process)) continue;
+            var domain = NormalizeDomain(key[(separator + 1)..]);
+            var category = GetCategoryForService(config, "site:" + domain);
+            if (string.IsNullOrWhiteSpace(category) || category.Trim() == "未分类") continue;
+            total += Math.Max(0, pair.Value);
+        }
+        return total;
     }
 
     private static bool HasBrowserAppPortion(AnchorConfig config, ServiceUsageInfo row)

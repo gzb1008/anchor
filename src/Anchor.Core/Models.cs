@@ -172,6 +172,13 @@ public sealed class DailyUsage
     public Dictionary<string, int> AppSeconds { get; set; } = new();
     /// <summary>Lower-case domain or rule domain → active seconds.</summary>
     public Dictionary<string, int> SiteSeconds { get; set; } = new();
+    /// <summary>
+    /// Website seconds attributed to the browser process that was foreground when the extension
+    /// reported them. Key format: "chrome.exe|youtube.com". Used to subtract each browser's own
+    /// website time from that browser's foreground row without shifting time across categories.
+    /// Older files do not have this field and fall back to the aggregate allocation.
+    /// </summary>
+    public Dictionary<string, int> BrowserSiteSeconds { get; set; } = new();
     /// <summary>Target key (app:steam.exe / site:youtube.com) → moment the grant expires.</summary>
     public Dictionary<string, DateTime> UnlockGrants { get; set; } = new();
     public List<UnlockRecord> Unlocks { get; set; } = new();

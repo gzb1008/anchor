@@ -1,7 +1,7 @@
 ; 锚点 Anchor — Inno Setup 安装脚本（Windows x64，当前用户安装，无需管理员）
 #define MyAppName "锚点 Anchor"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.12.2"
+  #define MyAppVersion "0.13.0"
 #endif
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"
@@ -57,33 +57,83 @@ Filename: "{app}\{#MyAppExeName}"; Parameters: "--minimized"; Description: "启�
 [Code]
 var
   RestartAfterSilent: Boolean;
+  DataDirParam: String;
 
 function InitializeSetup(): Boolean;
 var
   I: Integer;
 begin
   RestartAfterSilent := False;
+  DataDirParam := '';
   for I := 1 to ParamCount do
+  begin
     if CompareText(ParamStr(I), '/ANCHORRESTART=1') = 0 then
       RestartAfterSilent := True;
+    if Pos('/ANCHORDATADIR=', ParamStr(I)) = 1 then
+      DataDirParam := Copy(ParamStr(I), 16, Length(ParamStr(I)));
+  end;
   Result := True;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ResultCode: Integer;
+  Args: String;
 begin
   // In-app updates start the installer silently; bring Anchor back once files are in place.
   if (CurStep = ssPostInstall) and WizardSilent and RestartAfterSilent then
-    Exec(ExpandConstant('{app}\Anchor.exe'), '--minimized', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  begin
+    Args := '--minimized';
+    if DataDirParam <> '' then
+      Args := Args + ' --data-dir "' + DataDirParam + '"';
+    Exec(ExpandConstant('{app}\Anchor.exe'), Args, '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  end;
+end;
+
+function WaitForDefaultExit: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to 120 do
+  begin
+    if not CheckForMutexes('Local\Anchor.Desktop.Singleton') then
+    begin
+      Result := True;
+      Exit;
+    end;
+    Sleep(100);
+  end;
+end;
+
+procedure RequestAnchorExit(WaitDefault: Boolean);
+var
+  ResultCode: Integer;
+  Args: String;
+begin
+  // Newer builds listen for --request-exit, flush usage and release their mutex. Older builds
+  // ignore the flag; only the default instance then falls back to taskkill below.
+  Args := '--request-exit';
+  if DataDirParam <> '' then
+    Args := Args + ' --data-dir "' + DataDirParam + '"';
+  if FileExists(ExpandConstant('{app}\Anchor.exe')) then
+    Exec(ExpandConstant('{app}\Anchor.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if WaitDefault then
+  begin
+    if not WaitForDefaultExit then
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Anchor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end
+  else if DataDirParam <> '' then
+    Sleep(1800);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  ResultCode: Integer;
+  HadDefault: Boolean;
 begin
   Result := '';
-  if CheckForMutexes('Local\Anchor.Desktop.Singleton') then
+  HadDefault := CheckForMutexes('Local\Anchor.Desktop.Singleton');
+  if HadDefault then
   begin
     if not WizardSilent then
     begin
@@ -95,7 +145,13 @@ begin
         Exit;
       end;
     end;
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM Anchor.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RequestAnchorExit(True);
+  end
+  else if DataDirParam <> '' then
+  begin
+    // A custom --data-dir instance uses a data-specific mutex. Ask that instance to exit and
+    // give it time to flush; never kill every Anchor.exe (that could kill an unrelated test copy).
+    RequestAnchorExit(False);
   end;
 end;
 
@@ -103,5 +159,8 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   // The app owns this HKCU value; remove it on uninstall so it cannot point at a deleted exe.
   if CurUninstallStep = usUninstall then
+  begin
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Anchor');
+    RequestAnchorExit(CheckForMutexes('Local\Anchor.Desktop.Singleton'));
+  end;
 end;

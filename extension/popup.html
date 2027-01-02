@@ -51,12 +51,13 @@
   .pair p { margin: 7px 0 0; color: #7f93a6; font-size: 10.5px; line-height: 1.6; }
   .pair-form { display: flex; gap: 7px; margin-top: 9px; }
   .pair-form[hidden] { display: none; }
-  .pair input {
+  .pair input, .pair textarea {
     flex: 1 1 auto; min-width: 0; border: 1px solid #2a3b4a; border-radius: 8px;
     background: #0b141b; color: #eaf2f8; padding: 7px 10px; font: inherit;
-    font-size: 13px; letter-spacing: 2px; outline: none;
+    font-size: 11.5px; letter-spacing: 0; outline: none;
   }
-  .pair input:focus { border-color: #34d3bd; }
+  .pair textarea { resize: none; height: 46px; line-height: 1.45; word-break: break-all; }
+  .pair input:focus, .pair textarea:focus { border-color: #34d3bd; }
   .pair button.primary { background: #34d3bd; color: #0b1d1e; font-weight: 700; }
   .pair button.primary:hover { background: #5de6d2; }
   .pair button[hidden] { display: none; }
@@ -92,16 +93,16 @@
       <strong id="pairTitle">浏览器尚未配对</strong>
       <span class="pair-badge" id="pairBadge">未配对</span>
     </div>
-    <p id="pairHint">打开桌面端「设置 → 本机接口与浏览器配对」，生成 6 位配对码后在这里输入。</p>
+    <p id="pairHint">打开桌面端「设置 → 本机接口与浏览器配对」，点「生成配对串」后复制，在这里粘贴导入。</p>
     <div class="pair-form" id="pairForm">
-      <input id="pairCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="6 位配对码" aria-label="配对码">
-      <button id="pairBtn" class="primary" type="button">配对</button>
+      <textarea id="pairInvite" rows="2" autocomplete="off" spellcheck="false" placeholder="ANCHORPAIR1.… 配对串" aria-label="配对串"></textarea>
+      <button id="pairBtn" class="primary" type="button">导入配对串</button>
     </div>
     <button id="repairBtn" type="button" hidden>重新配对</button>
     <p class="pair-error" id="pairError" role="alert"></p>
   </div>
   <div class="actions">
-    <span class="version">v0.12.2 · 仅本机通信</span>
+    <span class="version">v0.13.0 · 仅本机通信</span>
     <button id="refreshBtn" type="button">重新检查</button>
   </div>
   <script src="auth.js"></script>

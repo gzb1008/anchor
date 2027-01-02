@@ -140,7 +140,7 @@
     <h2>5. 你的数据控制与删除</h2>
     <ul>
       <li><strong>本地删除：</strong>退出锚点后删除 <code>%LOCALAPPDATA%\Anchor</code>（或程序同级的 <code>data\</code>）即可移除全部规则、用量、解锁记录、已保存的 AI 复盘、日志、已下载的更新安装包与更新备份；卸载桌面程序不会自动删除该数据文件夹。</li>
-      <li><strong>浏览器数据：</strong>在浏览器扩展管理页移除「锚点 Anchor · 网站守护」会删除扩展的本地规则缓存、未设限上报开关和配对标识/密钥；扩展不保留云端副本。也可以在桌面端「设置 → 本机接口与浏览器配对」撤销某个浏览器，撤销后它必须重新输入配对码。</li>
+      <li><strong>浏览器数据：</strong>在浏览器扩展管理页移除「锚点 Anchor · 网站守护」会删除扩展的本地规则缓存、未设限上报开关和配对标识/密钥；扩展不保留云端副本。也可以在桌面端「设置 → 本机接口与浏览器配对」撤销某个浏览器，撤销后它必须重新导入配对串。</li>
       <li><strong>关闭 AI：</strong>在桌面程序「设置 → AI 解锁审核（可选）」关闭 AI 解锁审核和「允许 AI 读取用量统计做复盘」两个开关，并可清空 API Key，即可停止所有 AI 请求；删除 <code>reviews\</code> 可移除已保存的复盘。如果旧密文在当前 Windows 用户下无法解密，它会被保留以防止静默丢失；输入新 Key 会替换它，或可在退出后手动删除配置中的 <code>Ai.ApiKey</code>。</li>
       <li><strong>旧版本备份：</strong>旧版一键安装前留下的 <code>updates\backup-*</code>、升级时保留作备份的旧安装目录 <code>%LOCALAPPDATA%\Programs\Anchor\data\config.json</code>，以及旧版生成的 <code>config.corrupt-*.json</code> 里可能存在明文 API Key；请检查并删除这些旧文件或手动去掉 <code>Ai.ApiKey</code>，并在 AI 服务商处重置旧 Key。当前版本的更新备份和损坏诊断副本已经不含 Key。</li>
       <li>开发者没有你的任何服务器端副本，因此也不存在需要向开发者申请导出、更正或删除的云端数据。</li>

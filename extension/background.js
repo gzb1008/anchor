@@ -14,10 +14,11 @@ const HEARTBEAT_SECONDS = 5;
 const MIN_TICK_GAP_MS = 4000;
 const RULES_MAX_AGE_MS = 60000;
 const FETCH_TIMEOUT_MS = 4000;
-const MAX_SEND_SECONDS = 30;
-// Persisted (tab id, host, timestamp) lets time survive MV3 service-worker suspension.
-const ACTIVE_ACCOUNT_KEY = 'anchorActiveAccount';
-const MAX_ACCRUAL_MS = 90000;
+const MAX_SEND_SECONDS = 120;
+// Per-tab (host, timestamp, fractional remainder) accounts survive MV3 service-worker
+// suspension and keep one tab's elapsed time from being credited to another tab.
+const TAB_ACCOUNTS_KEY = 'anchorTabAccounts';
+const MAX_ACCRUAL_MS = 120000;
 const DEFAULT_IDLE_THRESHOLD_SECONDS = 60;
 const NORMAL_WINDOW_TYPES = ['normal', 'popup', 'app'];
 const PAIRING_ID_KEY = 'anchorClientId';
@@ -28,8 +29,8 @@ let rulesCache = [];
 let categorySites = [];
 let rulesFetchedAt = 0;
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
-let activeAccount = null;
-let activeAccountLoaded = false;
+let tabAccounts = {};
+let tabAccountsLoaded = false;
 let pairing = null;
 let lastPairingFingerprint = '';
 let pairingRejected = false;
@@ -49,10 +50,34 @@ chrome.tabs.onActivated.addListener(() => tick());
 chrome.tabs.onUpdated.addListener((_id, changeInfo) => {
   if (changeInfo.status === 'complete' || changeInfo.url) tick();
 });
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (!tabAccounts[tabId]) return;
+  delete tabAccounts[tabId];
+  void saveTabAccounts();
+});
 chrome.windows.onFocusChanged.addListener((windowId) => {
   if (windowId !== chrome.windows.WINDOW_ID_NONE) tick();
 });
 chrome.idle.onStateChanged.addListener(() => tick());
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || message.type !== 'anchor-pairing-changed') return false;
+  // The popup has just imported a desktop-generated pairing string. Drop the in-memory pairing
+  // and rules caches and refresh immediately instead of waiting for the 30-second alarm.
+  pairing = null;
+  lastPairingFingerprint = '';
+  pairingRejected = false;
+  rulesCache = [];
+  categorySites = [];
+  rulesFetchedAt = 0;
+  tabAccounts = {};
+  tabAccountsLoaded = true;
+  lastTickStarted = 0;
+  (async () => {
+    try { await tick(); } catch (_) {}
+  })();
+  try { sendResponse({ ok: true }); } catch (_) {}
+  return false;
+});
 
 // While the worker stays alive, keep the heartbeat cadence at five seconds.
 setInterval(() => tick(), HEARTBEAT_SECONDS * 1000);
@@ -246,31 +271,45 @@ async function untrackedTrackingEnabled() {
   }
 }
 
-async function loadActiveAccount() {
-  if (activeAccountLoaded) return;
-  activeAccountLoaded = true;
+async function loadTabAccounts() {
+  if (tabAccountsLoaded) return;
+  tabAccountsLoaded = true;
   try {
-    const stored = await chrome.storage.local.get([ACTIVE_ACCOUNT_KEY]);
-    const value = stored[ACTIVE_ACCOUNT_KEY];
-    if (value && typeof value.tabId === 'number' && typeof value.host === 'string' && Number.isFinite(value.at)) {
-      activeAccount = value;
+    const stored = await chrome.storage.local.get([TAB_ACCOUNTS_KEY]);
+    const list = stored[TAB_ACCOUNTS_KEY];
+    if (!Array.isArray(list)) return;
+    const next = {};
+    for (const value of list) {
+      if (value && typeof value.tabId === 'number' && typeof value.host === 'string' && Number.isFinite(value.at)) {
+        next[value.tabId] = value;
+      }
     }
+    tabAccounts = next;
   } catch (_) {}
 }
 
-async function saveActiveAccount(value) {
-  activeAccount = value;
-  activeAccountLoaded = true;
-  try { await chrome.storage.local.set({ [ACTIVE_ACCOUNT_KEY]: value }); } catch (_) {}
+async function saveTabAccounts() {
+  try { await chrome.storage.local.set({ [TAB_ACCOUNTS_KEY]: Object.values(tabAccounts) }); } catch (_) {}
 }
 
-function elapsedSeconds(now, tabId, host) {
-  if (!activeAccount) return 0;
-  if (activeAccount.tabId !== tabId || activeAccount.host !== host) return 0;
-  const delta = now - activeAccount.at;
-  if (!Number.isFinite(delta) || delta <= 0 || delta > MAX_ACCRUAL_MS) return 0;
-  // Floor: never report more whole seconds than actually elapsed. The server still caps to 30.
-  return Math.min(MAX_SEND_SECONDS, Math.max(0, Math.floor(delta / 1000)));
+// Returns whole seconds and the fractional millisecond remainder for one active tab. A tab that
+// was not observed in the immediately preceding tick starts a fresh account; time spent while it
+// was not the observed active tab is never silently credited to it.
+function accrueActiveTab(now, tab, host, countable) {
+  const existing = tabAccounts[tab.id];
+  const continuing = existing && existing.host === host && Number.isFinite(existing.at);
+  let seconds = 0;
+  let carryMs = 0;
+  if (countable && continuing) {
+    const delta = now - existing.at;
+    if (Number.isFinite(delta) && delta > 0 && delta <= MAX_ACCRUAL_MS) {
+      const totalMs = (Number.isFinite(existing.carryMs) ? existing.carryMs : 0) + delta;
+      seconds = Math.min(MAX_SEND_SECONDS, Math.floor(totalMs / 1000));
+      carryMs = Math.max(0, totalMs - seconds * 1000);
+    }
+  }
+  tabAccounts[tab.id] = { tabId: tab.id, host, at: now, carryMs };
+  return seconds;
 }
 
 async function handleOffline(tab, hostname, href, force = false) {
@@ -284,7 +323,19 @@ async function handleOffline(tab, hostname, href, force = false) {
     + '?return=' + encodeURIComponent(href)
     + '&host=' + encodeURIComponent(hostname)
     + '&name=' + encodeURIComponent(rule ? (rule.displayName || rule.domain) : (category.categoryName || hostname));
+  if (!(await isStillOnTabUrl(tab.id, href))) return;
   try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
+}
+
+// The token request / offline decision is asynchronous. Only redirect if the user is still on the
+// restricted page; otherwise a late response would yank a page they navigated to back to the wall.
+async function isStillOnTabUrl(tabId, href) {
+  try {
+    const current = await chrome.tabs.get(tabId);
+    return Boolean(current && current.url === href);
+  } catch (_) {
+    return false;
+  }
 }
 
 async function openUnlockPage(tab, data, hostname, href) {
@@ -317,6 +368,7 @@ async function openUnlockPage(tab, data, hostname, href) {
     + '&name=' + encodeURIComponent(data.ruleName || '这个网站')
     + '&return=' + encodeURIComponent(href)
     + (pageToken ? '&pt=' + encodeURIComponent(pageToken) : '');
+  if (!(await isStillOnTabUrl(tab.id, href))) return;
   try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
 }
 
@@ -326,9 +378,9 @@ async function tick() {
   if (now - lastTickStarted < MIN_TICK_GAP_MS) return;
   lastTickStarted = now;
   inflight = true;
-  let nextActiveAccount = null;
+  const seenTabs = new Set();
   try {
-    await loadActiveAccount();
+    await loadTabAccounts();
     await loadPairing();
     await loadCachedRules();
     const hasPairing = Boolean(pairing);
@@ -364,12 +416,13 @@ async function tick() {
       const hostname = url.hostname.toLowerCase();
       const tracked = matchCachedRule(hostname) !== null || matchCategorySite(hostname) !== null;
       if (!tracked && !untracked) continue;
+      seenTabs.add(tab.id);
 
       // A focused tab that is actually producing audio (e.g. a long video) keeps counting even
       // when no mouse/keyboard input has arrived for a while. Otherwise 60 s of watching would
       // silently stop the clock and long videos would never consume their quota.
       const countable = hasPairing && win.focused === true && (idleActive || tab.audible === true);
-      const seconds = countable ? elapsedSeconds(now, tab.id, hostname) : 0;
+      const seconds = accrueActiveTab(now, tab, hostname, countable);
 
       let data;
       try {
@@ -396,16 +449,19 @@ async function tick() {
         continue;
       }
 
-      if (countable) nextActiveAccount = { tabId: tab.id, host: hostname, at: now };
-
       if (!data.allowed && data.target) {
         await openUnlockPage(tab, data, hostname, tab.url);
       }
     }
+    // Any tab that was not the observed active tab in this tick must not bank time while the
+    // user is elsewhere (including untracked tabs or a minimized/unfocused window).
+    for (const key of Object.keys(tabAccounts)) {
+      if (!seenTabs.has(Number(key))) delete tabAccounts[key];
+    }
   } catch (error) {
     console.warn('anchor tick failed', error);
   } finally {
-    await saveActiveAccount(nextActiveAccount);
+    await saveTabAccounts();
     inflight = false;
   }
 }

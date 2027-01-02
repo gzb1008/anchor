@@ -95,7 +95,7 @@ async function startServer() {
         return;
       }
       if (req.method === 'GET' && req.url === '/api/health') {
-        sendJson(200, { ok: true, version: '0.12.2', ticketsRemaining: 2 });
+        sendJson(200, { ok: true, version: '0.13.0', ticketsRemaining: 2 });
         return;
       }
       const protectedPath = req.url === '/api/rules' || req.url === '/api/site/heartbeat' || req.url === '/api/unlock/page';
@@ -174,7 +174,7 @@ function loadBackground(server, options = {}) {
     ...(options.storage ?? {}),
   };
   const listeners = {
-    installed: [], startup: [], alarm: [], activated: [], updated: [], focus: [], idle: [],
+    installed: [], startup: [], alarm: [], activated: [], updated: [], removed: [], focus: [], idle: [], message: [],
   };
   let intervalCallback = null;
 
@@ -182,6 +182,7 @@ function loadBackground(server, options = {}) {
     runtime: {
       onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
       onStartup: { addListener: (fn) => listeners.startup.push(fn) },
+      onMessage: { addListener: (fn) => listeners.message.push(fn) },
       getURL: (path) => 'chrome-extension://testid/' + path,
     },
     alarms: {
@@ -189,6 +190,12 @@ function loadBackground(server, options = {}) {
       onAlarm: { addListener: (fn) => listeners.alarm.push(fn) },
     },
     tabs: {
+      get: async (id) => {
+        if (id === state.tab.id) return { ...state.tab };
+        const extra = state.extraWindows.find((entry) => entry.tab.id === id);
+        if (extra) return { ...extra.tab };
+        throw new Error('tab not found');
+      },
       query: async (query = {}) => {
         if (query.windowId === undefined || query.windowId === state.win.id) return [{ ...state.tab }];
         const extra = state.extraWindows.find((entry) => entry.win.id === query.windowId);
@@ -203,6 +210,7 @@ function loadBackground(server, options = {}) {
       },
       onActivated: { addListener: (fn) => listeners.activated.push(fn) },
       onUpdated: { addListener: (fn) => listeners.updated.push(fn) },
+      onRemoved: { addListener: (fn) => listeners.removed.push(fn) },
     },
     windows: {
       WINDOW_ID_NONE: -1,
@@ -259,7 +267,7 @@ function loadPopup(options = {}) {
   const elements = {};
   for (const id of [
     'status', 'statusText', 'hint', 'tickets', 'rules', 'night', 'refreshBtn', 'trackUntracked', 'trackHint',
-    'pairTitle', 'pairBadge', 'pairHint', 'pairForm', 'pairCode', 'pairBtn', 'repairBtn', 'pairError',
+    'pairTitle', 'pairBadge', 'pairHint', 'pairForm', 'pairInvite', 'pairBtn', 'repairBtn', 'pairError',
   ]) {
     elements[id] = {
       id, checked: false, textContent: '', innerHTML: '', value: '', disabled: false,
@@ -488,7 +496,22 @@ test('ticks are throttled and rules are refreshed after a minute', async () => {
     assert.equal(server.state.requests.filter((r) => r.url === '/api/rules').length, 2);
     assert.equal(bg.storage.anchorRules.length, 2);
     assert.equal(server.state.heartbeats.length, 3);
-    assert.equal(server.state.heartbeats[2].seconds, 30, 'suspended/long gaps are capped at 30s per heartbeat');
+    assert.equal(server.state.heartbeats[2].seconds, 61, 'a delayed alarm beyond 30s still reports real elapsed time (capped at 120s)');
+  } finally {
+    await server.close();
+  }
+});
+
+test('fractional seconds are carried between heartbeats instead of being dropped', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server);
+    await bg.tick();                       // establishes the account at t0
+    bg.state.now += 4600;
+    await bg.tick();
+    bg.state.now += 4400;
+    await bg.tick();
+    assert.deepEqual(server.state.heartbeats.map((h) => h.seconds), [0, 4, 5]);
   } finally {
     await server.close();
   }
@@ -832,25 +855,49 @@ test('an unsigned 401 cannot silently disable remembered rules; it fails closed 
   }
 });
 
-test('popup pairs with a six-digit code, checks the signed response, and then loads signed rules', async () => {
+test('popup imports a desktop-generated pairing string without uploading the secret', async () => {
   const server = await startServer();
   try {
+    const clientId = 'client-test-000001';
+    const secret = 'testSecret-testSecret-testSecret-1234567890';
+    server.state.secrets.set(clientId, secret);
     const popup = loadPopup({ useServer: server, storage: {} });
     assert.equal(await waitFor(() => popup.elements.pairForm.hidden === false
       && /需要完成配对/.test(popup.elements.statusText.textContent)), true);
 
-    popup.elements.pairCode.value = '000000';
+    popup.elements.pairInvite.value = '000000';
     await popup.elements.pairBtn.fire('click');
     assert.equal(popup.storage.anchorClientId, undefined);
-    assert.match(popup.elements.pairError.textContent, /配对码|配对失败/);
+    assert.match(popup.elements.pairError.textContent, /配对串/);
 
-    popup.elements.pairCode.value = '123456';
+    const before = server.state.requests.length;
+    popup.elements.pairInvite.value = `ANCHORPAIR1.${clientId}.${secret}`;
     await popup.elements.pairBtn.fire('click');
-    assert.ok(popup.storage.anchorClientId && popup.storage.anchorClientSecret);
+    assert.equal(popup.storage.anchorClientId, clientId);
+    assert.equal(popup.storage.anchorClientSecret, secret);
+    assert.equal(await waitFor(() => popup.elements.pairTitle.textContent === '已配对'), true);
     assert.equal(popup.elements.pairForm.hidden, true);
-    assert.equal(popup.elements.pairTitle.textContent, '已配对');
     assert.match(popup.elements.statusText.textContent, /锚点正在守护/);
     assert.equal(popup.elements.rules.textContent, '1 条');
+    // Importing must never POST the long-term secret to a loopback listener.
+    assert.equal(server.state.requests.slice(before).some((entry) => entry.url === '/api/pair'), false);
+    assert.equal(server.state.requests.slice(before).some((entry) => entry.method === 'POST'), false);
+  } finally {
+    await server.close();
+  }
+});
+
+test('the background worker reacts immediately to a pairing-changed message', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server, { storage: { anchorClientId: '', anchorClientSecret: '' } });
+    await bg.tick();
+    bg.storage.anchorClientId = TEST_CLIENT_ID;
+    bg.storage.anchorClientSecret = TEST_SECRET;
+    const before = server.state.requests.length;
+    assert.equal(typeof bg.listeners.message[0], 'function');
+    bg.listeners.message[0]({ type: 'anchor-pairing-changed' }, {}, () => {});
+    assert.equal(await waitFor(() => server.state.requests.slice(before).some((entry) => entry.url === '/api/rules')), true);
   } finally {
     await server.close();
   }

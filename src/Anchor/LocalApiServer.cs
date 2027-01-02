@@ -47,10 +47,10 @@ public sealed class LocalApiServer : IDisposable
         _auth = new LocalApiAuth(service.RootDir);
     }
 
-    public PairingCodeInfo CreatePairingCode() => _auth.CreatePairingCode();
+    public bool TryCreatePairingInvite(out PairingInviteInfo? invite, out string error)
+        => _auth.TryCreatePairingInvite(out invite, out error);
     public IReadOnlyList<PairingClientInfo> PairedClients => _auth.ListClients();
     public bool RevokePairingClient(string clientId) => _auth.RevokeClient(clientId);
-    public DateTime? CurrentPairingCodeExpiresUtc => _auth.CurrentCodeExpiresUtc;
     public string? PairingWarning => _auth.LastWarning;
 
     public void Start()
@@ -199,38 +199,9 @@ public sealed class LocalApiServer : IDisposable
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.12.2",
+                        ok = true, name = "anchor", version = "0.13.0",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
-                    return;
-                }
-
-                if (method == "POST" && path == "/api/pair")
-                {
-                    using var pairDoc = TryParseJson(body);
-                    if (pairDoc is null || pairDoc.RootElement.ValueKind != JsonValueKind.Object)
-                    {
-                        await WriteJsonAsync(stream, 400, new { success = false, error = "invalid json" }, origin, token);
-                        return;
-                    }
-                    string ReadText(string name) => pairDoc.RootElement.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
-                        ? el.GetString() ?? "" : "";
-                    // The pairing code is the authorization factor for this one endpoint. The response
-                    // is signed with the newly supplied secret so the extension can reject a fake success.
-                    var pairCode = ReadText("code");
-                    var pairClientId = ReadText("clientId");
-                    var pairSecret = ReadText("secret");
-                    var pairName = ReadText("name");
-                    if (!_auth.TryPair(pairCode, pairClientId, pairSecret, pairName, out var paired, out var pairError))
-                    {
-                        await WriteJsonAsync(stream, 400, new { success = false, error = pairError }, origin, token);
-                        return;
-                    }
-                    Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
-                    await WriteJsonAsync(stream, 200, new
-                    {
-                        success = true, clientId = paired!.Id, name = paired.Name, version = "0.12.2",
-                    }, origin, token, pairingSecret: pairSecret);
                     return;
                 }
 
@@ -272,7 +243,7 @@ public sealed class LocalApiServer : IDisposable
                         .ToList();
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.12.2", now = _service.Now,
+                        name = "anchor", version = "0.13.0", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
@@ -498,7 +469,7 @@ public sealed class LocalApiServer : IDisposable
     }
 
     private static async Task WriteJsonAsync(Stream stream, int status, object payload, string? origin, CancellationToken token,
-        LocalApiAuthContext? auth = null, string? pairingSecret = null)
+        LocalApiAuthContext? auth = null)
     {
         var json = JsonSerializer.Serialize(payload, JsonOut);
         var bodyBytes = Encoding.UTF8.GetBytes(json);
@@ -506,11 +477,6 @@ public sealed class LocalApiServer : IDisposable
         if (auth is not null)
         {
             var signature = LocalApiProtocol.SignResponse(auth.Secret, auth.Nonce, status, bodyBytes);
-            extra = new List<string> { "X-Anchor-Response-Signature: " + signature };
-        }
-        else if (!string.IsNullOrEmpty(pairingSecret))
-        {
-            var signature = LocalApiProtocol.SignPairingResponse(pairingSecret!, status, bodyBytes);
             extra = new List<string> { "X-Anchor-Response-Signature: " + signature };
         }
         await WriteResponseAsync(stream, status, "application/json; charset=utf-8", json, origin, extra, token);

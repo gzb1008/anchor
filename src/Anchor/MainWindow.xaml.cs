@@ -81,10 +81,10 @@ public partial class MainWindow : Window
     private UpdateSignatureState _installerSignature = UpdateSignatureState.Unsigned;
     private bool _updateBusy;
     private bool _updateDownloading;
-    private string _pairingCode = "";
-    private DateTime? _pairingCodeExpiresUtc;
+    private string _pairingInvite = "";
+    private DateTime? _pairingInviteExpiresUtc;
     private string _pairingListSignature = "";
-    private string? _tourPairingCode;
+    private string? _tourPairingInvite;
     private List<PairingClientInfo>? _tourPairingClients;
 
     public MainWindow(AnchorService service, App app)
@@ -286,6 +286,7 @@ public partial class MainWindow : Window
             var usage = _service.Usage;
             var now = _service.Now;
             DateText.Text = now.ToString("M月d日 dddd", CultureInfo.GetCultureInfo("zh-CN"));
+            RefreshPendingRelaxationBanner();
 
             SyncCategoryOptions(cfg);
             SyncCategoryLimitEditor(cfg, usage);
@@ -365,6 +366,36 @@ public partial class MainWindow : Window
         }
     }
 
+    private void RefreshPendingRelaxationBanner()
+    {
+        var seconds = _service.PendingRelaxationSecondsRemaining;
+        if (seconds is null)
+        {
+            PendingRelaxationBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        PendingRelaxationBanner.Visibility = Visibility.Visible;
+        var remaining = seconds.Value;
+        var when = remaining >= 60
+            ? $"约 {Math.Ceiling(remaining / 60.0):0} 分钟后生效"
+            : $"约 {remaining} 秒后生效";
+        PendingRelaxationText.Text = $"已提交放宽保护的修改，将在{when}（冷却期内收紧保护、调整提醒等不改弱限制的操作仍立即生效）。";
+    }
+
+    private void CancelPendingRelaxation_Click(object sender, RoutedEventArgs e)
+    {
+        var cancelled = _service.CancelPendingRelaxation();
+        AppLog.Write(cancelled ? "pending relaxation cancelled" : "cancel pending relaxation: none");
+        RefreshDashboard();
+    }
+
+    private void NotifyRelaxationQueued()
+    {
+        MessageBox.Show(this,
+            "这是放宽保护的修改，已进入 15 分钟冷却，暂时仍按原设置运行。\n\n窗口顶部的提示条会显示剩余时间，也可以点「取消待生效修改」。冷却期内收紧保护立即生效；再次放宽会重新计算 15 分钟。",
+            "锚点 · 放宽保护需要冷却", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
     private void UpdateExtensionConnectionStatus()
     {
         try
@@ -386,7 +417,7 @@ public partial class MainWindow : Window
             if (pairedCount == 0)
             {
                 ExtensionStatusDot.Fill = (Brush)FindResource("AmberBrush");
-                ExtensionStatusText.Text = "还没有配对任何浏览器扩展。请到「设置 → 本机接口与浏览器配对」生成 6 位配对码，再在浏览器扩展弹窗里输入；完成前网站规则不会生效。";
+                ExtensionStatusText.Text = "还没有配对任何浏览器扩展。请到「设置 → 本机接口与浏览器配对」生成配对串，复制后粘贴到浏览器扩展弹窗导入；完成前网站规则不会生效。";
                 ExtensionStatusCard.Visibility = Visibility.Visible;
                 return;
             }
@@ -681,10 +712,16 @@ public partial class MainWindow : Window
             var newName = dialog.NewName;
             var ok = false;
             var error = "";
-            _service.UpdateConfig(c => ok = RuleEvaluator.TryRenameCategory(c, vm.Name, newName, out error));
+            var applied = _service.UpdateConfig(c => ok = RuleEvaluator.TryRenameCategory(c, vm.Name, newName, out error));
             if (!ok)
             {
                 ShowCategoryMessage(string.IsNullOrWhiteSpace(error) ? "改名失败。" : error, false);
+                RefreshDashboard();
+                return;
+            }
+            if (!applied)
+            {
+                ShowCategoryMessage("已加入冷却：这次分类修改约 15 分钟后生效，当前仍按原设置运行。", true);
                 RefreshDashboard();
                 return;
             }
@@ -742,10 +779,16 @@ public partial class MainWindow : Window
             var ok = false;
             var affected = 0;
             var error = "";
-            _service.UpdateConfig(c => ok = RuleEvaluator.TryDeleteCategory(c, vm.Name, out affected, out error));
+            var applied = _service.UpdateConfig(c => ok = RuleEvaluator.TryDeleteCategory(c, vm.Name, out affected, out error));
             if (!ok)
             {
                 ShowCategoryMessage(string.IsNullOrWhiteSpace(error) ? "删除失败。" : error, false);
+                RefreshDashboard();
+                return;
+            }
+            if (!applied)
+            {
+                ShowCategoryMessage("已加入冷却：删除分类约 15 分钟后生效，当前仍按原设置运行。", true);
                 RefreshDashboard();
                 return;
             }
@@ -792,10 +835,10 @@ public partial class MainWindow : Window
                 }
                 if (minutes > 0) limits[vm.Name] = minutes;
             }
-            _service.UpdateConfig(cfg => cfg.CategoryLimits = limits);
+            var applied = _service.UpdateConfig(cfg => cfg.CategoryLimits = limits);
             _categoryLimitDirty = false;
             RefreshDashboard();
-            SetCategoryLimitStatus("已保存分类总限额", "SuccessBrush");
+            SetCategoryLimitStatus(applied ? "已保存分类总限额" : "已加入冷却：放宽总限额约 15 分钟后生效", "SuccessBrush");
         }
         catch (Exception ex)
         {
@@ -1634,7 +1677,16 @@ public partial class MainWindow : Window
         var error = "";
         try
         {
-            _service.UpdateConfig(config => ReviewSuggestionRules.TryApply(config, suggestion, out error));
+            var applied = _service.UpdateConfig(config => ReviewSuggestionRules.TryApply(config, suggestion, out error));
+            if (!applied)
+            {
+                suggestion.Applied = false;
+                _reviewStatusOk = true;
+                _reviewStatusMessage = "已加入冷却：这条放宽限额的建议约 15 分钟后生效；当前仍按原限额运行。";
+                ApplyReviewStatus();
+                RefreshDashboard();
+                return;
+            }
         }
         catch (Exception ex)
         {
@@ -1776,13 +1828,14 @@ public partial class MainWindow : Window
         {
             var target = (vm.IsSite ? "site:" : "app:") + vm.TargetHint;
             var cat = (category ?? "").Trim();
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 var serviceId = RuleEvaluator.ServiceId(cfg, target);
                 cfg.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 if (cat.Length == 0 || cat == "未分类") cfg.ServiceCategories.Remove(serviceId);
                 else cfg.ServiceCategories[serviceId] = cat;
             });
+            if (!applied) NotifyRelaxationQueued();
             RefreshDashboard();
         }
         catch (Exception ex)
@@ -1796,12 +1849,13 @@ public partial class MainWindow : Window
         try
         {
             var cat = (category ?? "").Trim();
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.ServiceCategories ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 if (cat.Length == 0 || cat == "未分类") cfg.ServiceCategories.Remove(vm.ServiceId);
                 else cfg.ServiceCategories[vm.ServiceId] = cat;
             });
+            if (!applied) NotifyRelaxationQueued();
             RefreshDashboard();
         }
         catch (Exception ex)
@@ -2004,7 +2058,7 @@ public partial class MainWindow : Window
     {
         try
         {
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 if (vm.IsSite)
                 {
@@ -2017,6 +2071,7 @@ public partial class MainWindow : Window
                     if (rule is not null) rule.Enabled = enabled;
                 }
             });
+            if (!applied) NotifyRelaxationQueued();
             AppLog.Write($"rule {(vm.IsSite ? "site" : "app")} {vm.TargetHint} enabled={enabled}");
         }
         catch (Exception ex)
@@ -2055,7 +2110,7 @@ public partial class MainWindow : Window
         if (editor.ShowDialog() == true && editor.ResultApp is not null)
         {
             var newRule = editor.ResultApp;
-            _service.UpdateConfig(cfg => cfg.AppRules.Add(newRule));
+            if (!_service.UpdateConfig(cfg => cfg.AppRules.Add(newRule))) NotifyRelaxationQueued();
             RefreshDashboard();
         }
     }
@@ -2075,11 +2130,12 @@ public partial class MainWindow : Window
         if (editor.ShowDialog() == true && editor.ResultApp is not null)
         {
             var updated = editor.ResultApp;
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 var index = cfg.AppRules.FindIndex(r => r.Id == updated.Id);
                 if (index >= 0) cfg.AppRules[index] = updated;
             });
+            if (!applied) NotifyRelaxationQueued();
             RefreshDashboard();
         }
     }
@@ -2091,7 +2147,7 @@ public partial class MainWindow : Window
             $"删除后不再受这条规则约束，今天已统计的时长会保留。\n\n确定删除「{vm.Name}」吗？", "锚点",
             MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes) return;
-        _service.UpdateConfig(cfg => cfg.AppRules.RemoveAll(r => r.Id == vm.Id));
+        if (!_service.UpdateConfig(cfg => cfg.AppRules.RemoveAll(r => r.Id == vm.Id))) NotifyRelaxationQueued();
         RefreshDashboard();
     }
 
@@ -2102,7 +2158,7 @@ public partial class MainWindow : Window
         if (editor.ShowDialog() == true && editor.ResultSite is not null)
         {
             var newRule = editor.ResultSite;
-            _service.UpdateConfig(cfg => cfg.SiteRules.Add(newRule));
+            if (!_service.UpdateConfig(cfg => cfg.SiteRules.Add(newRule))) NotifyRelaxationQueued();
             RefreshDashboard();
         }
     }
@@ -2117,11 +2173,12 @@ public partial class MainWindow : Window
         if (editor.ShowDialog() == true && editor.ResultSite is not null)
         {
             var updated = editor.ResultSite;
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 var index = cfg.SiteRules.FindIndex(r => r.Id == updated.Id);
                 if (index >= 0) cfg.SiteRules[index] = updated;
             });
+            if (!applied) NotifyRelaxationQueued();
             RefreshDashboard();
         }
     }
@@ -2133,7 +2190,7 @@ public partial class MainWindow : Window
             $"删除后不再限制这个网站，今天已统计的时长会保留。\n\n确定删除「{vm.Name}」吗？", "锚点",
             MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (answer != MessageBoxResult.Yes) return;
-        _service.UpdateConfig(cfg => cfg.SiteRules.RemoveAll(r => r.Id == vm.Id));
+        if (!_service.UpdateConfig(cfg => cfg.SiteRules.RemoveAll(r => r.Id == vm.Id))) NotifyRelaxationQueued();
         RefreshDashboard();
     }
 
@@ -2441,6 +2498,8 @@ public partial class MainWindow : Window
             startInfo.ArgumentList.Add("/SUPPRESSMSGBOXES");
             startInfo.ArgumentList.Add("/NORESTART");
             startInfo.ArgumentList.Add("/ANCHORRESTART=1");
+            if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR")))
+                startInfo.ArgumentList.Add("/ANCHORDATADIR=" + _service.RootDir);
             Process.Start(startInfo);
             _updateBusy = true;
             UpdateStatusText.Foreground = (Brush)FindResource("SuccessBrush");
@@ -2549,13 +2608,13 @@ public partial class MainWindow : Window
     {
         PairingSavedText.Text = "";
         PairingActionText.Text = "";
-        if (_app.IsTourMode && _tourPairingCode is not null)
+        if (_app.IsTourMode && _tourPairingInvite is not null)
         {
-            _pairingCode = _tourPairingCode;
-            _pairingCodeExpiresUtc = DateTime.UtcNow.AddSeconds(90);
-            PairingCodeText.Text = _tourPairingCode;
+            _pairingInvite = _tourPairingInvite;
+            _pairingInviteExpiresUtc = DateTime.UtcNow.AddSeconds(90);
+            SetPairingInviteText(_tourPairingInvite);
             PairingExpiryText.Text = "有效期还剩 90 秒";
-            PairingSavedText.Text = "配对码已生成：在浏览器扩展弹窗里输入上面 6 位数字。它只能成功使用一次。";
+            PairingSavedText.Text = "配对串已生成：复制后粘贴到浏览器扩展弹窗，再点「导入配对串」。";
             CreatePairingCodeButton.IsEnabled = true;
             RefreshPairingList(force: true);
             return;
@@ -2564,22 +2623,22 @@ public partial class MainWindow : Window
         CreatePairingCodeButton.IsEnabled = server is not null && server.IsRunning;
         if (server is null || !server.IsRunning)
         {
-            _pairingCode = "";
-            _pairingCodeExpiresUtc = null;
-            PairingCodeText.Text = "";
+            _pairingInvite = "";
+            _pairingInviteExpiresUtc = null;
+            SetPairingInviteText("");
             PairingExpiryText.Text = _app.IsTourMode ? "界面巡检模式不启动本机接口。" : "本机接口未运行。";
             PairingActionText.Text = _app.IsTourMode ? "" : ("本机接口未启动：" + (_app.ServerError ?? "未知原因"));
         }
-        else if (_pairingCodeExpiresUtc is { } expires && expires > DateTime.UtcNow && _pairingCode.Length == 6)
+        else if (_pairingInviteExpiresUtc is { } expires && expires > DateTime.UtcNow && _pairingInvite.Length > 0)
         {
-            PairingCodeText.Text = _pairingCode;
+            SetPairingInviteText(_pairingInvite);
             UpdatePairingCountdown();
         }
         else
         {
-            _pairingCode = "";
-            _pairingCodeExpiresUtc = null;
-            PairingCodeText.Text = "";
+            _pairingInvite = "";
+            _pairingInviteExpiresUtc = null;
+            SetPairingInviteText("");
             PairingExpiryText.Text = "";
         }
         RefreshPairingList(force: true);
@@ -2587,30 +2646,24 @@ public partial class MainWindow : Window
 
     private void UpdatePairingCountdown()
     {
-        var server = _app.Server;
-        if (server is null || !server.IsRunning) return;
-        var expires = server.CurrentPairingCodeExpiresUtc;
-        if (expires is null)
-        {
-            if (_pairingCodeExpiresUtc is not null)
-            {
-                _pairingCode = "";
-                _pairingCodeExpiresUtc = null;
-                PairingCodeText.Text = "";
-                PairingExpiryText.Text = "配对码已过期，请重新生成。";
-            }
-            return;
-        }
-        _pairingCodeExpiresUtc = expires;
-        var remaining = expires.Value - DateTime.UtcNow;
+        if (_pairingInvite.Length == 0 || _pairingInviteExpiresUtc is null) return;
+        var remaining = _pairingInviteExpiresUtc.Value - DateTime.UtcNow;
         if (remaining <= TimeSpan.Zero)
         {
-            PairingCodeText.Text = "";
-            PairingExpiryText.Text = "配对码已过期，请重新生成。";
+            _pairingInvite = "";
+            _pairingInviteExpiresUtc = null;
+            SetPairingInviteText("");
+            PairingExpiryText.Text = "配对串已过期，请重新生成。";
             return;
         }
-        PairingCodeText.Text = _pairingCode;
+        SetPairingInviteText(_pairingInvite);
         PairingExpiryText.Text = $"有效期还剩 {(int)Math.Ceiling(remaining.TotalSeconds)} 秒";
+    }
+
+    private void SetPairingInviteText(string text)
+    {
+        PairingInviteText.Text = text;
+        PairingInviteText.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void RefreshPairingList(bool force = false)
@@ -2642,7 +2695,7 @@ public partial class MainWindow : Window
     /// <summary>Synthetic pairing state for the UI screenshot tour only; never contacts the API.</summary>
     internal void ShowPairingForTour()
     {
-        _tourPairingCode = "482913";
+        _tourPairingInvite = "ANCHORPAIR1.client-tour-000001.tourSecret-tourSecret-tourSecret-1234";
         _tourPairingClients = new List<PairingClientInfo>
         {
             new()
@@ -2663,16 +2716,40 @@ public partial class MainWindow : Window
         var server = _app.Server;
         if (server is null || !server.IsRunning)
         {
-            PairingActionText.Text = "本机接口未运行，无法生成配对码：" + (_app.ServerError ?? "未知原因");
+            PairingActionText.Text = "本机接口未运行，无法生成配对串：" + (_app.ServerError ?? "未知原因");
             return;
         }
-        var info = server.CreatePairingCode();
-        _pairingCode = info.Code;
-        _pairingCodeExpiresUtc = info.ExpiresUtc;
-        PairingCodeText.Text = info.Code;
+        if (!server.TryCreatePairingInvite(out var info, out var error) || info is null)
+        {
+            PairingActionText.Text = error;
+            return;
+        }
+        _pairingInvite = info.Invite;
+        _pairingInviteExpiresUtc = info.ExpiresUtc;
+        SetPairingInviteText(info.Invite);
         PairingExpiryText.Text = "有效期还剩 " + (int)Math.Ceiling((info.ExpiresUtc - DateTime.UtcNow).TotalSeconds) + " 秒";
-        PairingSavedText.Text = "配对码已生成：在浏览器扩展弹窗里输入上面 6 位数字。它只能成功使用一次。";
+        PairingSavedText.Text = "配对串已生成：点「复制配对串」，在浏览器扩展弹窗里粘贴导入。配对串 2 分钟内有效。";
         PairingActionText.Text = "";
+        RefreshPairingList(force: true);
+    }
+
+    private void CopyPairing_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pairingInvite.Length == 0)
+        {
+            PairingActionText.Text = "先点「生成配对串」。";
+            return;
+        }
+        try
+        {
+            Clipboard.SetText(_pairingInvite);
+            PairingSavedText.Text = "配对串已复制到剪贴板：粘贴到浏览器扩展弹窗的配对框，再点「导入配对串」。";
+            PairingActionText.Text = "";
+        }
+        catch (Exception ex)
+        {
+            PairingActionText.Text = "复制失败，请手动选中上面的配对串复制：" + ex.Message;
+        }
     }
 
     private void RevokePairing_Click(object sender, RoutedEventArgs e)
@@ -2688,7 +2765,7 @@ public partial class MainWindow : Window
             PairingActionText.Text = "先在列表里选中要撤销的浏览器。";
             return;
         }
-        if (MessageBox.Show(this, $"撤销「{client.Name}」的配对？\n\n撤销后这个浏览器扩展需要重新输入配对码才能继续上报网站时长。", "锚点 · 撤销浏览器配对",
+        if (MessageBox.Show(this, $"撤销「{client.Name}」的配对？\n\n撤销后这个浏览器扩展需要重新导入配对串才能继续上报网站时长。", "锚点 · 撤销浏览器配对",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
             return;
         var removed = server.RevokePairingClient(client.Id);
@@ -2845,13 +2922,13 @@ public partial class MainWindow : Window
         try
         {
             var sound = ReminderSoundCheck.IsChecked == true;
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.QuotaReminderPercent = percent;
                 cfg.UnlockReminderSeconds = lead;
                 cfg.ReminderSound = sound;
             });
-            ShowReminderResult("已保存提醒设置", true);
+            ShowReminderResult(applied ? "已保存提醒设置" : "已加入冷却：提醒设置约 15 分钟后生效", true);
             RefreshDashboard();
         }
         catch (Exception ex)
@@ -2941,7 +3018,7 @@ public partial class MainWindow : Window
                     return;
             }
             var removedSet = new HashSet<string>(removed, StringComparer.OrdinalIgnoreCase);
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.UsageCategories = nextNames;
                 cfg.CategoryLimits = limits;
@@ -2952,6 +3029,12 @@ public partial class MainWindow : Window
                         if (removedSet.Contains((cfg.ServiceCategories[key] ?? "").Trim())) cfg.ServiceCategories.Remove(key);
                 }
             });
+            if (!applied)
+            {
+                ShowCategoryMessage("已加入冷却：分类/总限额修改约 15 分钟后生效，当前仍按原设置运行。", true);
+                RefreshDashboard();
+                return;
+            }
             RefreshCategorySettingsFields();
             ShowCategoryMessage(
                 (parts.Count > 0 ? $"已保存 {_service.Config.UsageCategories.Count} 个分类" : "已恢复默认分类")
@@ -2995,7 +3078,7 @@ public partial class MainWindow : Window
             var normalizedStart = start.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
             var normalizedEnd = end.ToString(@"hh\:mm", CultureInfo.InvariantCulture);
             var enabled = NightLockCheck.IsChecked == true;
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.NightLock ??= new NightLockConfig();
                 cfg.NightLock.Enabled = enabled;
@@ -3006,6 +3089,12 @@ public partial class MainWindow : Window
                 cfg.NightLock.ScopeCategories = selectedCategories.ToList();
                 cfg.NightLock.ScopeTargets = selectedTargets.ToList();
             });
+            if (!applied)
+            {
+                ShowNightResult("已加入冷却：放宽夜间保护的修改约 15 分钟后生效，当前仍按原夜间设置运行。", true);
+                RefreshDashboard();
+                return;
+            }
             NightStartBox.Text = normalizedStart;
             NightEndBox.Text = normalizedEnd;
             var savedNight = _service.Config.NightLock ?? new NightLockConfig();
@@ -3084,7 +3173,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.Ai ??= new AiJudgeConfig();
                 cfg.Ai.Enabled = ai.Enabled;
@@ -3095,6 +3184,12 @@ public partial class MainWindow : Window
                 cfg.Ai.AllowWhenUnavailable = ai.AllowWhenUnavailable;
                 cfg.Ai.MaxRounds = ai.MaxRounds;
             });
+            if (!applied)
+            {
+                ShowAiResult("已加入冷却：放宽 AI 审核的修改约 15 分钟后生效，当前仍按原 AI 设置运行。", true);
+                RefreshDashboard();
+                return;
+            }
             ShowAiResult($"已保存（AI 解锁审核{(ai.Enabled ? "开启" : "关闭")} · AI 复盘{(ai.ReviewEnabled ? "开启" : "关闭")}）"
                 + (_service.ApiKeyUnavailable ? "；之前的 Key 仍无法解密，请重新填写 API Key" : ""), true);
             AiTestText.Text = "";
@@ -3169,13 +3264,13 @@ public partial class MainWindow : Window
         }
         try
         {
-            _service.UpdateConfig(cfg =>
+            var applied = _service.UpdateConfig(cfg =>
             {
                 cfg.UnlockTicketsPerDay = tickets;
                 cfg.UnlockWaitSeconds = wait;
                 cfg.UnlockDurationMinutes = duration;
             });
-            ShowSettingResult("已保存", true);
+            ShowSettingResult(applied ? "已保存" : "已加入冷却：放宽解锁规则约 15 分钟后生效，当前仍按原设置运行", true);
             RefreshDashboard();
         }
         catch (Exception ex)

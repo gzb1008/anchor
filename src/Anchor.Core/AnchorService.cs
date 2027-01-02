@@ -31,18 +31,40 @@ public sealed class AnchorService
     private long _usageSavedRevision;
     private int _usageDirty;
     private DateTime _lastUsageFlushAttemptUtc = DateTime.MinValue;
+    private string _foregroundProcess = "";
+    private static readonly TimeSpan DefaultRelaxationCooldown = TimeSpan.FromMinutes(15);
+    private readonly TimeSpan _relaxationCooldown;
+    private readonly Func<long> _monotonicMs;
+    private AnchorConfig? _pendingConfig;
+    private long _pendingStartedTick;
+    private long _pendingRemainingMs;
+    private DateTime _pendingEffectiveUtc;
 
-    public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null)
+    public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null,
+        TimeSpan? relaxationCooldown = null, Func<long>? monotonicMs = null)
     {
         _store = store;
         _clock = clock ?? (() => DateTime.Now);
         _aiJudge = aiJudge ?? new OpenAiCompatibleJudge();
         _aiReviewer = aiReviewer ?? new OpenAiCompatibleReviewer();
+        // Direct construction (unit/integration tests) stays immediate; CreateDefault enables the
+        // production 15-minute cooling window for loosening changes.
+        _relaxationCooldown = relaxationCooldown ?? TimeSpan.Zero;
+        _monotonicMs = monotonicMs ?? (() => Environment.TickCount64);
         lock (_sync)
         {
             _config = _store.LoadConfig();
             var now = _clock();
             _usage = LoadOrCreateUsage(DateKey(now));
+            var pending = _store.LoadPendingConfigChange();
+            if (pending is not null)
+            {
+                _pendingConfig = pending.Value.Config;
+                _pendingEffectiveUtc = pending.Value.EffectiveAtUtc.ToUniversalTime();
+                _pendingRemainingMs = Math.Max(0, (long)Math.Ceiling((_pendingEffectiveUtc - now.ToUniversalTime()).TotalMilliseconds));
+                _pendingStartedTick = _monotonicMs();
+                if (_pendingRemainingMs <= 0) ApplyPendingConfigIfDueLocked(now);
+            }
         }
     }
 
@@ -54,11 +76,13 @@ public sealed class AnchorService
     /// If the default folder is not writable, fall back to the portable folder. The chosen folder is
     /// verified with a real write before the app starts using it.
     /// </summary>
-    public static AnchorService CreateDefault(Func<DateTime>? clock = null)
+    public static AnchorService CreateDefault(Func<DateTime>? clock = null, TimeSpan? relaxationCooldown = null)
     {
+        var cooldown = relaxationCooldown ?? DefaultRelaxationCooldown;
         var overridden = Environment.GetEnvironmentVariable("ANCHOR_DATA_DIR");
         if (!string.IsNullOrWhiteSpace(overridden))
-            return new AnchorService(new AnchorStore(new AnchorPaths(Path.GetFullPath(overridden))), clock);
+            return new AnchorService(new AnchorStore(new AnchorPaths(Path.GetFullPath(overridden))), clock,
+                relaxationCooldown: cooldown);
 
         var portable = AnchorPaths.PortableRoot;
         var local = AnchorPaths.LocalAppDataRoot;
@@ -102,7 +126,7 @@ public sealed class AnchorService
                 var store = new AnchorStore(new AnchorPaths(candidate));
                 VerifyWritable(store.Paths.RootDir);
                 VerifyWritable(store.Paths.UsageDir);
-                return new AnchorService(store, clock);
+                return new AnchorService(store, clock, relaxationCooldown: cooldown);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
             {
@@ -135,28 +159,38 @@ public sealed class AnchorService
             if (File.Exists(Path.Combine(targetFull, "config.json"))) return false;
             if (Directory.Exists(targetFull) && Directory.EnumerateFileSystemEntries(targetFull).Any()) return false;
             var targetExisted = Directory.Exists(targetFull);
+            // Serialise migration attempts from multiple processes. Without this, one process that
+            // fails halfway could delete files the other process just copied into the target.
+            FileStream? gate = null;
             try
             {
-                Directory.CreateDirectory(targetFull);
-                CopyDataFolder(sourceFull, targetFull);
-                return File.Exists(Path.Combine(targetFull, "config.json"));
+                var parent = Path.GetDirectoryName(targetFull);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                gate = new FileStream(targetFull + ".migrating.lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+            try
+            {
+                using (gate)
+                {
+                    // Re-check under the lock: another process may have completed the migration.
+                    if (File.Exists(Path.Combine(targetFull, "config.json"))) return false;
+                    if (Directory.Exists(targetFull) && Directory.EnumerateFileSystemEntries(targetFull).Any()) return false;
+                    Directory.CreateDirectory(targetFull);
+                    CopyDataFolder(sourceFull, targetFull);
+                    return File.Exists(Path.Combine(targetFull, "config.json"));
+                }
             }
             catch
             {
                 try
                 {
-                    if (!targetExisted)
-                    {
-                        if (Directory.Exists(targetFull)) Directory.Delete(targetFull, recursive: true);
-                    }
-                    else if (Directory.Exists(targetFull))
-                    {
-                        foreach (var entry in Directory.EnumerateFileSystemEntries(targetFull))
-                        {
-                            if (Directory.Exists(entry)) Directory.Delete(entry, recursive: true);
-                            else File.Delete(entry);
-                        }
-                    }
+                    // Only remove a target folder this call created. Never wipe a pre-existing or
+                    // shared folder on failure.
+                    if (!targetExisted && Directory.Exists(targetFull)) Directory.Delete(targetFull, recursive: true);
                 }
                 catch { /* best effort cleanup */ }
                 return false;
@@ -354,33 +388,152 @@ public sealed class AnchorService
         }
     }
 
-    public void UpdateConfig(Action<AnchorConfig> mutate)
+    /// <summary>
+    /// Applies a settings change. Returns true when it took effect immediately, false when it was
+    /// queued because it loosens protection and the cooling window is active.
+    /// </summary>
+    public bool UpdateConfig(Action<AnchorConfig> mutate)
     {
         lock (_sync)
         {
+            var now = _clock();
+            ApplyPendingConfigIfDueLocked(now);
             // Mutate a copy, persist it first, and only then swap the live config. A failed disk write
             // must not leave the running app silently different from what is saved on disk.
-            var candidate = JsonSerializer.Deserialize<AnchorConfig>(
-                JsonSerializer.Serialize(_config, AiHistoryJson), AiHistoryJson);
-            if (candidate is null) throw new InvalidOperationException("Unable to clone config.");
+            var candidate = CloneConfig(_config);
             mutate(candidate);
-            candidate.UnlockTicketsPerDay = Math.Clamp(candidate.UnlockTicketsPerDay, 0, 20);
-            candidate.UnlockWaitSeconds = Math.Clamp(candidate.UnlockWaitSeconds, 0, 3600);
-            candidate.UnlockDurationMinutes = Math.Clamp(candidate.UnlockDurationMinutes, 1, 480);
-            candidate.IdleThresholdSeconds = Math.Clamp(candidate.IdleThresholdSeconds, 10, 3600);
-            candidate.QuotaReminderPercent = Math.Clamp(candidate.QuotaReminderPercent, 0, 99);
-            candidate.UnlockReminderSeconds = Math.Clamp(candidate.UnlockReminderSeconds, 0, 600);
-            candidate.Ai ??= new AiJudgeConfig();
-            if (string.IsNullOrWhiteSpace(candidate.Ai.Endpoint)) candidate.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
-            if (string.IsNullOrWhiteSpace(candidate.Ai.Model)) candidate.Ai.Model = AiJudgeConfig.DefaultModel;
-            candidate.Ai.ApiKey ??= "";
-            candidate.Ai.TimeoutSeconds = Math.Clamp(candidate.Ai.TimeoutSeconds, 1, 120);
-            candidate.Ai.MaxRounds = Math.Clamp(candidate.Ai.MaxRounds, 1, 10);
-            candidate.NightLock ??= new NightLockConfig();
-            RuleEvaluator.SanitizeNightLock(candidate.NightLock);
-            RuleEvaluator.SanitizeServiceConfig(candidate);
+            NormalizeConfig(candidate);
+            if (_relaxationCooldown > TimeSpan.Zero)
+            {
+                if (_pendingConfig is not null)
+                {
+                    var pendingCandidate = CloneConfig(_pendingConfig);
+                    mutate(pendingCandidate);
+                    NormalizeConfig(pendingCandidate);
+                    if (ConfigChangePolicy.IsLoosening(_config, candidate))
+                    {
+                        // Another loosening change during the cooling window extends the window.
+                        QueueRelaxationLocked(pendingCandidate, now);
+                        return false;
+                    }
+                    // Tightening (or neutral) changes apply at once and are also folded into the
+                    // pending snapshot so applying it later cannot revert them.
+                    _store.SaveConfig(candidate);
+                    _config = candidate;
+                    _pendingConfig = pendingCandidate;
+                    _store.SavePendingConfigChange(pendingCandidate, _pendingEffectiveUtc);
+                    return true;
+                }
+                if (ConfigChangePolicy.IsLoosening(_config, candidate))
+                {
+                    QueueRelaxationLocked(candidate, now);
+                    return false;
+                }
+            }
             _store.SaveConfig(candidate);
             _config = candidate;
+            return true;
+        }
+    }
+
+    private AnchorConfig CloneConfig(AnchorConfig config)
+    {
+        return JsonSerializer.Deserialize<AnchorConfig>(
+                   JsonSerializer.Serialize(config, AiHistoryJson), AiHistoryJson)
+               ?? throw new InvalidOperationException("Unable to clone config.");
+    }
+
+    private static void NormalizeConfig(AnchorConfig candidate)
+    {
+        candidate.UnlockTicketsPerDay = Math.Clamp(candidate.UnlockTicketsPerDay, 0, 20);
+        candidate.UnlockWaitSeconds = Math.Clamp(candidate.UnlockWaitSeconds, 0, 3600);
+        candidate.UnlockDurationMinutes = Math.Clamp(candidate.UnlockDurationMinutes, 1, 480);
+        candidate.IdleThresholdSeconds = Math.Clamp(candidate.IdleThresholdSeconds, 10, 3600);
+        candidate.QuotaReminderPercent = Math.Clamp(candidate.QuotaReminderPercent, 0, 99);
+        candidate.UnlockReminderSeconds = Math.Clamp(candidate.UnlockReminderSeconds, 0, 600);
+        candidate.Ai ??= new AiJudgeConfig();
+        if (string.IsNullOrWhiteSpace(candidate.Ai.Endpoint)) candidate.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
+        if (string.IsNullOrWhiteSpace(candidate.Ai.Model)) candidate.Ai.Model = AiJudgeConfig.DefaultModel;
+        candidate.Ai.ApiKey ??= "";
+        candidate.Ai.TimeoutSeconds = Math.Clamp(candidate.Ai.TimeoutSeconds, 1, 120);
+        candidate.Ai.MaxRounds = Math.Clamp(candidate.Ai.MaxRounds, 1, 10);
+        candidate.NightLock ??= new NightLockConfig();
+        RuleEvaluator.SanitizeNightLock(candidate.NightLock);
+        RuleEvaluator.SanitizeServiceConfig(candidate);
+    }
+
+    private void QueueRelaxationLocked(AnchorConfig candidate, DateTime now)
+    {
+        var effective = now.Add(_relaxationCooldown);
+        _store.SavePendingConfigChange(candidate, effective);
+        _pendingConfig = candidate;
+        _pendingEffectiveUtc = effective.ToUniversalTime();
+        _pendingRemainingMs = Math.Max(1, (long)Math.Ceiling(_relaxationCooldown.TotalMilliseconds));
+        _pendingStartedTick = _monotonicMs();
+    }
+
+    private void ApplyPendingConfigIfDueLocked(DateTime now)
+    {
+        if (_pendingConfig is null) return;
+        var elapsed = _monotonicMs() - _pendingStartedTick;
+        if (elapsed < _pendingRemainingMs) return;
+        var candidate = _pendingConfig;
+        candidate.Ai ??= new AiJudgeConfig();
+        // The API key change is not a protection restriction and must never be reverted by an
+        // older pending snapshot.
+        candidate.Ai.ApiKey = _config.Ai?.ApiKey ?? "";
+        try
+        {
+            _store.SaveConfig(candidate);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Keep the pending change and retry; never mark it applied when the disk write failed.
+            _pendingRemainingMs = 30_000;
+            _pendingStartedTick = _monotonicMs();
+            _pendingEffectiveUtc = now.ToUniversalTime().AddSeconds(30);
+            return;
+        }
+        _config = candidate;
+        _pendingConfig = null;
+        _pendingRemainingMs = 0;
+        _store.ClearPendingConfigChange();
+    }
+
+    /// <summary>Applies a queued loosening change if its cooling period has elapsed.</summary>
+    public void ApplyPendingRelaxationIfDue()
+    {
+        lock (_sync) ApplyPendingConfigIfDueLocked(_clock());
+    }
+
+    public bool HasPendingRelaxation
+    {
+        get { lock (_sync) return _pendingConfig is not null; }
+    }
+
+    public int? PendingRelaxationSecondsRemaining
+    {
+        get
+        {
+            lock (_sync)
+            {
+                if (_pendingConfig is null) return null;
+                var elapsed = _monotonicMs() - _pendingStartedTick;
+                var remaining = Math.Max(0, _pendingRemainingMs - elapsed);
+                return (int)Math.Ceiling(remaining / 1000.0);
+            }
+        }
+    }
+
+    public bool CancelPendingRelaxation()
+    {
+        lock (_sync)
+        {
+            if (_pendingConfig is null) return false;
+            _pendingConfig = null;
+            _pendingRemainingMs = 0;
+            _store.ClearPendingConfigChange();
+            return true;
         }
     }
 
@@ -441,8 +594,20 @@ public sealed class AnchorService
             var bucket = rule is not null ? RuleEvaluator.NormalizeDomain(rule.Domain) : host;
             if (seconds > 0 && bucket.Length > 0)
             {
-                var add = Math.Clamp(seconds, 0, 30);
+                // MV3 alarms are nominally 30 s but can arrive late; accept up to 120 s of real
+                // elapsed time (the extension never reports more than 120 s per heartbeat).
+                var add = Math.Clamp(seconds, 0, 120);
                 _usage.SiteSeconds[bucket] = GetSeconds(_usage.SiteSeconds, bucket) + add;
+                // Attribute the website seconds to the browser process that was foreground when
+                // they arrived, so category de-duplication can subtract them from that same
+                // browser's row instead of shifting time between unrelated categories.
+                var browser = RuleEvaluator.NormalizeProcessName(_foregroundProcess);
+                if (UsageDisplay.IsBrowserProcess("app:" + browser))
+                {
+                    _usage.BrowserSiteSeconds ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    var key = browser + "|" + bucket;
+                    _usage.BrowserSiteSeconds[key] = GetSeconds(_usage.BrowserSiteSeconds, key) + add;
+                }
                 MarkUsageDirtyLocked();
             }
 
@@ -450,6 +615,13 @@ public sealed class AnchorService
             NoteBlockStateLocked("site:" + bucket, !decision.Allowed, now);
             return decision;
         }
+    }
+
+    /// <summary>Latest foreground process reported by the desktop guard; used only for website attribution.</summary>
+    public void NoteForegroundProcess(string? processName)
+    {
+        var normalized = RuleEvaluator.NormalizeProcessName(processName);
+        if (normalized.Length > 0) Volatile.Write(ref _foregroundProcess, normalized);
     }
 
     /// <summary>Tracks how many separate times protection kicked in today (transition-based).</summary>
