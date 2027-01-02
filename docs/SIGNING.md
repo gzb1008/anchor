@@ -1,6 +1,6 @@
 # 代码签名（Anchor）
 
-当前发布的 `Anchor-v0.13.0-win-x64.zip` / `Anchor-Setup-0.13.0.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
+当前发布的 `Anchor-v0.13.1-win-x64.zip` / `Anchor-Setup-0.13.1.exe` **还没有签名**，Windows SmartScreen 会提示“未知发布者”。本机也没有代码签名证书或 Windows SDK `signtool`，所以这一步需要先取得可信证书或接入签名服务，不能只靠改代码完成。
 
 **签名也决定应用内「安装更新」是否可用。** 设置页「版本与更新」下载安装包后会校验 SHA-256，并用 Windows `WinVerifyTrust` 检查嵌入的 Authenticode 签名与信任链：未签名或签名无效时不会出现「安装更新」按钮，只提供「打开安装包所在文件夹」供手动检查后运行；只有安装包带受信任的签名时才会出现一键安装（先备份配置与用量，再静默安装并重启）。因此需要给 `Anchor-Setup-x.y.z.exe` 签名（建议同时签 `Anchor.exe` / `Anchor.dll` / `Anchor.Core.dll`），并按 `sign-release.ps1` 的流程在发布前完成。
 
@@ -49,7 +49,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\sign-release.ps1 -Mo
 验证：
 
 ```powershell
-Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.13.0.exe |
+Get-AuthenticodeSignature dist\Anchor\Anchor.exe, dist\Anchor\Anchor.dll, dist\Anchor\Anchor.Core.dll, dist\Anchor-Setup-0.13.1.exe |
   Format-Table Status, SignerCertificate, TimeStamperCertificate -AutoSize
 ```
 

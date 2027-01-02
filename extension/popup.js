@@ -255,6 +255,26 @@ async function loadTrackingSetting() {
   trackHint.textContent = trackCheckbox.checked ? TRACK_ON_HINT : TRACK_OFF_HINT;
 }
 
+async function loadIncognitoHint() {
+  const hint = $id('incognitoHint');
+  if (!hint) return;
+  let allowed = null;
+  try {
+    if (chrome.extension && typeof chrome.extension.isAllowedIncognitoAccess === 'function') {
+      allowed = await chrome.extension.isAllowedIncognitoAccess();
+    }
+  } catch (_) {}
+  if (allowed === false) {
+    hint.hidden = false;
+    hint.textContent = '无痕 / InPrivate 窗口目前未允许扩展运行，这些窗口里的网站不会被计时或拦截。要开启：扩展管理页 → 本扩展详情 → 打开「允许在无痕模式下运行」，然后重新加载扩展。';
+  } else if (allowed === true) {
+    hint.hidden = false;
+    hint.textContent = '无痕 / InPrivate 窗口已允许扩展运行。';
+  } else {
+    hint.hidden = true;
+  }
+}
+
 trackCheckbox.addEventListener('change', async () => {
   const want = trackCheckbox.checked;
   try {
@@ -280,3 +300,4 @@ $id('pairInvite').addEventListener('keydown', (event) => {
 });
 load();
 loadTrackingSetting();
+loadIncognitoHint();

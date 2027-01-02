@@ -51,7 +51,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.13.0", h.GetProperty("version").GetString());
+    Eq("0.13.1", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");

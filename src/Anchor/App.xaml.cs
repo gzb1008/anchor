@@ -166,7 +166,7 @@ public partial class App : Application
             // banner or queue tour setup changes.
             Service = AnchorService.CreateDefault(relaxationCooldown: tourRequested ? TimeSpan.Zero : null);
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.13.0 starting ----");
+            AppLog.Write("---- Anchor 0.13.1 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)

@@ -11,7 +11,7 @@ if (Test-Path (Join-Path $localDotnet 'dotnet.exe')) {
     $env:PATH = "$localDotnet;$env:PATH"
 }
 
-Write-Host '== Core rules, storage, reliability & AI review (92 tests) =='
+Write-Host '== Core rules, storage, reliability & AI review (97 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Core tests FAILED'; exit $LASTEXITCODE }
 

@@ -254,12 +254,20 @@
   var roundsUsed = 0;
   var currentOffer = 0;
   var maxGrant = 0;
+  var attemptExpiresAt = 0;
+  var restarting = false;
 
   function showFatal(message) {
+    if (timer) { clearInterval(timer); timer = null; }
+    attemptExpiresAt = 0;
     $('formView').hidden = true;
     $('successView').hidden = true;
     $('fatalView').hidden = false;
     $('fatalMsg').textContent = message;
+  }
+
+  function markExpiredIfNeeded(message) {
+    if (/过期|失效|重新点|状态已经变化/.test(String(message || ''))) attemptExpiresAt = Date.now() - 1;
   }
 
   async function postJson(path, payload) {
@@ -325,6 +333,11 @@
   }
 
   function tick() {
+    if (!restarting && !busy && attemptExpiresAt > 0 && Date.now() > attemptExpiresAt + 1000
+        && $('formView').hidden !== true) {
+      restartAttempt('本次解锁流程已过期，正在重新开始…');
+      return;
+    }
     var remain = Math.max(0, Math.ceil((eligibleAt - Date.now()) / 1000));
     var submitBtn = $('submitBtn');
     var acceptBtn = $('acceptBtn');
@@ -340,7 +353,6 @@
       return;
     }
     ready = true;
-    if (timer) { clearInterval(timer); timer = null; }
     if (!aiEnabled) {
       acceptBtn.hidden = true;
       submitBtn.hidden = false;
@@ -395,7 +407,9 @@
       if (!aiEnabled) {
         var result = await postJson('/api/unlock', { target: TARGET, reason: reason });
         if (!result.success) {
-          $('error').textContent = result.error || '解锁没有成功，请再试一次。';
+          var failMessage = result.error || '解锁没有成功，请再试一次。';
+          $('error').textContent = failMessage;
+          markExpiredIfNeeded(failMessage);
           return;
         }
         showSuccess(result);
@@ -404,7 +418,9 @@
       var reply = await postJson('/api/unlock/negotiate', { target: TARGET, message: reason });
       applyNegotiationState(reply);
       if (!reply.success) {
-        $('error').textContent = reply.error || '这次没有成功发送给 AI。';
+        var replyMessage = reply.error || '这次没有成功发送给 AI。';
+        $('error').textContent = replyMessage;
+        markExpiredIfNeeded(replyMessage);
         return;
       }
       $('reason').value = '';
@@ -428,7 +444,9 @@
     try {
       var result = await postJson('/api/unlock/accept', { target: TARGET });
       if (!result.success) {
-        $('error').textContent = result.error || '接受报价没有成功。';
+        var acceptMessage = result.error || '接受报价没有成功。';
+        $('error').textContent = acceptMessage;
+        markExpiredIfNeeded(acceptMessage);
         return;
       }
       currentOffer = 0;
@@ -442,20 +460,29 @@
     }
   }
 
-  async function init() {
-    $('reason').addEventListener('input', function () {
-      $('count').textContent = String($('reason').value.length);
-      if ($('error').textContent) $('error').textContent = '';
-    });
-    $('submitBtn').addEventListener('click', submit);
-    $('acceptBtn').addEventListener('click', acceptOffer);
-    $('retryBtn').addEventListener('click', function () { location.reload(); });
-
+  async function beginAttempt() {
+    if (timer) { clearInterval(timer); timer = null; }
+    ready = false;
+    busy = false;
+    currentOffer = 0;
+    roundsUsed = 0;
+    maxRounds = 5;
+    maxGrant = 0;
+    attemptExpiresAt = 0;
+    $('successView').hidden = true;
+    $('fatalView').hidden = true;
+    $('formView').hidden = false;
+    $('aiReplyPanel').hidden = true;
+    $('acceptBtn').hidden = true;
+    $('submitBtn').disabled = true;
+    $('reason').disabled = true;
+    $('reason').value = '';
+    $('count').textContent = '0';
     try {
       var start = await postJson('/api/unlock/start', { target: TARGET });
       if (!start.success) {
         showFatal(start.error || '现在无法使用解锁券。');
-        return;
+        return false;
       }
       $('tickets').textContent = start.ticketsRemaining + ' 张';
       aiEnabled = !!start.aiEnabled;
@@ -472,12 +499,39 @@
       }
       eligibleAt = new Date(start.eligibleAt).getTime();
       if (!isFinite(eligibleAt)) eligibleAt = Date.now();
+      attemptExpiresAt = eligibleAt + 10 * 60 * 1000;
       $('reason').disabled = false;
       tick();
-      if (eligibleAt > Date.now()) timer = setInterval(tick, 250);
+      timer = setInterval(tick, 250);
+      return true;
     } catch (err) {
       showFatal('无法连接锚点主程序：' + err.message + '。请确认锚点正在运行，然后重试。');
+      return false;
     }
+  }
+
+  async function restartAttempt(message) {
+    if (restarting) return;
+    restarting = true;
+    try {
+      $('error').textContent = message || '本次解锁流程已过期，正在重新开始…';
+      var ok = await beginAttempt();
+      if (ok) $('error').textContent = '本次解锁流程已过期，已重新开始；请重新等待倒计时后再提交。';
+      tick();
+    } finally {
+      restarting = false;
+    }
+  }
+
+  async function init() {
+    $('reason').addEventListener('input', function () {
+      $('count').textContent = String($('reason').value.length);
+      if ($('error').textContent) $('error').textContent = '';
+    });
+    $('submitBtn').addEventListener('click', submit);
+    $('acceptBtn').addEventListener('click', acceptOffer);
+    $('retryBtn').addEventListener('click', function () { location.reload(); });
+    await beginAttempt();
   }
 
   init();

@@ -3671,7 +3671,9 @@ Test("a started unlock attempt expires after ten minutes so old local calls cann
     svc.UpdateConfig(c => c.UnlockWaitSeconds = 0);
     EnableSite(svc, "youtube.com", "YouTube", 1);
     True(svc.StartUnlock("site:youtube.com").Success);
+    True(svc.HasActiveUnlockAttempt("site:youtube.com"));
     clock.Now = clock.Now.AddMinutes(11);
+    False(svc.HasActiveUnlockAttempt("site:youtube.com"));
     var stale = svc.CompleteUnlockWithoutAi("site:youtube.com", "早就点过开始，现在才回来。");
     False(stale.Success);
     True(stale.Error!.Contains("过期"));
@@ -3876,6 +3878,130 @@ Test("unclassified merged groups keep their website seconds and browser detectio
     True(UsageDisplay.IsBrowserProcess("app:zen.exe"));
     True(UsageDisplay.IsBrowserProcess("app:some-browser.exe"));
     False(UsageDisplay.IsBrowserProcess("app:code.exe"));
+});
+
+Test("unlock waits and grants follow the monotonic clock when the wall clock jumps", () =>
+{
+    var root = NewRoot("monotonic-unlock");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var svc = new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now, monotonicMs: () => mono);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 60; c.UnlockTicketsPerDay = 2; });
+    var started = svc.StartUnlock("site:youtube.com");
+    True(started.Success);
+
+    // Moving the wall clock forward must not skip the 60-second wait.
+    clock.Now = clock.Now.AddHours(1);
+    var early = svc.CompleteUnlockWithoutAi("site:youtube.com", "看一个课程视频，十分钟。");
+    False(early.Success);
+    True(early.Error!.Contains("还差"));
+    mono += 60_000;
+    var unlocked = svc.CompleteUnlockWithoutAi("site:youtube.com", "看一个课程视频，十分钟。");
+    True(unlocked.Success);
+    Eq(15, unlocked.DurationMinutes);
+    Eq(1, svc.TicketsRemaining);
+
+    // Moving the wall clock back must not instantly expire or extend the running grant.
+    clock.Now = clock.Now.AddHours(-1);
+    var grant = svc.Usage.UnlockGrants["site:youtube.com"];
+    True(Math.Abs((grant - clock.Now).TotalMinutes - 15) < 0.1);
+    mono += 15 * 60 * 1000;
+    False(svc.Usage.UnlockGrants.ContainsKey("site:youtube.com"));
+});
+
+Test("moving the clock back a day drops grants instead of granting free future time", () =>
+{
+    var root = NewRoot("clock-rollback");
+    var clock = new Clock(new DateTime(2026, 12, 27, 10, 0, 0));
+    var mono = 0L;
+    var svc = new AnchorService(new AnchorStore(new AnchorPaths(root)), () => clock.Now, monotonicMs: () => mono);
+    EnableSite(svc, "youtube.com", "YouTube", 1);
+    svc.UpdateConfig(c => { c.UnlockWaitSeconds = 0; c.UnlockTicketsPerDay = 2; });
+    True(svc.StartUnlock("site:youtube.com").Success);
+    True(svc.CompleteUnlockWithoutAi("site:youtube.com", "看一个课程视频，十分钟。").Success);
+    Eq(1, svc.TicketsRemaining);
+
+    // Use a ticket on the next day, then move the wall clock back to the previous day.
+    clock.Now = new DateTime(2026, 12, 28, 10, 0, 0);
+    _ = svc.Usage; // normal forward rollover; the earlier active grant carries over
+    True(svc.StartUnlock("site:youtube.com").Success);
+    True(svc.CompleteUnlockWithoutAi("site:youtube.com", "看一个课程视频，十分钟。").Success);
+    Eq(1, svc.TicketsRemaining);
+    clock.Now = new DateTime(2026, 12, 27, 10, 1, 0);
+    Eq(0, svc.Usage.UnlockGrants.Count);
+    Eq(1, svc.TicketsRemaining); // today's earlier ticket is still spent, and no free grant appears
+});
+
+Test("read-only history never restores a deleted usage file from its backup", () =>
+{
+    var root = NewRoot("usage-readonly-history");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var date = "2026-12-27";
+    store.SaveUsage(new DailyUsage { Date = date, AppSeconds = new() { ["steam.exe"] = 300 } });
+    var usageFile = store.Paths.UsageFile(date);
+    var backupFile = store.Paths.UsageBackupFile(date);
+    File.Delete(usageFile);
+    True(File.Exists(backupFile));
+    var svc = new AnchorService(store, () => new DateTime(2026, 12, 28, 10, 0, 0));
+    True(svc.GetUsageForDate(new DateTime(2026, 12, 27)) is null);
+    False(File.Exists(usageFile));
+    Eq(0, svc.GetUnlockRecords(new DateTime(2026, 12, 27), new DateTime(2026, 12, 27)).Count);
+    False(File.Exists(usageFile));
+    Eq(0, svc.GetAllUnlockRecords().Count);
+    False(File.Exists(usageFile));
+});
+
+Test("non-loopback plaintext AI endpoints are refused even when config is edited directly", () =>
+{
+    var handler = new StubHttpHandler(_ => "{}");
+    var http = new HttpClient(handler);
+    var cfg = new AiJudgeConfig
+    {
+        Enabled = true, Endpoint = "http://ai.example.test/v1/chat/completions",
+        Model = "test-model", ApiKey = "sk-test-key", TimeoutSeconds = 2,
+    };
+    var judge = new OpenAiCompatibleJudge(http);
+    var verdict = judge.JudgeAsync(new AiJudgeRequest { Settings = cfg, Reason = "查资料", MaxGrantMinutes = 5 }).GetAwaiter().GetResult();
+    False(verdict.Available);
+    True(verdict.Error!.Contains("https"));
+    var test = judge.TestConnectionAsync(cfg).GetAwaiter().GetResult();
+    False(test.Success);
+    True(test.Error.Contains("https"));
+    var reviewer = new OpenAiCompatibleReviewer(http);
+    var review = reviewer.ReviewAsync(new AiReviewRequest { Settings = cfg }).GetAwaiter().GetResult();
+    False(review.Available);
+    True(review.Error.Contains("https"));
+    True(handler.LastRequest is null); // nothing, including the API key, was sent
+    True(OpenAiCompatibleJudge.IsAllowedEndpoint(new Uri("http://127.0.0.1:11434/v1/chat/completions")));
+    True(OpenAiCompatibleJudge.IsAllowedEndpoint(new Uri("https://api.deepseek.com/chat/completions")));
+    False(OpenAiCompatibleJudge.IsAllowedEndpoint(new Uri("http://192.168.1.10/v1/chat/completions")));
+});
+
+Test("a night-scope site selection covers its subdomains and can be unlocked", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 1, 0, 0));
+    var svc = NewService(clock, "night-scope-subdomain");
+    svc.UpdateConfig(c =>
+    {
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.UnlockWaitSeconds = 0;
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = false;
+        c.NightLock.ScopeCategories.Clear();
+        c.NightLock.ScopeTargets = new List<string> { "site:example.com" };
+        c.NightLock.IncludeRuleless = true;
+    });
+    var blocked = svc.GetSiteDecision("m.example.com");
+    False(blocked.Allowed);
+    Eq(DecisionCode.NightBlocked, blocked.Code);
+    True(svc.StartUnlock("site:m.example.com").Success);
+    var unlocked = svc.CompleteUnlockWithoutAi("site:m.example.com", "临时查一条资料，十分钟够用。");
+    True(unlocked.Success);
+    True(svc.GetSiteDecision("m.example.com").Allowed);
 });
 
 // ---------- runner ----------

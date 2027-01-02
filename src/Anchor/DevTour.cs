@@ -88,19 +88,19 @@ internal static class UiTour
                     await Task.Delay(400);
                     Capture((FrameworkElement)main.Content, Path.Combine(outDir, "05c-settings-category-manager.png"));
                     // The update card, shown in its conservative "downloaded but unsigned" state (synthetic; no network).
-                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.13.0.exe");
+                    var fakeInstaller = Path.Combine(app.Service.RootDir, "updates", "Anchor-Setup-0.13.1.exe");
                     var fakeUpdate = new UpdateInfo
                     {
-                        LatestVersion = "0.13.0",
+                        LatestVersion = "0.13.1",
                         HasUpdate = true,
-                        ReleaseName = "锚点 Anchor v0.13.0（演示）",
+                        ReleaseName = "锚点 Anchor v0.13.1（演示）",
                         ReleaseUrl = UpdateChecker.ReleasesPageUrl,
                         PublishedAt = "2027-01-01T03:00:00Z",
                         Notes = "• 演示用更新说明：版本检查与安全下载。\n• 下载后自动校验 SHA-256，安装前备份本机配置与用量。\n• 安装包未签名或签名无效时不会自动运行。",
                         Installer = new UpdateAsset
                         {
-                            Name = "Anchor-Setup-0.13.0.exe",
-                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.13.0/Anchor-Setup-0.13.0.exe",
+                            Name = "Anchor-Setup-0.13.1.exe",
+                            DownloadUrl = "https://github.com/gzb1008/anchor/releases/download/v0.13.1/Anchor-Setup-0.13.1.exe",
                             Size = 56_000_000,
                             Digest = "sha256:" + new string('a', 64),
                         },

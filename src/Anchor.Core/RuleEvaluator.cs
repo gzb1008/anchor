@@ -889,7 +889,7 @@ public static class RuleEvaluator
             return false;
         var serviceId = ServiceId(config, key);
         if (night.ScopeTargets is not null
-            && night.ScopeTargets.Any(t => string.Equals((t ?? "").Trim(), serviceId, StringComparison.OrdinalIgnoreCase)))
+            && night.ScopeTargets.Any(t => ScopeTargetCovers(t, serviceId)))
             return true;
         if (night.ScopeAll)
         {
@@ -918,7 +918,7 @@ public static class RuleEvaluator
         var serviceId = ServiceId(config, target);
         if (serviceId.Length == 0) return false;
         if (night.ScopeTargets is not null
-            && night.ScopeTargets.Any(t => string.Equals((t ?? "").Trim(), serviceId, StringComparison.OrdinalIgnoreCase)))
+            && night.ScopeTargets.Any(t => ScopeTargetCovers(t, serviceId)))
             return true;
         if (night.ScopeCategories is null || night.ScopeCategories.Count == 0) return false;
         var category = GetCategoryForService(config, serviceId);
@@ -928,6 +928,27 @@ public static class RuleEvaluator
 
     private static NightLockConfig? NightLockFor(AnchorConfig config, string target)
         => config.NightLock is { Enabled: true } night && IsNightLockInScope(config, target) ? night : null;
+
+    private static bool ScopeTargetCovers(string? scopeTarget, string serviceId)
+    {
+        var scope = (scopeTarget ?? "").Trim();
+        var target = (serviceId ?? "").Trim();
+        if (scope.Length == 0 || target.Length == 0) return false;
+        if (string.Equals(scope, target, StringComparison.OrdinalIgnoreCase)) return true;
+        if (scope.StartsWith("site:", StringComparison.OrdinalIgnoreCase)
+            && target.StartsWith("site:", StringComparison.OrdinalIgnoreCase))
+        {
+            var selected = NormalizeDomain(scope[5..]);
+            var host = NormalizeDomain(target[5..]);
+            return selected.Length > 0 && host.Length > 0
+                   && (string.Equals(host, selected, StringComparison.OrdinalIgnoreCase)
+                       || host.EndsWith("." + selected, StringComparison.OrdinalIgnoreCase));
+        }
+        if (scope.StartsWith("group:", StringComparison.OrdinalIgnoreCase)
+            && target.StartsWith("group:", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(NormalizeServiceGroup(scope[6..]), NormalizeServiceGroup(target[6..]), StringComparison.Ordinal);
+        return false;
+    }
 
     public static void SanitizeNightLock(NightLockConfig? night)
     {

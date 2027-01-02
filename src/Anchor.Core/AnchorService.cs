@@ -39,6 +39,9 @@ public sealed class AnchorService
     private long _pendingStartedTick;
     private long _pendingRemainingMs;
     private DateTime _pendingEffectiveUtc;
+    private readonly Dictionary<string, long> _grantDeadlinesMono = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _pendingEligibleMono = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, long> _pendingExpiryMono = new(StringComparer.Ordinal);
 
     public AnchorService(AnchorStore store, Func<DateTime>? clock = null, IAiJudge? aiJudge = null, IAiReviewer? aiReviewer = null,
         TimeSpan? relaxationCooldown = null, Func<long>? monotonicMs = null)
@@ -50,12 +53,28 @@ public sealed class AnchorService
         // Direct construction (unit/integration tests) stays immediate; CreateDefault enables the
         // production 15-minute cooling window for loosening changes.
         _relaxationCooldown = relaxationCooldown ?? TimeSpan.Zero;
-        _monotonicMs = monotonicMs ?? (() => Environment.TickCount64);
+        // Production uses the real monotonic clock so wall-clock changes cannot move unlock waits or
+        // grants. Callers that inject a virtual wall clock for deterministic tests get a monotonic
+        // clock derived from that same clock unless they inject an explicit monotonic source.
+        if (monotonicMs is not null)
+        {
+            _monotonicMs = monotonicMs;
+        }
+        else if (clock is not null)
+        {
+            var baseWall = _clock();
+            _monotonicMs = () => (_clock() - baseWall).Ticks / TimeSpan.TicksPerMillisecond;
+        }
+        else
+        {
+            _monotonicMs = () => Environment.TickCount64;
+        }
         lock (_sync)
         {
             _config = _store.LoadConfig();
             var now = _clock();
             _usage = LoadOrCreateUsage(DateKey(now));
+            InitializeGrantDeadlinesLocked(now);
             var pending = _store.LoadPendingConfigChange();
             if (pending is not null)
             {
@@ -265,7 +284,7 @@ public sealed class AnchorService
                 clone.Unlocks ??= new();
                 return clone;
             }
-            return _store.LoadUsage(DateKey(target));
+            return _store.LoadUsageReadOnly(DateKey(target));
         }
     }
 
@@ -292,7 +311,7 @@ public sealed class AnchorService
                 }
                 else
                 {
-                    var usage = _store.LoadUsage(DateKey(day));
+                    var usage = _store.LoadUsageReadOnly(DateKey(day));
                     if (usage?.Unlocks is { Count: > 0 }) result.AddRange(usage.Unlocks);
                 }
             }
@@ -314,7 +333,7 @@ public sealed class AnchorService
             foreach (var day in _store.ListUsageDates())
             {
                 if (day >= now.Date) continue;
-                var usage = _store.LoadUsage(DateKey(day));
+                var usage = _store.LoadUsageReadOnly(DateKey(day));
                 if (usage?.Unlocks is { Count: > 0 }) result.AddRange(usage.Unlocks);
             }
             result.AddRange(_usage.Unlocks);
@@ -371,6 +390,17 @@ public sealed class AnchorService
             var hasData = _store.ListUsageDates().Any(d => d >= start && d <= end);
             if (!hasData) return null;
             return _store.LoadReview("week", start) is null ? start : null;
+        }
+    }
+
+    /// <summary>True while a started unlock attempt is still waiting or within its 10-minute window.</summary>
+    public bool HasActiveUnlockAttempt(string? rawTarget)
+    {
+        lock (_sync)
+        {
+            Rollover(_clock());
+            var (target, _) = ResolveTargetLocked(rawTarget);
+            return target is not null && IsPendingUnlockActiveLocked(target);
         }
     }
 
@@ -651,12 +681,27 @@ public sealed class AnchorService
                 return new UnlockStartResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0, AiEnabled = aiEnabled };
 
             // Reopening/refreshing the unlock page within the same attempt must not grant a fresh
-            // round budget or wipe the history/offer. Only a new waiting window starts a new attempt.
-            if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || eligibleAt <= now.AddMinutes(-10))
+            // round budget or wipe the history/offer. The wait and the ten-minute validity window
+            // are tracked on the monotonic clock so changing the system time cannot skip or extend them.
+            var monoNow = _monotonicMs();
+            if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt)
+                || !_pendingExpiryMono.TryGetValue(target, out var expiryMono)
+                || monoNow >= expiryMono)
             {
-                eligibleAt = now.AddSeconds(_config.UnlockWaitSeconds);
+                var waitMs = Math.Max(0, _config.UnlockWaitSeconds) * 1000L;
+                var eligibleMono = monoNow + waitMs;
+                eligibleAt = now.AddMilliseconds(waitMs);
                 _pendingUnlocks[target] = eligibleAt;
+                _pendingEligibleMono[target] = eligibleMono;
+                _pendingExpiryMono[target] = eligibleMono + 10 * 60 * 1000L;
                 _negotiations.Remove(target);
+            }
+            else
+            {
+                // Keep the returned wall-clock time aligned with the real monotonic remainder.
+                var remaining = Math.Max(0, _pendingEligibleMono.GetValueOrDefault(target, monoNow) - monoNow);
+                eligibleAt = now.AddMilliseconds(remaining);
+                _pendingUnlocks[target] = eligibleAt;
             }
             _negotiations.TryGetValue(target, out var existingNegotiation);
 
@@ -855,7 +900,7 @@ public sealed class AnchorService
             var maxRounds = gate.Ai.MaxRounds;
             _negotiations.TryGetValue(gate.Target, out var stateBefore);
             var (stillTarget, _) = ResolveTargetLocked(gate.Target);
-            if (stillTarget is null || tickets <= 0 || !_pendingUnlocks.ContainsKey(gate.Target))
+            if (stillTarget is null || tickets <= 0 || !IsPendingUnlockActiveLocked(gate.Target))
             {
                 return new NegotiationReply
                 {
@@ -985,6 +1030,19 @@ public sealed class AnchorService
     }
 
     /// <summary>Common synchronous checks shared by both paths. Must be called while holding _sync.</summary>
+    private bool IsPendingUnlockActiveLocked(string target)
+    {
+        if (!_pendingUnlocks.ContainsKey(target)) return false;
+        var monoNow = _monotonicMs();
+        if (!_pendingEligibleMono.TryGetValue(target, out var eligibleMono)) return true;
+        var expiryMono = _pendingExpiryMono.GetValueOrDefault(target, eligibleMono + 10 * 60 * 1000L);
+        return monoNow < expiryMono;
+    }
+
+    private bool IsPendingUnlockEligibleLocked(string target)
+        => _pendingEligibleMono.TryGetValue(target, out var eligibleMono) && _monotonicMs() >= eligibleMono;
+
+    /// <summary>Common synchronous checks shared by both paths. Must be called while holding _sync.</summary>
     private UnlockGate CheckUnlockGateLocked(string rawTarget, string reason, DateTime now)
     {
         var gate = new UnlockGate { Now = now };
@@ -1003,18 +1061,21 @@ public sealed class AnchorService
             gate.Failure = new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，明天再来。", Target = target, TicketsRemaining = 0 };
             return gate;
         }
-        if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt))
+        if (!_pendingUnlocks.TryGetValue(target, out _)
+            || !_pendingEligibleMono.TryGetValue(target, out var eligibleMono))
         {
             gate.Failure = new UnlockCompleteResult { Success = false, Error = "请先点「使用解锁券」，等倒计时结束再继续。", Target = target, TicketsRemaining = gate.TicketsRemaining };
             return gate;
         }
-        if (now < eligibleAt)
+        var monoNow = _monotonicMs();
+        var expiryMono = _pendingExpiryMono.GetValueOrDefault(target, eligibleMono + 10 * 60 * 1000L);
+        if (monoNow < eligibleMono)
         {
-            var wait = (int)Math.Ceiling((eligibleAt - now).TotalSeconds);
+            var wait = (int)Math.Ceiling((eligibleMono - monoNow) / 1000.0);
             gate.Failure = new UnlockCompleteResult { Success = false, Error = $"还差 {wait} 秒，先等倒计时走完。", Target = target, TicketsRemaining = gate.TicketsRemaining };
             return gate;
         }
-        if (eligibleAt <= now.AddMinutes(-10))
+        if (monoNow >= expiryMono)
         {
             // A started unlock is valid for ten minutes after its countdown. Without this, a local
             // API caller (or a tab left open all day) could skip the pause much later with stale state.
@@ -1098,7 +1159,7 @@ public sealed class AnchorService
             return new UnlockCompleteResult { Success = false, Error = "规则已变更或停用，本次解锁未生效。", TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
         if (remainingTickets <= 0)
             return new UnlockCompleteResult { Success = false, Error = "今天的解锁券已经用完了，本次解锁未生效。", Target = target, TicketsRemaining = 0, AiChecked = aiChecked, AiComment = aiComment };
-        if (!_pendingUnlocks.TryGetValue(target, out var eligibleAt) || now < eligibleAt)
+        if (!IsPendingUnlockActiveLocked(target) || !IsPendingUnlockEligibleLocked(target))
             return new UnlockCompleteResult { Success = false, Error = "解锁流程已失效，请重新点「使用解锁券」。", Target = target, TicketsRemaining = remainingTickets, AiChecked = aiChecked, AiComment = aiComment };
 
         // Re-clamp against the current configuration: the cap may have been lowered while the AI was answering.
@@ -1115,6 +1176,7 @@ public sealed class AnchorService
         // must never cost a ticket and reduce the remaining time.
         var until = baseUntil.AddMinutes(grantedMinutes);
         _usage.UnlockGrants[grantKey] = until;
+        _grantDeadlinesMono[grantKey] = _monotonicMs() + (long)Math.Ceiling(Math.Max(0, (until - now).TotalMilliseconds));
         var record = new UnlockRecord
         {
             At = now, Target = target, TargetName = ruleName, Reason = gate.Reason,
@@ -1225,27 +1287,105 @@ public sealed class AnchorService
         _blockStates[target] = blocked;
     }
 
+    private void InitializeGrantDeadlinesLocked(DateTime now)
+    {
+        _grantDeadlinesMono.Clear();
+        var monoNow = _monotonicMs();
+        foreach (var pair in _usage.UnlockGrants)
+        {
+            _grantDeadlinesMono[pair.Key] = monoNow
+                + (long)Math.Ceiling(Math.Max(0, (pair.Value - now).TotalMilliseconds));
+        }
+    }
+
+    /// <summary>
+    /// Keeps persisted grant expiry aligned with the monotonic clock. Moving the system clock cannot
+    /// shorten, extend, or immediately expire an unlock that is already running.
+    /// </summary>
+    private void SyncGrantClocksLocked(DateTime now)
+    {
+        if (_usage.UnlockGrants.Count == 0)
+        {
+            _grantDeadlinesMono.Clear();
+            return;
+        }
+        var monoNow = _monotonicMs();
+        var changed = false;
+        foreach (var key in _usage.UnlockGrants.Keys.ToList())
+        {
+            var until = _usage.UnlockGrants[key];
+            if (!_grantDeadlinesMono.TryGetValue(key, out var deadline))
+            {
+                deadline = monoNow + (long)Math.Ceiling((until - now).TotalMilliseconds);
+                _grantDeadlinesMono[key] = deadline;
+            }
+            var remaining = deadline - monoNow;
+            if (remaining <= 0)
+            {
+                _usage.UnlockGrants.Remove(key);
+                _grantDeadlinesMono.Remove(key);
+                changed = true;
+                continue;
+            }
+            var expected = now.AddMilliseconds(remaining);
+            if (Math.Abs((expected - until).TotalMilliseconds) > 1000)
+            {
+                _usage.UnlockGrants[key] = expected;
+                changed = true;
+            }
+        }
+        if (changed) MarkUsageDirtyLocked();
+    }
+
     private void Rollover(DateTime now)
     {
+        // Align grant expiry with the monotonic clock before deciding whether the day changed.
+        SyncGrantClocksLocked(now);
         var date = DateKey(now);
         if (_usage.Date == date) return;
         // The last seconds of the old day may still be in the debounced background queue; write them
         // synchronously before replacing _usage, otherwise the midnight rollover would drop them.
         if (_usageSavedRevision < _usageRevision) SaveUsageImmediateLocked();
-        // A ticket approved just before midnight must still run for its granted minutes after 00:00.
-        // Only still-active grants carry over to the new day's file; tickets, unlock history, block counts
-        // and any unfinished negotiation reset with the new day.
-        var carryGrants = _usage.UnlockGrants
-            .Where(kv => kv.Value > now)
-            .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        var oldDate = _usage.Date;
+        // Moving the clock back to an earlier day is not a normal midnight rollover. Dropping active
+        // grants (and any grants already stored in the earlier day) prevents the "unlock tomorrow,
+        // then set the date back" trick from producing a free grant that is absent from today's records.
+        var rolledBack = string.CompareOrdinal(date, oldDate) < 0;
+        var carryGrants = rolledBack
+            ? new Dictionary<string, DateTime>(StringComparer.Ordinal)
+            : _usage.UnlockGrants.Where(kv => kv.Value > now)
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+        var carriedDeadlines = rolledBack
+            ? new Dictionary<string, long>(StringComparer.Ordinal)
+            : _grantDeadlinesMono.Where(kv => carryGrants.ContainsKey(kv.Key))
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
         _usage = LoadOrCreateUsage(date);
-        if (carryGrants.Count > 0)
+        _grantDeadlinesMono.Clear();
+        if (rolledBack)
         {
+            if (_usage.UnlockGrants.Count > 0)
+            {
+                _usage.UnlockGrants.Clear();
+                SaveUsageImmediateLocked();
+            }
+        }
+        else
+        {
+            // A ticket approved just before midnight must still run for its granted minutes after 00:00.
             foreach (var kv in carryGrants) _usage.UnlockGrants[kv.Key] = kv.Value;
-            SaveUsageImmediateLocked();
+            var monoNow = _monotonicMs();
+            foreach (var kv in _usage.UnlockGrants.ToList())
+            {
+                _grantDeadlinesMono[kv.Key] = carriedDeadlines.TryGetValue(kv.Key, out var deadline)
+                    ? deadline
+                    : monoNow + (long)Math.Ceiling(Math.Max(0, (kv.Value - now).TotalMilliseconds));
+            }
+            if (carryGrants.Count > 0) SaveUsageImmediateLocked();
         }
         _blockStates.Clear();
         _pendingUnlocks.Clear();
+        _pendingEligibleMono.Clear();
+        _pendingExpiryMono.Clear();
         _negotiations.Clear();
     }
 

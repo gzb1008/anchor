@@ -143,6 +143,15 @@ public partial class OverlayWindow : Window
     private void UpdateCountdown()
     {
         if (!_flowActive) return;
+        if (_decision is null || !_service.HasActiveUnlockAttempt(_decision.Target))
+        {
+            // The server-side attempt may expire (or a day rollover may clear it) while this wall
+            // stays open. Return to the start button instead of leaving a form that can only fail.
+            ResetFlow();
+            UpdateSummary();
+            HintText.Text = "这次解锁流程已过期，已重置；可以重新点「使用解锁券继续」。";
+            return;
+        }
         var remaining = Math.Max(0, (int)Math.Ceiling((_eligibleAt - _service.Now).TotalSeconds));
         var tickets = _service.TicketsRemaining;
         ReasonBox.IsEnabled = !_unlockInProgress;

@@ -639,6 +639,8 @@ public sealed class OpenAiCompatibleReviewer : IAiReviewer
         if (model.Length == 0) return Unavailable("AI 复盘尚未配置：缺少模型名称。", model);
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return Unavailable("AI 复盘的 API 地址需要是 http(s) 开头的完整地址。", model);
+        if (!OpenAiCompatibleJudge.IsAllowedEndpoint(uri))
+            return Unavailable("除本机模型（127.0.0.1 / localhost）外，AI 复盘地址必须使用 https，避免用量、理由和 API Key 明文经过网络。", model);
 
         var apiKey = !string.IsNullOrWhiteSpace(cfg.ApiKey)
             ? cfg.ApiKey.Trim()

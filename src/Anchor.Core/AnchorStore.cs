@@ -310,6 +310,25 @@ public sealed class AnchorStore
         }
     }
 
+    /// <summary>
+    /// Read-only history lookup. It never restores a missing main file from the backup and never
+    /// writes diagnostics, so deleting a day's usage file is not undone by opening the history page.
+    /// </summary>
+    public DailyUsage? LoadUsageReadOnly(string date)
+    {
+        var file = Paths.UsageFile(date);
+        if (!File.Exists(file)) return null;
+        try
+        {
+            var raw = ReadAllTextWithRetry(file);
+            return ParseUsage(raw, date);
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public bool SaveUsage(DailyUsage usage)
     {
         if (_usageWriteBlocked.Contains(usage.Date))

@@ -65,6 +65,11 @@ public interface IAiJudge
 /// </summary>
 public sealed class OpenAiCompatibleJudge : IAiJudge
 {
+    /// <summary>HTTPS anywhere, or plain HTTP only when it never leaves this machine.</summary>
+    public static bool IsAllowedEndpoint(Uri uri)
+        => uri.Scheme == Uri.UriSchemeHttps
+           || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback);
+
     private static readonly JsonSerializerOptions RequestJson = new()
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
@@ -99,6 +104,8 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
         if (model.Length == 0) return Unavailable("AI 审核尚未配置：缺少模型名称。");
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return Unavailable("AI 审核的 API 地址需要是 http(s) 开头的完整地址。");
+        if (!IsAllowedEndpoint(uri))
+            return Unavailable("除本机模型（127.0.0.1 / localhost）外，AI 审核地址必须使用 https，避免理由和 API Key 明文经过网络。");
 
         var apiKey = !string.IsNullOrWhiteSpace(cfg.ApiKey)
             ? cfg.ApiKey.Trim()
@@ -182,6 +189,8 @@ public sealed class OpenAiCompatibleJudge : IAiJudge
         if (model.Length == 0) return TestUnavailable("AI 审核尚未配置：缺少模型名称。");
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             return TestUnavailable("AI 审核的 API 地址需要是 http(s) 开头的完整地址。");
+        if (!IsAllowedEndpoint(uri))
+            return TestUnavailable("除本机模型（127.0.0.1 / localhost）外，AI 审核地址必须使用 https，避免理由和 API Key 明文经过网络。");
 
         var apiKey = !string.IsNullOrWhiteSpace(cfg.ApiKey)
             ? cfg.ApiKey.Trim()
