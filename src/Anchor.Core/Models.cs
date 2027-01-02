@@ -45,7 +45,11 @@ public sealed class AiJudgeConfig
     /// <summary>OpenAI-compatible chat completions endpoint (DeepSeek, Ollama, etc.).</summary>
     public string Endpoint { get; set; } = DefaultEndpoint;
     public string Model { get; set; } = DefaultModel;
-    /// <summary>Optional bearer token. When empty, ANCHOR_AI_API_KEY is used instead. Stored locally in plain text.</summary>
+    /// <summary>
+    /// Optional bearer token. When empty, ANCHOR_AI_API_KEY is used instead. In memory this is
+    /// plain text; AnchorStore encrypts it with the current-user Windows DPAPI before writing
+    /// config.json. A value starting with "dpapi:v1:" is the stored ciphertext form.
+    /// </summary>
     public string ApiKey { get; set; } = "";
     public int TimeoutSeconds { get; set; } = 20;
     /// <summary>When the judge is unreachable or answers garbage: true = let the written reason through (still costs a ticket), false = keep blocking.</summary>
@@ -69,6 +73,13 @@ public sealed class NightLockConfig
     public List<string> ScopeTargets { get; set; } = new();
     /// <summary>Category names whose enabled rules are covered when ScopeAll=false.</summary>
     public List<string> ScopeCategories { get; set; } = new();
+    /// <summary>
+    /// True by default: inside the night window, the selected scope also covers classified or explicitly
+    /// selected services that have no enabled rule (including disabled rules). With ScopeAll, only
+    /// classified unruled services are added; unclassified apps are not swept in. Windows shell helpers,
+    /// Anchor and browsers without an enabled app rule are exempt (sites are handled by the extension).
+    /// </summary>
+    public bool IncludeRuleless { get; set; } = true;
 }
 
 public sealed class AnchorConfig

@@ -88,7 +88,7 @@
                                 <TextBlock Text="本地运行 · 数据不出此机" Foreground="{StaticResource MutedBrush}" FontSize="10.5" Margin="0,6,0,0"/>
                             </StackPanel>
                         </Border>
-                        <TextBlock Text="v0.11.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
+                        <TextBlock Text="v0.12.0 · 开源 · MIT" Foreground="#56697C" FontSize="10.5" Margin="2,14,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
@@ -830,6 +830,10 @@
                                 <Button Style="{StaticResource PrimaryButton}" Content="+ 添加应用规则" HorizontalAlignment="Left" Click="AddApp_Click"/>
                                 <TextBlock x:Name="AppRulesSummary" Foreground="{StaticResource MutedBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
+                            <Border Background="#111C24" CornerRadius="12" Padding="14,11" Margin="0,0,0,14" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19"
+                                           Text="自动父子进程继承：前台程序自己没有启用规则时，会沿父进程链查找最近的已启用应用规则并继承它（例如给 Steam 设规则后，由它启动的游戏本体也会按 Steam 的限额、禁用时段、分类与解锁目标处理）。直接给子进程配置的启用规则优先；已停用的直接规则不会阻挡继承。为避免误伤，Explorer、系统服务和搜索等外壳程序不会作为继承来源。继承后的用时计入启动器规则；如果启动器已经完全退出，就不再能沿进程树找到它，此时请给游戏本体单独建规则。"/>
+                            </Border>
                             <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,14">
                                 <StackPanel>
                                     <TextBlock Text="分类总限额（共享）" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"/>
@@ -1004,7 +1008,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,16,0,0">
                                 <StackPanel>
                                     <TextBlock Text="统一夜间禁用" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="每天到了设定时段，已启用的应用与网站规则会被拦截——默认全部规则，也可以在下面只对选中的软件/网站或分类生效；不管当天额度还剩多少、也不管是否在别的禁用时段。"
+                                    <TextBlock Text="每天到了设定时段，已启用的应用与网站规则会被拦截；默认还会覆盖范围内已分类或已选中的未设限对象（可在下面关闭），也可以只对选中的软件/网站或分类生效。不管当天额度还剩多少、也不管是否在别的禁用时段。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
                                     <Grid Margin="0,15,0,0">
                                         <Grid.ColumnDefinitions>
@@ -1014,7 +1018,7 @@
                                         <CheckBox x:Name="NightLockCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Center"/>
                                         <StackPanel Grid.Column="1" Margin="13,0,0,0">
                                             <TextBlock Text="启用统一夜间禁用（默认 00:00–07:00，每天重复）" Foreground="{StaticResource TextBrush}" FontSize="13.5"/>
-                                            <TextBlock Text="只对已启用的应用/网站规则生效；未启用的规则不在夜间范围内（启用后才会按范围拦截）。时段内可以通过 AI 多轮协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
+                                            <TextBlock Text="默认覆盖已启用的应用/网站规则，也覆盖范围内已分类或已选中的、没有启用规则（包括规则被停用）的程序和网站。Windows 外壳、输入法、任务管理器以及没有启用规则的浏览器进程不受影响，免得锁死桌面或让网页解锁页打不开。时段内可以通过 AI 多轮协商并接受报价、消耗一张解锁券后临时继续；AI 关闭时走普通解锁券流程。"
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,4,0,0" TextWrapping="Wrap"/>
                                         </StackPanel>
                                     </Grid>
@@ -1037,14 +1041,22 @@
                                     <Border Background="#111C24" CornerRadius="12" Padding="15,13" Margin="0,16,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
                                         <StackPanel>
                                             <TextBlock Text="夜间禁用范围" Style="{StaticResource FieldLabel}"/>
-                                            <TextBlock Text="默认对所有已启用的规则生效。选择「仅选中的软件和分类」后，只拦截下面勾选的对象；修改后需要点「保存夜间设置」。"
+                                            <TextBlock Text="选择「仅选中的软件和分类」后，只拦截下面勾选的对象；分类和单独勾选的软件/网站取并集。修改后需要点「保存夜间设置」。"
                                                        Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="1,6,0,0" TextWrapping="Wrap"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,13,0,0">
+                                                <CheckBox x:Name="NightIncludeRulelessCheck" Style="{StaticResource SwitchStyle}" VerticalAlignment="Top" Margin="0,2,0,0" IsChecked="True" Checked="NightIncludeRuleless_Changed" Unchecked="NightIncludeRuleless_Changed"/>
+                                                <StackPanel Margin="13,0,0,0">
+                                                    <TextBlock Text="同时覆盖已分类/已选中的未设限程序与网站（默认开启）" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold"/>
+                                                    <TextBlock Text="开启时，夜间范围内已分类或已显式选中、但没有启用规则（或规则已停用）的应用和网站也会被拦截，并可走同样的解锁流程。全部范围下没有分类的未设限程序不会被纳入；完全没有分类、也没有任何规则的网站，桌面端不会凭空知道它属于你：需要先归入分类/规则并处于夜间范围，或作为夜间显式目标；仅开启「统计未设限网站用时」不会自动让它进入夜间范围。关掉这个开关后，夜间只拦截已启用的规则。"
+                                                               Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="18"/>
+                                                </StackPanel>
+                                            </StackPanel>
                                             <StackPanel Orientation="Horizontal" Margin="0,11,0,0">
                                                 <RadioButton x:Name="NightScopeAll" Style="{StaticResource FilterChip}" GroupName="NightScope" Content="全部已启用规则" IsChecked="True" Checked="NightScope_Changed"/>
                                                 <RadioButton x:Name="NightScopeSelected" Style="{StaticResource FilterChip}" GroupName="NightScope" Content="仅选中的软件和分类" Checked="NightScope_Changed"/>
                                             </StackPanel>
                                             <StackPanel x:Name="NightScopePanel" Visibility="Collapsed" Margin="0,12,0,0">
-                                                <TextBlock Text="按分类（该分类下已启用的应用/网站规则都会纳入）" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold"/>
+                                                <TextBlock Text="按分类（该分类下已启用的规则都会纳入；开启上面的开关时，该分类下未设限的程序/网站也会纳入）" Foreground="{StaticResource TextSoftBrush}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                                 <ItemsControl x:Name="NightCategoriesList" Margin="0,8,0,0">
                                                     <ItemsControl.ItemsPanel>
                                                         <ItemsPanelTemplate>
@@ -1075,7 +1087,7 @@
                                                     </ItemsControl>
                                                 </Border>
                                                 <TextBlock x:Name="NightScopeEmpty" Visibility="Collapsed" Text="还没有可选的规则或分类；先在「应用规则」「网站规则」或设置里添加分类。" Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap"/>
-                                                <TextBlock Text="分类和软件/网站是并集：分类会包含其下所有已启用的规则，单独勾选的软件/网站即使分类未勾选也会被纳入。没有勾选任何对象时，夜间不会拦截任何内容。"
+                                                <TextBlock Text="分类和软件/网站是并集：分类会包含其下所有已启用的规则；开启「覆盖未设限」后，也会包含该分类下没有启用规则的程序/网站。单独勾选的软件/网站即使分类未勾选也会被纳入。没有勾选任何对象时，夜间不会拦截任何内容。"
                                                            Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </StackPanel>
@@ -1221,6 +1233,38 @@
 
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
+                                    <TextBlock Text="本机接口与浏览器配对" Style="{StaticResource SectionTitle}"/>
+                                    <TextBlock Text="浏览器扩展必须先用一次性配对码登记，之后的规则查询和网站心跳都要带请求签名；响应也会签名，防止端口被其他程序占用后扩展把数据交给冒充者。没有配对的浏览器不会发送受保护请求，网站规则也就不会生效。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Orientation="Horizontal" Margin="0,15,0,0">
+                                        <Button x:Name="CreatePairingCodeButton" Style="{StaticResource PrimaryButton}" Content="生成配对码" Click="CreatePairingCode_Click" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="PairingCodeText" FontFamily="Cascadia Mono, Consolas" FontSize="26" FontWeight="Bold" Foreground="{StaticResource AccentBrush}" Margin="18,0,0,0" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="PairingExpiryText" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <TextBlock x:Name="PairingSavedText" Text="" Foreground="{StaticResource SuccessBrush}" FontSize="12" Margin="0,9,0,0" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="PairingHintText" Text="点「生成配对码」后，在浏览器扩展弹窗里输入这 6 位数字。配对码 2 分钟内有效，只能成功使用一次。"
+                                               Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,8,0,0" TextWrapping="Wrap"/>
+                                    <StackPanel Margin="0,16,0,0">
+                                        <TextBlock Text="已配对的浏览器" Foreground="{StaticResource TextBrush}" FontSize="12.5" FontWeight="SemiBold"/>
+                                        <ListBox x:Name="PairedClientsList" Height="76" Margin="0,7,0,0" Background="Transparent" BorderThickness="0"
+                                                 Foreground="{StaticResource TextSoftBrush}" FontSize="12" DisplayMemberPath="Display"/>
+                                        <TextBlock x:Name="PairingEmptyText" Visibility="Collapsed" Text="还没有配对任何浏览器。"
+                                                   Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="1,6,0,0"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                            <Button Style="{StaticResource SmallGhostButton}" Content="撤销选中的浏览器" Click="RevokePairing_Click"/>
+                                            <Button Style="{StaticResource SmallGhostButton}" Content="刷新配对列表" Margin="10,0,0,0" Click="RefreshPairing_Click"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="PairingActionText" Text="" Foreground="{StaticResource DangerBrush}" FontSize="11.5" Margin="1,7,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                    <Border Background="#111C24" CornerRadius="11" Padding="13,11" Margin="0,14,0,0" BorderBrush="{StaticResource BorderSoftBrush}" BorderThickness="1">
+                                        <TextBlock Foreground="{StaticResource TextSoftBrush}" FontSize="11.5" TextWrapping="Wrap" LineHeight="19"
+                                                   Text="安全边界：配对的密钥只保存在当前 Windows 用户的 DPAPI 保护下和浏览器本地存储里。规则/心跳请求需要 HMAC，解锁页使用由已配对扩展申请、绑定目标且有时效的页面令牌。它挡得住普通网页和不知道密钥的本机脚本，但挡不住以当前用户身份运行、能读取你的数据目录或浏览器存储的恶意程序；请不要把它当作针对已被攻陷账号的强制隔离。"/>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
+                                <StackPanel>
                                     <TextBlock Text="提醒（置顶弹窗）" Style="{StaticResource SectionTitle}"/>
                                      <TextBlock Text="每日额度用到设定比例、额度只剩 3 分钟、或解锁快到期时，会弹出一个置顶提醒小窗（不抢键盘焦点，全屏游戏上也尽量保持可见）；每个服务每天最多各提醒一次，每笔解锁只提醒一次。"
                                                Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap"/>
@@ -1335,7 +1379,7 @@
                                     <StackPanel Margin="0,14,0,0">
                                         <TextBlock Text="API Key（可留空）" Style="{StaticResource FieldLabel}"/>
                                         <PasswordBox x:Name="AiKeyBox" Style="{StaticResource InputPasswordBox}" Height="38"/>
-                                        <TextBlock Text="留空时读取环境变量 ANCHOR_AI_API_KEY；本地模型通常不需要 Key。填入则明文保存在本机 config.json，不会写入日志，也不会发往所填地址以外的地方。"
+                                        <TextBlock Text="留空时读取环境变量 ANCHOR_AI_API_KEY；本地模型通常不需要 Key。填入则只以当前 Windows 用户的 DPAPI 密文保存在本机 config.json，不会写入日志，也不会发往所填地址以外的地方。旧版明文 Key 会自动迁移并提示重置。"
                                                    Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="1,6,0,0" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
@@ -1459,7 +1503,7 @@
                             <Border Style="{StaticResource Card}" Padding="22,19" Margin="0,14,0,0">
                                 <StackPanel>
                                     <TextBlock Text="关于锚点" Style="{StaticResource SectionTitle}"/>
-                                    <TextBlock Text="v0.11.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
+                                    <TextBlock Text="v0.12.0 · MIT License · 开源、本地优先的 Windows 桌面自律工具。" Foreground="{StaticResource TextSoftBrush}" FontSize="12.5" Margin="0,10,0,0"/>
                                     <TextBlock Foreground="{StaticResource MutedBrush}" FontSize="11.5" Margin="0,10,0,0" TextWrapping="Wrap" LineHeight="19"
                                                Text="当前版本的边界：程序和网站额度、服务与分类的共享总限额、跨午夜的禁用时段、解锁券、置顶提醒、每日使用明细与分类、托盘常驻。程序不阻止拥有管理员权限的你结束进程；真正的约束来自等待、理由和每天有限的解锁券。只支持 Windows 10/11。"/>
                                 </StackPanel>

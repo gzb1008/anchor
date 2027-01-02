@@ -81,6 +81,11 @@ public partial class MainWindow : Window
     private UpdateSignatureState _installerSignature = UpdateSignatureState.Unsigned;
     private bool _updateBusy;
     private bool _updateDownloading;
+    private string _pairingCode = "";
+    private DateTime? _pairingCodeExpiresUtc;
+    private string _pairingListSignature = "";
+    private string? _tourPairingCode;
+    private List<PairingClientInfo>? _tourPairingClients;
 
     public MainWindow(AnchorService service, App app)
     {
@@ -216,7 +221,7 @@ public partial class MainWindow : Window
                 break;
             case "settings":
                 PageTitle.Text = "设置";
-                PageSubtitle.Text = "解锁成本、开机自启与本地数据。";
+                PageSubtitle.Text = "解锁成本、本机接口配对、开机自启与本地数据。";
                 LoadSettingsFields();
                 break;
             default:
@@ -238,7 +243,7 @@ public partial class MainWindow : Window
             _warningShown = true;
             var warning = _service.LoadWarning;
             Dispatcher.BeginInvoke(new Action(() =>
-                MessageBox.Show(this, warning, "锚点 · 数据恢复", MessageBoxButton.OK, MessageBoxImage.Information)));
+                MessageBox.Show(this, warning, "锚点 · 数据与安全提示", MessageBoxButton.OK, MessageBoxImage.Information)));
         }
         if (_app.StartMinimized)
         {
@@ -293,6 +298,11 @@ public partial class MainWindow : Window
             if (_currentSection == "review") RefreshReview(cfg, usage, now);
             if (_currentSection == "overview") RefreshReviewReminder(now);
             if (_currentSection == "unlocks") RefreshUnlockRecords(usage, now);
+            if (_currentSection == "settings")
+            {
+                UpdatePairingCountdown();
+                RefreshPairingList();
+            }
 
             var appTotal = cfg.AppRules
                 .Select(r => RuleEvaluator.NormalizeProcessName(r.ProcessName))
@@ -319,8 +329,9 @@ public partial class MainWindow : Window
             SiteRulesEmpty.Visibility = cfg.SiteRules.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             var night = cfg.NightLock ?? new NightLockConfig();
+            var nightIncludesRuleless = night.IncludeRuleless;
             var nightLine = night.Enabled
-                ? $"统一夜间禁用：已开启（每天 {night.Start}–{night.End}）—— 时段内所有已启用规则都被拦截，AI 协商并接受报价或普通解锁券扣券后才可临时继续，分钟数到点或时段结束后按规则重新判断。"
+                ? $"统一夜间禁用：已开启（每天 {night.Start}–{night.End}）—— 时段内{(nightIncludesRuleless ? "范围内的已启用规则以及已分类未设限对象" : "已启用的规则")}都会被拦截，AI 协商并接受报价或普通解锁券扣券后才可临时继续，分钟数到点或时段结束后按规则重新判断。"
                 : "统一夜间禁用：未开启。";
             var aiLine = cfg.Ai is not null && cfg.Ai.Enabled
                 ? $"AI 审核：已开启（{cfg.Ai.Model}，最多 {Math.Clamp(cfg.Ai.MaxRounds, 1, 10)} 轮协商）—— 你写理由和期望时长，AI 给出报价、还价或拒绝；接受报价并消耗一张券才解锁，本次时长按 AI 最终报价（1–{cfg.UnlockDurationMinutes} 分钟）到点重新拦截；AI 不可用时{(cfg.Ai.AllowWhenUnavailable ? "提出按单次上限放行的备用报价" : "暂停解锁且不扣券")}。"
@@ -371,11 +382,19 @@ public partial class MainWindow : Window
                 ExtensionStatusCard.Visibility = Visibility.Visible;
                 return;
             }
+            var pairedCount = _app.Server?.PairedClients.Count ?? 0;
+            if (pairedCount == 0)
+            {
+                ExtensionStatusDot.Fill = (Brush)FindResource("AmberBrush");
+                ExtensionStatusText.Text = "还没有配对任何浏览器扩展。请到「设置 → 本机接口与浏览器配对」生成 6 位配对码，再在浏览器扩展弹窗里输入；完成前网站规则不会生效。";
+                ExtensionStatusCard.Visibility = Visibility.Visible;
+                return;
+            }
             var seen = _app.ExtensionLastSeenUtc;
             if (seen is null)
             {
                 ExtensionStatusDot.Fill = (Brush)FindResource("AmberBrush");
-                ExtensionStatusText.Text = "尚未收到浏览器扩展的连接。请确认「锚点 Anchor · 网站守护」已安装并在浏览器中启用；否则网站规则不会生效。";
+                ExtensionStatusText.Text = "已配对浏览器扩展，但尚未收到带签名的连接。请重新加载扩展，并在弹窗中确认已配对、锚点正在运行；否则网站规则不会生效。";
                 ExtensionStatusCard.Visibility = Visibility.Visible;
                 return;
             }
@@ -2446,7 +2465,9 @@ public partial class MainWindow : Window
         if (Directory.Exists(backupDirectory)) backupDirectory += "-" + Guid.NewGuid().ToString("N")[..4];
         Directory.CreateDirectory(backupDirectory);
         var config = Path.Combine(root, "config.json");
-        if (File.Exists(config)) File.Copy(config, Path.Combine(backupDirectory, "config.json"), overwrite: true);
+        // Update backups are meant for rollback of rules/usage, not for preserving secrets. The
+        // disk config already holds only DPAPI ciphertext; strip even that from the backup copy.
+        if (File.Exists(config)) AnchorStore.WriteRedactedConfigCopy(config, Path.Combine(backupDirectory, "config.json"));
         var usage = Path.Combine(root, "usage");
         if (Directory.Exists(usage))
         {
@@ -2484,6 +2505,7 @@ public partial class MainWindow : Window
         UnlockSavedText.Text = "";
         CopyHint.Text = "";
         RefreshUpdateUi();
+        LoadPairingFields();
         // The settings card has just become visible; assign the field values after WPF has
         // completed a layout pass, otherwise a never-rendered TextBox can show up blank.
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
@@ -2503,6 +2525,13 @@ public partial class MainWindow : Window
             AiMaxRoundsBox.Text = Math.Clamp(ai.MaxRounds, 1, 10).ToString();
             AiSavedText.Text = "";
             AiTestText.Text = "";
+            if (_service.ApiKeyUnavailable)
+                ShowAiResult("之前保存的 API Key 无法在当前 Windows 用户下解密。原密文已保留，请重新填写 API Key；在填写前 AI 审核/复盘会视为未配置 Key。", false);
+            else if (_service.ApiKeyMigrated)
+            {
+                AiSavedText.Text = "旧版明文 API Key 已在本机自动迁移为 Windows DPAPI 加密；如果它曾经以明文落盘，建议到 AI 服务商处重置一次旧 Key。";
+                AiSavedText.Foreground = (Brush)FindResource("AmberBrush");
+            }
             QuotaReminderPercentBox.Text = Math.Clamp(latest.QuotaReminderPercent, 0, 99).ToString();
             UnlockReminderSecondsBox.Text = Math.Clamp(latest.UnlockReminderSeconds, 0, 600).ToString();
             ReminderSoundCheck.IsChecked = latest.ReminderSound;
@@ -2516,11 +2545,171 @@ public partial class MainWindow : Window
         }));
     }
 
+    private void LoadPairingFields()
+    {
+        PairingSavedText.Text = "";
+        PairingActionText.Text = "";
+        if (_app.IsTourMode && _tourPairingCode is not null)
+        {
+            _pairingCode = _tourPairingCode;
+            _pairingCodeExpiresUtc = DateTime.UtcNow.AddSeconds(90);
+            PairingCodeText.Text = _tourPairingCode;
+            PairingExpiryText.Text = "有效期还剩 90 秒";
+            PairingSavedText.Text = "配对码已生成：在浏览器扩展弹窗里输入上面 6 位数字。它只能成功使用一次。";
+            CreatePairingCodeButton.IsEnabled = true;
+            RefreshPairingList(force: true);
+            return;
+        }
+        var server = _app.Server;
+        CreatePairingCodeButton.IsEnabled = server is not null && server.IsRunning;
+        if (server is null || !server.IsRunning)
+        {
+            _pairingCode = "";
+            _pairingCodeExpiresUtc = null;
+            PairingCodeText.Text = "";
+            PairingExpiryText.Text = _app.IsTourMode ? "界面巡检模式不启动本机接口。" : "本机接口未运行。";
+            PairingActionText.Text = _app.IsTourMode ? "" : ("本机接口未启动：" + (_app.ServerError ?? "未知原因"));
+        }
+        else if (_pairingCodeExpiresUtc is { } expires && expires > DateTime.UtcNow && _pairingCode.Length == 6)
+        {
+            PairingCodeText.Text = _pairingCode;
+            UpdatePairingCountdown();
+        }
+        else
+        {
+            _pairingCode = "";
+            _pairingCodeExpiresUtc = null;
+            PairingCodeText.Text = "";
+            PairingExpiryText.Text = "";
+        }
+        RefreshPairingList(force: true);
+    }
+
+    private void UpdatePairingCountdown()
+    {
+        var server = _app.Server;
+        if (server is null || !server.IsRunning) return;
+        var expires = server.CurrentPairingCodeExpiresUtc;
+        if (expires is null)
+        {
+            if (_pairingCodeExpiresUtc is not null)
+            {
+                _pairingCode = "";
+                _pairingCodeExpiresUtc = null;
+                PairingCodeText.Text = "";
+                PairingExpiryText.Text = "配对码已过期，请重新生成。";
+            }
+            return;
+        }
+        _pairingCodeExpiresUtc = expires;
+        var remaining = expires.Value - DateTime.UtcNow;
+        if (remaining <= TimeSpan.Zero)
+        {
+            PairingCodeText.Text = "";
+            PairingExpiryText.Text = "配对码已过期，请重新生成。";
+            return;
+        }
+        PairingCodeText.Text = _pairingCode;
+        PairingExpiryText.Text = $"有效期还剩 {(int)Math.Ceiling(remaining.TotalSeconds)} 秒";
+    }
+
+    private void RefreshPairingList(bool force = false)
+    {
+        var server = _app.Server;
+        var tour = _app.IsTourMode && _tourPairingClients is not null;
+        IReadOnlyList<PairingClientInfo> clients = tour ? _tourPairingClients! : server?.PairedClients ?? Array.Empty<PairingClientInfo>();
+        var signature = string.Join("|", clients.Select(c => c.Id + ":" + c.LastSeenUtc.Ticks));
+        if (!force && signature == _pairingListSignature) return;
+        _pairingListSignature = signature;
+        PairedClientsList.ItemsSource = clients;
+        PairedClientsList.Visibility = clients.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PairingEmptyText.Visibility = clients.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (tour)
+        {
+            PairingEmptyText.Visibility = Visibility.Collapsed;
+        }
+        else if (server is null || !server.IsRunning)
+        {
+            PairingEmptyText.Text = _app.IsTourMode ? "界面巡检模式不启动本机接口，无法配对。" : "本机接口未运行，无法查看或生成配对。";
+        }
+        else
+        {
+            PairingEmptyText.Text = "还没有配对任何浏览器。";
+            if (!string.IsNullOrEmpty(server.PairingWarning)) PairingActionText.Text = server.PairingWarning;
+        }
+    }
+
+    /// <summary>Synthetic pairing state for the UI screenshot tour only; never contacts the API.</summary>
+    internal void ShowPairingForTour()
+    {
+        _tourPairingCode = "482913";
+        _tourPairingClients = new List<PairingClientInfo>
+        {
+            new()
+            {
+                Id = "tour-client", Name = "Microsoft Edge 扩展",
+                CreatedUtc = DateTime.UtcNow.AddMinutes(-18), LastSeenUtc = DateTime.UtcNow.AddSeconds(-8),
+            },
+            new()
+            {
+                Id = "tour-client-2", Name = "Chrome 扩展",
+                CreatedUtc = DateTime.UtcNow.AddDays(-2), LastSeenUtc = DateTime.UtcNow.AddHours(-3),
+            },
+        };
+    }
+
+    private void CreatePairingCode_Click(object sender, RoutedEventArgs e)
+    {
+        var server = _app.Server;
+        if (server is null || !server.IsRunning)
+        {
+            PairingActionText.Text = "本机接口未运行，无法生成配对码：" + (_app.ServerError ?? "未知原因");
+            return;
+        }
+        var info = server.CreatePairingCode();
+        _pairingCode = info.Code;
+        _pairingCodeExpiresUtc = info.ExpiresUtc;
+        PairingCodeText.Text = info.Code;
+        PairingExpiryText.Text = "有效期还剩 " + (int)Math.Ceiling((info.ExpiresUtc - DateTime.UtcNow).TotalSeconds) + " 秒";
+        PairingSavedText.Text = "配对码已生成：在浏览器扩展弹窗里输入上面 6 位数字。它只能成功使用一次。";
+        PairingActionText.Text = "";
+    }
+
+    private void RevokePairing_Click(object sender, RoutedEventArgs e)
+    {
+        var server = _app.Server;
+        if (server is null || !server.IsRunning)
+        {
+            PairingActionText.Text = "本机接口未运行，无法撤销配对。";
+            return;
+        }
+        if (PairedClientsList.SelectedItem is not PairingClientInfo client)
+        {
+            PairingActionText.Text = "先在列表里选中要撤销的浏览器。";
+            return;
+        }
+        if (MessageBox.Show(this, $"撤销「{client.Name}」的配对？\n\n撤销后这个浏览器扩展需要重新输入配对码才能继续上报网站时长。", "锚点 · 撤销浏览器配对",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        var removed = server.RevokePairingClient(client.Id);
+        PairingActionText.Text = removed
+            ? $"已撤销「{client.Name}」的配对。"
+            : (server.PairingWarning ?? "这个浏览器已经不在配对列表里，或撤销信息保存失败。");
+        RefreshPairingList(force: true);
+    }
+
+    private void RefreshPairing_Click(object sender, RoutedEventArgs e)
+    {
+        PairingActionText.Text = "";
+        RefreshPairingList(force: true);
+    }
+
     private void LoadNightFields()
     {
         var cfg = _service.Config;
         var night = cfg.NightLock ?? new NightLockConfig();
         NightLockCheck.IsChecked = night.Enabled;
+        NightIncludeRulelessCheck.IsChecked = night.IncludeRuleless;
         NightStartBox.Text = night.Start;
         NightEndBox.Text = night.End;
         NightSavedText.Text = "";
@@ -2557,6 +2746,7 @@ public partial class MainWindow : Window
             });
         }
         NightScopeAll.IsChecked = night.ScopeAll;
+        NightScopeAll.Content = night.IncludeRuleless ? "全部（含已分类未设限）" : "全部已启用规则";
         NightScopeSelected.IsChecked = !night.ScopeAll;
         NightScopePanel.Visibility = night.ScopeAll ? Visibility.Collapsed : Visibility.Visible;
         NightScopeEmpty.Visibility = _nightCategoryVms.Count == 0 && _nightRuleVms.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -2566,6 +2756,12 @@ public partial class MainWindow : Window
     {
         if (NightScopePanel is null || NightScopeSelected is null) return;
         NightScopePanel.Visibility = NightScopeSelected.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void NightIncludeRuleless_Changed(object sender, RoutedEventArgs e)
+    {
+        if (NightScopeAll is null || NightIncludeRulelessCheck is null) return;
+        NightScopeAll.Content = NightIncludeRulelessCheck.IsChecked == true ? "全部（含已分类未设限）" : "全部已启用规则";
     }
 
     private static int CountEnabledRulesInCategory(AnchorConfig cfg, string category)
@@ -2791,7 +2987,7 @@ public partial class MainWindow : Window
         var selectedTargets = _nightRuleVms.Where(v => v.IsSelected).Select(v => v.Key).ToList();
         if (!scopeAll && selectedCategories.Count == 0 && selectedTargets.Count == 0)
         {
-            ShowNightResult("已选择只对部分软件/分类生效，请至少勾选一个分类或软件/网站；想全部生效请选择「全部已启用规则」。", false);
+            ShowNightResult("已选择只对部分软件/分类生效，请至少勾选一个分类或软件/网站；想全部生效请选择上面的「全部」范围。", false);
             return;
         }
         try
@@ -2806,6 +3002,7 @@ public partial class MainWindow : Window
                 cfg.NightLock.Start = normalizedStart;
                 cfg.NightLock.End = normalizedEnd;
                 cfg.NightLock.ScopeAll = scopeAll;
+                cfg.NightLock.IncludeRuleless = NightIncludeRulelessCheck.IsChecked == true;
                 cfg.NightLock.ScopeCategories = selectedCategories.ToList();
                 cfg.NightLock.ScopeTargets = selectedTargets.ToList();
             });
@@ -2814,7 +3011,7 @@ public partial class MainWindow : Window
             var savedNight = _service.Config.NightLock ?? new NightLockConfig();
             LoadNightScopeOptions(_service.Config, savedNight);
             var scopeNote = scopeAll
-                ? "全部已启用规则"
+                ? (savedNight.IncludeRuleless ? "全部（含已分类未设限）" : "全部已启用规则")
                 : $"{savedNight.ScopeCategories.Count} 个分类 · {savedNight.ScopeTargets.Count} 个软件/网站";
             ShowNightResult(enabled ? $"已保存：每天 {normalizedStart}–{normalizedEnd} 统一夜间禁用（{scopeNote}）" : "已保存（统一夜间禁用关闭）", true);
             RefreshDashboard();
@@ -2898,7 +3095,8 @@ public partial class MainWindow : Window
                 cfg.Ai.AllowWhenUnavailable = ai.AllowWhenUnavailable;
                 cfg.Ai.MaxRounds = ai.MaxRounds;
             });
-            ShowAiResult($"已保存（AI 解锁审核{(ai.Enabled ? "开启" : "关闭")} · AI 复盘{(ai.ReviewEnabled ? "开启" : "关闭")}）", true);
+            ShowAiResult($"已保存（AI 解锁审核{(ai.Enabled ? "开启" : "关闭")} · AI 复盘{(ai.ReviewEnabled ? "开启" : "关闭")}）"
+                + (_service.ApiKeyUnavailable ? "；之前的 Key 仍无法解密，请重新填写 API Key" : ""), true);
             AiTestText.Text = "";
             InvalidateReviewCache();
             RefreshDashboard();
@@ -3080,15 +3278,18 @@ public partial class MainWindow : Window
         var scopeText = night.ScopeAll
             ? "全部已启用规则"
             : $"{night.ScopeCategories?.Count ?? 0} 个分类 · {night.ScopeTargets?.Count ?? 0} 个软件/网站";
+        if (night.IncludeRuleless)
+            scopeText += "（含已分类未设限）";
         NightHeroRules.Text = $"受影响的已启用规则：{affectedApps} 条应用 · {affectedSites} 条网站 · 范围：{scopeText}";
         var scopePhrase = night.ScopeAll ? "所有已启用的规则" : "范围内的已启用规则";
+        if (night.IncludeRuleless) scopePhrase += "以及范围内已分类的未设限程序/网站";
         if (!night.Enabled)
         {
             NightHeroBadge.Background = (Brush)FindResource("SurfaceAltBrush");
             NightHeroBadgeText.Foreground = (Brush)FindResource("MutedBrush");
             NightHeroBadgeText.Text = "NIGHT · 已关闭";
             NightHeroTitle.Text = "统一夜间禁用已关闭。";
-            NightHeroSubtitle.Text = "开启后，已启用的应用和网站规则会在设定时段被拦截（范围可选全部，或只选部分软件/分类），不管当天额度是否用完。";
+            NightHeroSubtitle.Text = $"开启后，{scopePhrase}会在设定时段被拦截（范围可选全部，或只选部分软件/分类），不管当天额度是否用完。";
             return;
         }
         if (RuleEvaluator.IsNightLockActive(cfg, now))

@@ -240,6 +240,7 @@
 (function () {
   'use strict';
   var TARGET = {{TARGET_JS}};
+  var PAGE_TOKEN = {{PAGE_TOKEN_JS}};
   var RULE_NAME = {{NAME_JS}};
   var RETURN_URL = {{RETURN_JS}};
 
@@ -264,7 +265,7 @@
   async function postJson(path, payload) {
     var response = await fetch(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Anchor-Page-Token': PAGE_TOKEN },
       body: JSON.stringify(payload),
       cache: 'no-store'
     });

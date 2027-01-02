@@ -7,6 +7,7 @@ namespace Anchor;
 public sealed class ForegroundInfo
 {
     public IntPtr Hwnd { get; init; }
+    public int Pid { get; init; }
     public string ProcessName { get; init; } = "";
     public string Title { get; init; } = "";
 }
@@ -56,7 +57,7 @@ public static class ForegroundInspector
         }
         var title = new StringBuilder(256);
         GetWindowText(hwnd, title, title.Capacity);
-        return new ForegroundInfo { Hwnd = hwnd, ProcessName = processName, Title = title.ToString() };
+        return new ForegroundInfo { Hwnd = hwnd, Pid = (int)pid, ProcessName = processName, Title = title.ToString() };
     }
 
     public static int GetIdleSeconds()

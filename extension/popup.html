@@ -24,6 +24,7 @@
     font-size: 12.5px; font-weight: 600; color: #b8f5ec;
   }
   .status.offline { background: #2a1c22; border-color: #4a2a35; color: #fecdd3; }
+  .status.warn { background: #2a2418; border-color: #4a3a22; color: #f3d8ac; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; flex: 0 0 auto; }
   .status.offline .dot { background: #fb7185; }
   .hint { margin: 9px 1px 0; color: #7f93a6; font-size: 11px; line-height: 1.65; }
@@ -42,6 +43,24 @@
   .track-head input:checked::after { transform: translateX(15px); background: #b8f5ec; }
   .track-head input:focus-visible { box-shadow: 0 0 0 2px rgba(52, 211, 189, 0.45); }
   .track p { margin: 7px 0 0; color: #7f93a6; font-size: 10.5px; line-height: 1.6; }
+  .pair { margin-top: 14px; padding: 12px 12px 11px; background: #101b24; border: 1px solid #1f2c38; border-radius: 11px; }
+  .pair-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .pair-head strong { color: #eaf2f8; font-size: 12px; font-weight: 600; }
+  .pair-badge { color: #34d3bd; font-size: 10.5px; font-weight: 600; }
+  .pair-badge.invalid { color: #f3d8ac; }
+  .pair p { margin: 7px 0 0; color: #7f93a6; font-size: 10.5px; line-height: 1.6; }
+  .pair-form { display: flex; gap: 7px; margin-top: 9px; }
+  .pair-form[hidden] { display: none; }
+  .pair input {
+    flex: 1 1 auto; min-width: 0; border: 1px solid #2a3b4a; border-radius: 8px;
+    background: #0b141b; color: #eaf2f8; padding: 7px 10px; font: inherit;
+    font-size: 13px; letter-spacing: 2px; outline: none;
+  }
+  .pair input:focus { border-color: #34d3bd; }
+  .pair button.primary { background: #34d3bd; color: #0b1d1e; font-weight: 700; }
+  .pair button.primary:hover { background: #5de6d2; }
+  .pair button[hidden] { display: none; }
+  .pair-error { min-height: 14px; color: #fb7185 !important; }
   button {
     border: 0; border-radius: 8px; padding: 7px 12px;
     background: #1d2833; color: #b8c7d5; font: inherit; font-size: 11.5px; cursor: pointer;
@@ -66,12 +85,26 @@
       <label for="trackUntracked">统计未设限网站用时</label>
       <input type="checkbox" id="trackUntracked" aria-describedby="trackHint">
     </div>
-    <p id="trackHint">默认关闭：只统计已启用网站规则匹配到的网站。开启后，没有启用规则的网站也会计入今日用量（只保存在本机）；已启用的规则和拦截不受影响。</p>
+    <p id="trackHint">默认关闭：只上报已启用网站规则匹配到的网站，以及已归入分类总限额或夜间范围的已知站点。开启后，没有启用规则的网站也会计入今日用量（只保存在本机）；已启用的规则和拦截不受影响。</p>
+  </div>
+  <div class="pair" id="pairBox">
+    <div class="pair-head">
+      <strong id="pairTitle">浏览器尚未配对</strong>
+      <span class="pair-badge" id="pairBadge">未配对</span>
+    </div>
+    <p id="pairHint">打开桌面端「设置 → 本机接口与浏览器配对」，生成 6 位配对码后在这里输入。</p>
+    <div class="pair-form" id="pairForm">
+      <input id="pairCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="6 位配对码" aria-label="配对码">
+      <button id="pairBtn" class="primary" type="button">配对</button>
+    </div>
+    <button id="repairBtn" type="button" hidden>重新配对</button>
+    <p class="pair-error" id="pairError" role="alert"></p>
   </div>
   <div class="actions">
-    <span class="version">v0.11.0 · 仅本机通信</span>
+    <span class="version">v0.12.0 · 仅本机通信</span>
     <button id="refreshBtn" type="button">重新检查</button>
   </div>
+  <script src="auth.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

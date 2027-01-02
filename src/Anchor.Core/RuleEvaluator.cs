@@ -450,7 +450,18 @@ public static class RuleEvaluator
         RuleDecision own;
         if (rule is null || !rule.Enabled)
         {
-            own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
+            var night = NightLockForRuleless(config, target, now);
+            if (night is not null)
+            {
+                var category = GetCategoryForService(config, target);
+                var name = !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName!
+                    : (!string.IsNullOrWhiteSpace(category) ? category : normalized);
+                own = Evaluate(target, name, 0, null, 0, usage, now, night, GrantKey(config, target));
+            }
+            else
+            {
+                own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
+            }
         }
         else
         {
@@ -472,7 +483,18 @@ public static class RuleEvaluator
         RuleDecision own;
         if (rule is null || !rule.Enabled)
         {
-            own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
+            var night = NightLockForRuleless(config, target, now);
+            if (night is not null)
+            {
+                var category = GetCategoryForService(config, target);
+                var name = !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName!
+                    : (!string.IsNullOrWhiteSpace(category) ? category : domain);
+                own = Evaluate(target, name, 0, null, 0, usage, now, night, GrantKey(config, target));
+            }
+            else
+            {
+                own = Allowed(target, rule?.DisplayName ?? "", 0, 0);
+            }
         }
         else
         {
@@ -764,6 +786,57 @@ public static class RuleEvaluator
     public static bool IsNightLockActive(AnchorConfig config, DateTime now)
         => config.NightLock is not null && config.NightLock.Enabled
            && IsInWindow(now.TimeOfDay, new TimeWindow { Start = config.NightLock.Start, End = config.NightLock.End });
+
+    // Windows shell and input helpers that must remain usable during an "all apps" night lock.
+    // They are exempt only when they have no enabled rule of their own.
+    private static readonly HashSet<string> NightRulelessExemptProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "anchor.exe", "explorer.exe", "searchhost.exe", "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe", "lockapp.exe", "textinputhost.exe", "ctfmon.exe",
+        "dwm.exe", "winlogon.exe", "logonui.exe", "consent.exe", "applicationframehost.exe",
+        "runtimebroker.exe", "taskmgr.exe",
+    };
+
+    public static bool IsNightRulelessExemptProcess(string? processName)
+    {
+        var p = NormalizeProcessName(processName);
+        if (p.Length == 0) return false;
+        if (NightRulelessExemptProcesses.Contains(p)) return true;
+        // Browsers are enforced per-site by the extension. Blocking an unruled browser at night would
+        // hide the local unlock page and require a second ticket; an explicit app rule still applies.
+        return UsageDisplay.IsBrowserProcess("app:" + p);
+    }
+
+    /// <summary>
+    /// Whether the configured night scope would cover this target even without an enabled rule.
+    /// This is time-independent so /api/rules can hand the browser the site list ahead of the window.
+    /// </summary>
+    public static bool IsNightLockRulelessInScope(AnchorConfig config, string? target)
+    {
+        if (config.NightLock is not { Enabled: true, IncludeRuleless: true } night) return false;
+        if (!IsNightLockInScope(config, target)) return false;
+        var key = (target ?? "").Trim();
+        if (key.StartsWith("app:", StringComparison.OrdinalIgnoreCase)
+            && IsNightRulelessExemptProcess(key[4..]))
+            return false;
+        var serviceId = ServiceId(config, key);
+        if (night.ScopeTargets is not null
+            && night.ScopeTargets.Any(t => string.Equals((t ?? "").Trim(), serviceId, StringComparison.OrdinalIgnoreCase)))
+            return true;
+        if (night.ScopeAll)
+        {
+            // "All" still means all enabled rules. Unruled objects join only when the user has
+            // classified them, so a fresh install does not become an all-app night lockdown.
+            return GetCategoryForService(config, serviceId).Length > 0;
+        }
+        return true;
+    }
+
+    public static bool IsNightLockCoveringRuleless(AnchorConfig config, string? target, DateTime now)
+        => IsNightLockActive(config, now) && IsNightLockRulelessInScope(config, target);
+
+    private static NightLockConfig? NightLockForRuleless(AnchorConfig config, string target, DateTime now)
+        => IsNightLockCoveringRuleless(config, target, now) ? config.NightLock : null;
 
     /// <summary>
     /// Whether the configured night-lock scope covers this service target. ScopeAll=true covers everything;

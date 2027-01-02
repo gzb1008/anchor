@@ -17,6 +17,7 @@ public partial class App : Application
     private string? _tourDir;
     private Mutex? _instanceMutex;
     private const string ShowEventName = @"Local\Anchor.Desktop.Show";
+    private string _showEventName = ShowEventName;
     private EventWaitHandle? _showEvent;
     private Thread? _showListener;
     private volatile bool _stopShowListener;
@@ -26,6 +27,7 @@ public partial class App : Application
     public AnchorService Service { get; private set; } = null!;
     public bool IsExiting { get; private set; }
     public bool ServerRunning => _tourDir is not null || _server?.IsRunning == true;
+    public LocalApiServer? Server => _server;
     public string? ServerError => _tourDir is not null ? null : _server?.LastError;
     public bool IsTourMode => _tourDir is not null;
     public DateTime? ExtensionLastSeenUtc => _tourDir is not null ? null : _server?.LastExtensionSeenUtc;
@@ -99,7 +101,20 @@ public partial class App : Application
         // One tracker per desktop session; a second copy would only fight over the same files and port.
         // The tour uses its own mutex and isolated validated data directory, so it can run for documentation
         // even while the real app is open.
-        _instanceMutex = new Mutex(true, tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton", out var createdNew);
+        // Development/E2E isolation: ANCHOR_INSTANCE_SUFFIX plus an explicit --data-dir selects a
+        // separate mutex and show-event, so an isolated instance can run beside the installed app.
+        var instanceSuffix = "";
+        if (dataDirArg is not null && !tourRequested)
+        {
+            var requestedSuffix = (Environment.GetEnvironmentVariable("ANCHOR_INSTANCE_SUFFIX") ?? "").Trim();
+            if (requestedSuffix.Length is > 0 and <= 32
+                && requestedSuffix.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+                instanceSuffix = "." + requestedSuffix;
+        }
+        if (instanceSuffix.Length > 0) _showEventName += instanceSuffix;
+        _instanceMutex = new Mutex(true,
+            tourRequested ? @"Local\Anchor.Desktop.Singleton.Tour" : @"Local\Anchor.Desktop.Singleton" + instanceSuffix,
+            out var createdNew);
         if (!createdNew)
         {
             _instanceMutex.Dispose();
@@ -124,7 +139,7 @@ public partial class App : Application
 
             Service = AnchorService.CreateDefault();
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.11.0 starting ----");
+            AppLog.Write("---- Anchor 0.12.0 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)
@@ -136,7 +151,13 @@ public partial class App : Application
             ExtensionDir = FindExtensionDir();
             AppLog.Write("extension dir: " + (ExtensionDir ?? "(not found)"));
 
-            _server = new LocalApiServer(Service);
+            var apiPort = LocalApiServer.DefaultPort;
+            // Development/E2E isolation only: an explicit --data-dir plus ANCHOR_API_PORT lets a
+            // second instance run beside the installed app on a different loopback port.
+            if (dataDirArg is not null && int.TryParse(Environment.GetEnvironmentVariable("ANCHOR_API_PORT"), out var testPort)
+                && testPort is >= 1024 and <= 65535)
+                apiPort = testPort;
+            _server = new LocalApiServer(Service, apiPort);
             if (_tourDir is null)
             {
                 _server.Start();
@@ -379,13 +400,13 @@ public partial class App : Application
     /// A second launch (desktop shortcut / Start menu) wakes the already-running instance instead of only
     /// showing an "already running" box. The hidden window is shown and activated on its UI thread.
     /// </summary>
-    private static bool SignalExistingInstance()
+    private bool SignalExistingInstance()
     {
         for (var i = 0; i < 25; i++)
         {
             try
             {
-                using var show = EventWaitHandle.OpenExisting(ShowEventName);
+                using var show = EventWaitHandle.OpenExisting(_showEventName);
                 show.Set();
                 return true;
             }
@@ -405,7 +426,7 @@ public partial class App : Application
     {
         try
         {
-            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, _showEventName);
             _stopShowListener = false;
             _showListener = new Thread(() =>
             {

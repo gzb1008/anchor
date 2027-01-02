@@ -55,7 +55,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
 - 回环 API 只绑定 `127.0.0.1`，只允许无 `Origin`、本机解锁页来源或 `chrome-extension://` 来源；不要放宽为任意网页来源。
 - 解锁页的任何查询参数都要经过转义；`return` 只接受 http(s) URL。响应附带 CSP 与 `X-Frame-Options: DENY`。
 - 日志不要写入网页内容、窗口标题、解锁理由正文、AI API Key 或其他敏感信息；AI Key 只在调用所配置接口时放进 Authorization 头。
-- AI 相关文案要如实说明数据会发送给所配置的服务、Key 明文保存在本机、模型判断可能出错；默认「AI 不可用时不放行且不扣券」不要改成静默放行。
+- AI 相关文案要如实说明数据会发送给所配置的服务、Key 只以当前 Windows 用户的 DPAPI 密文保存在本机（旧版明文需迁移/重置）、模型判断可能出错；默认「AI 不可用时不放行且不扣券」不要改成静默放行。
 - v0.1 不以对抗本机管理员为安全目标；请勿把它宣传为防绕过的家长控制产品。
 
 ## 报告问题

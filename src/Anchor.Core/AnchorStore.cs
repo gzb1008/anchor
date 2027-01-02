@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Anchor.Core;
 
@@ -50,11 +52,21 @@ public sealed class AnchorStore
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         PropertyNameCaseInsensitive = true,
     };
+    private static readonly Regex ApiKeyJsonRegex = new(
+        "(\"(?:apiKey)\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public AnchorPaths Paths { get; }
     public string? LastLoadWarning { get; private set; }
     private bool _configWriteBlocked;
+    private bool _apiKeyUnreadable;
+    private string? _unreadableApiKeyToken;
+    private bool _apiKeyMigrated;
     private readonly HashSet<string> _usageWriteBlocked = new(StringComparer.Ordinal);
+
+    /// <summary>True when a stored ciphertext could not be decrypted with the current Windows user.</summary>
+    public bool ApiKeyUnavailable => _apiKeyUnreadable;
+    public bool ApiKeyMigrated => _apiKeyMigrated;
 
     public AnchorStore(AnchorPaths paths)
     {
@@ -67,12 +79,28 @@ public sealed class AnchorStore
     {
         LastLoadWarning = null;
         _configWriteBlocked = false;
+        _apiKeyUnreadable = false;
+        _unreadableApiKeyToken = null;
+        _apiKeyMigrated = false;
         if (!File.Exists(Paths.ConfigFile))
         {
-            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var fromBackup))
+            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var parsedBackup))
             {
+                var fromBackup = parsedBackup.Config;
                 LastLoadWarning = "主配置文件不存在，已从最近可用副本恢复。";
-                try { SaveConfig(fromBackup); } catch { _configWriteBlocked = true; }
+                ApplyApiKeyState(parsedBackup);
+                try
+                {
+                    SaveConfig(fromBackup);
+                    if (parsedBackup.KeyState == ApiKeyState.LegacyPlaintext)
+                        _apiKeyMigrated = true;
+                }
+                catch
+                {
+                    _configWriteBlocked = true;
+                    if (parsedBackup.KeyState == ApiKeyState.LegacyPlaintext)
+                        AppendWarning("旧版配置里的 AI API Key 仍是明文，本次未能完成加密迁移；请关闭占用文件的程序后重启锚点。");
+                }
                 return fromBackup;
             }
             var defaults = AnchorConfig.CreateDefault();
@@ -81,18 +109,50 @@ public sealed class AnchorStore
         }
         try
         {
-            var config = ParseConfig(ReadAllTextWithRetry(Paths.ConfigFile));
-            RefreshConfigBackup(config);
+            var parsed = ParseConfig(ReadAllTextWithRetry(Paths.ConfigFile));
+            var config = parsed.Config;
+            ApplyApiKeyState(parsed);
+            if (parsed.KeyState == ApiKeyState.LegacyPlaintext)
+            {
+                // Migrate on the first load so the next write cannot leave the key in plain text.
+                try
+                {
+                    SaveConfig(config);
+                    _apiKeyMigrated = true;
+                }
+                catch
+                {
+                    try { RefreshConfigBackup(config); } catch { /* best effort */ }
+                    AppendWarning("旧版配置里的 AI API Key 仍是明文，本次未能完成加密迁移；请关闭占用文件的程序后重启锚点。");
+                }
+            }
+            else
+            {
+                RefreshConfigBackup(config);
+            }
             return config;
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
             var backup = Path.Combine(Paths.RootDir, $"config.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-            try { File.Copy(Paths.ConfigFile, backup, overwrite: true); } catch { /* best effort */ }
-            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var recovered))
+            try
             {
+                // Corrupt copies are for diagnosis; never leave a legacy plaintext API key in them.
+                var corruptRaw = ReadAllTextWithRetry(Paths.ConfigFile);
+                WriteAtomic(backup, ApiKeyJsonRegex.Replace(corruptRaw, "$1\"\""));
+            }
+            catch { /* best effort */ }
+            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var parsedRecovered))
+            {
+                var recovered = parsedRecovered.Config;
                 LastLoadWarning = $"配置文件损坏，已备份为 {Path.GetFileName(backup)}，并从最近可用副本恢复。";
-                try { SaveConfig(recovered); } catch { _configWriteBlocked = true; }
+                ApplyApiKeyState(parsedRecovered);
+                try
+                {
+                    SaveConfig(recovered);
+                    if (parsedRecovered.KeyState == ApiKeyState.LegacyPlaintext) _apiKeyMigrated = true;
+                }
+                catch { _configWriteBlocked = true; }
                 return recovered;
             }
             LastLoadWarning = $"配置文件无法读取，已备份为 {Path.GetFileName(backup)} 并恢复默认设置。";
@@ -106,8 +166,10 @@ public sealed class AnchorStore
             // overwrite the original file with defaults. Keep the main file intact and refuse writes
             // for this session; use the last-known-good snapshot if one is available.
             _configWriteBlocked = true;
-            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var recovered))
+            if (TryLoadConfigFile(Paths.ConfigBackupFile, out var parsedRecovered))
             {
+                var recovered = parsedRecovered.Config;
+                ApplyApiKeyState(parsedRecovered);
                 LastLoadWarning = $"配置文件暂时无法读取（可能被其他程序占用），已使用最近可用副本恢复；为保护原文件，本次运行不会覆盖 config.json，请关闭占用程序后重启锚点。";
                 return recovered;
             }
@@ -120,9 +182,39 @@ public sealed class AnchorStore
     {
         if (_configWriteBlocked)
             throw new IOException("配置文件暂时无法读取；为避免覆盖原文件，本次运行暂停保存设置。请关闭占用程序后重启锚点。");
-        var json = JsonSerializer.Serialize(config, JsonOptions);
+        var json = SerializeConfigForStorage(config);
         WriteAtomic(Paths.ConfigFile, json);
         try { WriteAtomic(Paths.ConfigBackupFile, json); } catch { /* main file is already safely written */ }
+        if (_apiKeyUnreadable && !string.IsNullOrWhiteSpace(config.Ai?.ApiKey))
+        {
+            // The user supplied a replacement key. The old unreadable ciphertext no longer needs
+            // to be preserved once the new one has been written safely.
+            _apiKeyUnreadable = false;
+            _unreadableApiKeyToken = null;
+        }
+    }
+
+    /// <summary>
+    /// Makes an update-backup copy of config.json with the AI API key removed. The original file
+    /// (and the live configuration) stay untouched. Use this rather than File.Copy for backups.
+    /// </summary>
+    public static void WriteRedactedConfigCopy(string sourceConfigPath, string destinationPath)
+    {
+        var raw = ReadAllTextWithRetry(sourceConfigPath);
+        try
+        {
+            var config = JsonSerializer.Deserialize<AnchorConfig>(raw, JsonOptions)
+                ?? throw new JsonException("Config file was empty.");
+            config.Ai ??= new AiJudgeConfig();
+            config.Ai.ApiKey = "";
+            WriteAtomic(destinationPath, JsonSerializer.Serialize(config, JsonOptions));
+        }
+        catch (JsonException)
+        {
+            // A corrupt config must not block an update backup or leave a plaintext key in it.
+            // Fall back to the same JSON-text redaction used for corrupt diagnostic copies.
+            WriteAtomic(destinationPath, ApiKeyJsonRegex.Replace(raw, "$1\"\""));
+        }
     }
 
     public DailyUsage? LoadUsage(string date)
@@ -270,7 +362,17 @@ public sealed class AnchorStore
         return value is "week" or "month" ? value : null;
     }
 
-    private static AnchorConfig ParseConfig(string raw)
+    private enum ApiKeyState
+    {
+        None,
+        Protected,
+        LegacyPlaintext,
+        Unreadable,
+    }
+
+    private sealed record ParsedConfig(AnchorConfig Config, ApiKeyState KeyState, string? RawStoredKey);
+
+    private static ParsedConfig ParseConfig(string raw)
     {
         var config = JsonSerializer.Deserialize<AnchorConfig>(raw, JsonOptions);
         if (config is null) throw new JsonException("Config file was empty.");
@@ -285,13 +387,68 @@ public sealed class AnchorStore
         config.Ai ??= new AiJudgeConfig();
         if (string.IsNullOrWhiteSpace(config.Ai.Endpoint)) config.Ai.Endpoint = AiJudgeConfig.DefaultEndpoint;
         if (string.IsNullOrWhiteSpace(config.Ai.Model)) config.Ai.Model = AiJudgeConfig.DefaultModel;
-        config.Ai.ApiKey ??= "";
+        var storedKey = config.Ai.ApiKey ?? "";
+        config.Ai.ApiKey = storedKey;
         config.Ai.TimeoutSeconds = Math.Clamp(config.Ai.TimeoutSeconds, 1, 120);
         config.Ai.MaxRounds = Math.Clamp(config.Ai.MaxRounds, 1, 10);
         config.NightLock ??= new NightLockConfig();
         RuleEvaluator.SanitizeNightLock(config.NightLock);
         RuleEvaluator.SanitizeServiceConfig(config);
-        return config;
+        var keyState = ApiKeyState.None;
+        string? unreadableToken = null;
+        if (storedKey.Length > 0)
+        {
+            if (DpapiSecretProtector.IsProtected(storedKey))
+            {
+                try
+                {
+                    config.Ai.ApiKey = DpapiSecretProtector.Unprotect(storedKey);
+                    keyState = ApiKeyState.Protected;
+                }
+                catch (Exception ex) when (ex is CryptographicException or FormatException or PlatformNotSupportedException)
+                {
+                    // Keep the ciphertext untouched on disk; AI clients see an empty key and the
+                    // user gets an explicit warning instead of the key silently disappearing.
+                    config.Ai.ApiKey = "";
+                    keyState = ApiKeyState.Unreadable;
+                    unreadableToken = storedKey;
+                }
+            }
+            else
+            {
+                keyState = ApiKeyState.LegacyPlaintext;
+            }
+        }
+        return new ParsedConfig(config, keyState, unreadableToken);
+    }
+
+    private void ApplyApiKeyState(ParsedConfig parsed)
+    {
+        _apiKeyUnreadable = parsed.KeyState == ApiKeyState.Unreadable;
+        _unreadableApiKeyToken = parsed.RawStoredKey;
+        if (_apiKeyUnreadable)
+            AppendWarning("之前保存的 AI API Key 无法在当前 Windows 用户下解密。原密文已保留，请在设置页重新填写 API Key。");
+    }
+
+    private void AppendWarning(string message)
+    {
+        if (string.IsNullOrWhiteSpace(LastLoadWarning)) LastLoadWarning = message;
+        else LastLoadWarning += " " + message;
+    }
+
+    private string SerializeConfigForStorage(AnchorConfig config)
+    {
+        // Clone through JSON so the live (decrypted) configuration is never mutated by storage.
+        var copy = JsonSerializer.Deserialize<AnchorConfig>(JsonSerializer.Serialize(config, JsonOptions), JsonOptions)
+            ?? throw new InvalidOperationException("Unable to clone configuration for storage.");
+        copy.Ai ??= new AiJudgeConfig();
+        var key = copy.Ai.ApiKey ?? "";
+        if (_apiKeyUnreadable && string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(_unreadableApiKeyToken))
+            key = _unreadableApiKeyToken;
+        if (!string.IsNullOrEmpty(key) && !DpapiSecretProtector.IsProtected(key))
+            key = DpapiSecretProtector.Protect(key);
+        copy.Ai.ApiKey = key;
+        return JsonSerializer.Serialize(copy, JsonOptions);
     }
 
     private static DailyUsage ParseUsage(string raw, string date)
@@ -324,13 +481,13 @@ public sealed class AnchorStore
         throw lastError ?? new IOException("Unable to read " + path);
     }
 
-    private bool TryLoadConfigFile(string path, out AnchorConfig config)
+    private bool TryLoadConfigFile(string path, out ParsedConfig parsed)
     {
-        config = null!;
+        parsed = null!;
         if (!File.Exists(path)) return false;
         try
         {
-            config = ParseConfig(ReadAllTextWithRetry(path));
+            parsed = ParseConfig(ReadAllTextWithRetry(path));
             return true;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
@@ -356,7 +513,7 @@ public sealed class AnchorStore
 
     private void RefreshConfigBackup(AnchorConfig config)
     {
-        try { WriteAtomic(Paths.ConfigBackupFile, JsonSerializer.Serialize(config, JsonOptions)); }
+        try { WriteAtomic(Paths.ConfigBackupFile, SerializeConfigForStorage(config)); }
         catch { /* a missing backup must never prevent the config from loading */ }
     }
 

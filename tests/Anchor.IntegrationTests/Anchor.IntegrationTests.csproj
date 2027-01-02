@@ -20,6 +20,8 @@
   -->
   <ItemGroup>
     <Compile Include="..\..\src\Anchor\LocalApiServer.cs" Link="Linked\LocalApiServer.cs" />
+    <Compile Include="..\..\src\Anchor\LocalApiAuth.cs" Link="Linked\LocalApiAuth.cs" />
+    <Compile Include="..\..\src\Anchor\LocalApiProtocol.cs" Link="Linked\LocalApiProtocol.cs" />
     <Compile Include="..\..\src\Anchor\UnlockPage.cs" Link="Linked\UnlockPage.cs" />
     <Compile Include="..\..\src\Anchor\AppLog.cs" Link="Linked\AppLog.cs" />
     <EmbeddedResource Include="..\..\src\Anchor\Web\unlock.html" LogicalName="Anchor.Web.unlock.html" />

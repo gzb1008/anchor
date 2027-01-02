@@ -77,7 +77,13 @@ public sealed class ForegroundGuard : IDisposable
                 _carry = 0;
             }
 
-            var decision = _service.RecordAppTick(info.ProcessName, whole);
+            // A child launched by a configured launcher (for example a game started by Steam)
+            // inherits the nearest enabled ancestor app rule. Direct enabled rules win, and usage,
+            // limits, categories and unlock targets follow the effective launcher process.
+            var effectiveProcess = AppProcessInheritance.ResolveEffectiveProcess(
+                _service.Config, info.ProcessName,
+                () => ProcessTreeInspector.GetAncestorProcessNames(info.Pid));
+            var decision = _service.RecordAppTick(effectiveProcess, whole);
             if (!decision.Allowed)
             {
                 if (_blockedTarget is not null && _blockedTarget != decision.Target)

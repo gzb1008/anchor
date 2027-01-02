@@ -7,6 +7,8 @@
 //  - every active tab of every normal/PWA window still gets a heartbeat with seconds=0 when
 //    idle/unfocused, so an already-exhausted rule or night lock is still enforced.
 
+importScripts('auth.js');
+
 const API = 'http://127.0.0.1:18731';
 const HEARTBEAT_SECONDS = 5;
 const MIN_TICK_GAP_MS = 4000;
@@ -18,6 +20,8 @@ const ACTIVE_ACCOUNT_KEY = 'anchorActiveAccount';
 const MAX_ACCRUAL_MS = 90000;
 const DEFAULT_IDLE_THRESHOLD_SECONDS = 60;
 const NORMAL_WINDOW_TYPES = ['normal', 'popup', 'app'];
+const PAIRING_ID_KEY = 'anchorClientId';
+const PAIRING_SECRET_KEY = 'anchorClientSecret';
 let inflight = false;
 let lastTickStarted = 0;
 let rulesCache = [];
@@ -26,6 +30,9 @@ let rulesFetchedAt = 0;
 let idleThresholdSeconds = DEFAULT_IDLE_THRESHOLD_SECONDS;
 let activeAccount = null;
 let activeAccountLoaded = false;
+let pairing = null;
+let lastPairingFingerprint = '';
+let pairingRejected = false;
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.alarms.create('anchor-tick', { periodInMinutes: 0.5 });
@@ -129,11 +136,79 @@ async function loadCachedRules() {
   }
 }
 
-async function refreshRules() {
+// A paired browser profile holds a random per-profile secret. The pairing code is only used
+// once to enroll it; every API request is then signed with HMAC and its response is verified.
+async function loadPairing() {
+  let next = null;
   try {
-    const response = await fetchWithTimeout(API + '/api/rules', { cache: 'no-store' });
-    if (!response.ok) return false;
-    const data = await response.json();
+    const stored = await chrome.storage.local.get([PAIRING_ID_KEY, PAIRING_SECRET_KEY]);
+    const id = stored[PAIRING_ID_KEY];
+    const secret = stored[PAIRING_SECRET_KEY];
+    if (typeof id === 'string' && id.length >= 8 && typeof secret === 'string' && secret.length >= 32) {
+      next = { clientId: id, secret };
+    }
+  } catch (_) {
+    next = null;
+  }
+  const fingerprint = next ? next.clientId + ':' + next.secret : '';
+  if (fingerprint !== lastPairingFingerprint) {
+    lastPairingFingerprint = fingerprint;
+    pairingRejected = false;
+    rulesFetchedAt = 0; // the next tick refreshes with the new identity
+  }
+  pairing = next;
+  return pairing;
+}
+
+async function signedJson(path, options = {}) {
+  if (!pairing) {
+    const error = new Error('pairing required');
+    error.code = 'PAIRING_REQUIRED';
+    throw error;
+  }
+  const method = (options.method || 'GET').toUpperCase();
+  const body = typeof options.body === 'string' ? options.body : '';
+  const timestamp = String(Date.now());
+  const nonce = AnchorAuth.randomToken(16);
+  const signature = await AnchorAuth.signRequest(pairing.secret, method, path, body, timestamp, nonce);
+  const headers = {
+    ...(options.headers || {}),
+    'X-Anchor-Client-Id': pairing.clientId,
+    'X-Anchor-Timestamp': timestamp,
+    'X-Anchor-Nonce': nonce,
+    'X-Anchor-Signature': signature,
+  };
+  const response = await fetchWithTimeout(API + path, { ...options, method, headers });
+  const text = await response.text();
+  if (response.status === 401) {
+    const error = new Error('pairing required');
+    error.code = 'PAIRING_REQUIRED';
+    throw error;
+  }
+  const responseSignature = response.headers.get('X-Anchor-Response-Signature');
+  if (!responseSignature
+      || !(await AnchorAuth.verifyResponse(pairing.secret, nonce, response.status, text, responseSignature))) {
+    const error = new Error('invalid response signature');
+    error.code = 'BAD_RESPONSE';
+    throw error;
+  }
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); }
+    catch (_) {
+      const error = new Error('invalid response');
+      error.code = 'BAD_RESPONSE';
+      throw error;
+    }
+  }
+  return { response, data };
+}
+
+async function refreshRules() {
+  await loadPairing();
+  try {
+    const { response, data } = await signedJson('/api/rules', { cache: 'no-store' });
+    if (!response.ok || !data) return false;
     rulesCache = Array.isArray(data.siteRules) ? data.siteRules : [];
     categorySites = Array.isArray(data.categorySites) ? data.categorySites : [];
     const threshold = Number(data.idleThresholdSeconds);
@@ -147,8 +222,15 @@ async function refreshRules() {
         anchorIdleThresholdSeconds: idleThresholdSeconds,
       });
     } catch (_) {}
+    pairingRejected = false;
     return true;
-  } catch (_) {
+  } catch (error) {
+    if (error && error.code === 'PAIRING_REQUIRED') {
+      pairingRejected = true;
+      rulesFetchedAt = Date.now();
+      await loadCachedRules();
+      return false;
+    }
     await loadCachedRules();
     return false;
   }
@@ -191,14 +273,50 @@ function elapsedSeconds(now, tabId, host) {
   return Math.min(MAX_SEND_SECONDS, Math.max(0, Math.floor(delta / 1000)));
 }
 
-async function handleOffline(tab, hostname, href) {
+async function handleOffline(tab, hostname, href, force = false) {
   await loadCachedRules();
   const rule = matchCachedRule(hostname);
-  if (!rule) return; // No known enforced rule for this host: never break unrelated browsing.
+  const category = matchCategorySite(hostname);
+  // Normally only enabled rules fail closed offline. When the server answers 401/fails while
+  // issuing a page token, known category-scoped sites also fail closed instead of silently opening.
+  if (!rule && !(force && category)) return;
   const destination = chrome.runtime.getURL('offline.html')
     + '?return=' + encodeURIComponent(href)
     + '&host=' + encodeURIComponent(hostname)
-    + '&name=' + encodeURIComponent(rule.displayName || rule.domain);
+    + '&name=' + encodeURIComponent(rule ? (rule.displayName || rule.domain) : (category.categoryName || hostname));
+  try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
+}
+
+async function openUnlockPage(tab, data, hostname, href) {
+  let pageToken = '';
+  let failure = null;
+  try {
+    const { response, data: pageData } = await signedJson('/api/unlock/page', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: data.target, name: data.ruleName || '这个网站' }),
+      cache: 'no-store',
+    });
+    if (response.ok && pageData && typeof pageData.token === 'string') pageToken = pageData.token;
+  } catch (error) {
+    failure = error;
+    if (error && error.code === 'PAIRING_REQUIRED') {
+      pairingRejected = true;
+      rulesFetchedAt = Date.now();
+    }
+  }
+  if (!pageToken && failure && failure.code !== 'PAIRING_REQUIRED' && failure.code !== 'BAD_RESPONSE') {
+    // Network failure while minting the page token: show the offline page rather than a dead link.
+    await handleOffline(tab, hostname, href, true);
+    return;
+  }
+  // A token failure with a valid-looking error response falls back to /unlock without a token;
+  // the desktop answers 403 and never issues a token anonymously.
+  const destination = API + '/unlock'
+    + '?target=' + encodeURIComponent(data.target)
+    + '&name=' + encodeURIComponent(data.ruleName || '这个网站')
+    + '&return=' + encodeURIComponent(href)
+    + (pageToken ? '&pt=' + encodeURIComponent(pageToken) : '');
   try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
 }
 
@@ -211,8 +329,18 @@ async function tick() {
   let nextActiveAccount = null;
   try {
     await loadActiveAccount();
+    await loadPairing();
+    if (!pairing) {
+      rulesCache = [];
+      categorySites = [];
+      return;
+    }
     await loadCachedRules();
-    if (rulesFetchedAt === 0 || now - rulesFetchedAt > RULES_MAX_AGE_MS) await refreshRules();
+    if (pairingRejected) {
+      // An unverifiable 401 can be a squatter or a revoked pairing. Back off to one refresh per
+      // minute but keep using the cached rules so remembered enabled rules fail closed.
+      if (now - rulesFetchedAt > RULES_MAX_AGE_MS) await refreshRules();
+    } else if (rulesFetchedAt === 0 || now - rulesFetchedAt > RULES_MAX_AGE_MS) await refreshRules();
 
     const idleThreshold = Math.max(15, Math.min(3600, Number(idleThresholdSeconds) || DEFAULT_IDLE_THRESHOLD_SECONDS));
     const idleState = await chrome.idle.queryState(idleThreshold);
@@ -241,15 +369,23 @@ async function tick() {
 
       let data;
       try {
-        const response = await fetchWithTimeout(API + '/api/site/heartbeat', {
+        const { response, data: heartbeatData } = await signedJson('/api/site/heartbeat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ domain: hostname, seconds }),
           cache: 'no-store',
         });
         if (!response.ok) throw new Error('HTTP ' + response.status);
-        data = await response.json();
-      } catch (_) {
+        data = heartbeatData;
+      } catch (error) {
+        if (error && error.code === 'PAIRING_REQUIRED') {
+          pairingRejected = true;
+          rulesFetchedAt = Date.now();
+          // A 401 response is not signed, so it cannot be trusted as a real "you are unpaired".
+          // Fail closed with the cached rules/category sites instead of silently letting the site through.
+          await handleOffline(tab, hostname, tab.url, true);
+          continue;
+        }
         // A timeout or unreachable app must not leave the tick stuck. Fail closed only for a
         // remembered enabled rule, and do not bank elapsed time across an unreachable interval.
         await handleOffline(tab, hostname, tab.url);
@@ -259,11 +395,7 @@ async function tick() {
       if (countable) nextActiveAccount = { tabId: tab.id, host: hostname, at: now };
 
       if (!data.allowed && data.target) {
-        const destination = API + '/unlock'
-          + '?target=' + encodeURIComponent(data.target)
-          + '&name=' + encodeURIComponent(data.ruleName || '这个网站')
-          + '&return=' + encodeURIComponent(tab.url);
-        try { await chrome.tabs.update(tab.id, { url: destination }); } catch (_) {}
+        await openUnlockPage(tab, data, hostname, tab.url);
       }
     }
   } catch (error) {

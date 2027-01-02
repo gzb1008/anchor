@@ -204,6 +204,8 @@ public sealed class AnchorService
     public DailyUsage Usage { get { lock (_sync) { Rollover(_clock()); return _usage; } } }
     public string RootDir => _store.Paths.RootDir;
     public string? LoadWarning => _store.LastLoadWarning;
+    public bool ApiKeyUnavailable => _store.ApiKeyUnavailable;
+    public bool ApiKeyMigrated => _store.ApiKeyMigrated;
     public int ProcessIdleThresholdSeconds { get { lock (_sync) return _config.IdleThresholdSeconds; } }
 
     public DateTime Now { get { lock (_sync) return _clock(); } }
@@ -1007,8 +1009,12 @@ public sealed class AnchorService
             if (rule is { Enabled: true })
                 return (key, string.IsNullOrWhiteSpace(rule.DisplayName) ? p : rule.DisplayName);
             var category = RuleEvaluator.GetCategoryForService(_config, key);
-            if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0) return (null, "");
-            return (key, !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName : category);
+            if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0
+                && !RuleEvaluator.IsNightLockCoveringRuleless(_config, key, _clock()))
+                return (null, "");
+            var appName = !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName!
+                : (!string.IsNullOrWhiteSpace(category) ? category : p);
+            return (key, appName);
         }
         if (raw.StartsWith("site:", StringComparison.OrdinalIgnoreCase))
         {
@@ -1018,8 +1024,12 @@ public sealed class AnchorService
             if (rule is null || !rule.Enabled)
             {
                 var category = RuleEvaluator.GetCategoryForService(_config, key);
-                if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0) return (null, "");
-                return (key, !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName : category);
+                if (RuleEvaluator.GetCategoryLimitMinutes(_config, category) <= 0
+                    && !RuleEvaluator.IsNightLockCoveringRuleless(_config, key, _clock()))
+                    return (null, "");
+                var siteName = !string.IsNullOrWhiteSpace(rule?.DisplayName) ? rule!.DisplayName!
+                    : (!string.IsNullOrWhiteSpace(category) ? category : host);
+                return (key, siteName);
             }
             var domain = RuleEvaluator.NormalizeDomain(rule.Domain);
             return ("site:" + domain, string.IsNullOrWhiteSpace(rule.DisplayName) ? domain : rule.DisplayName);

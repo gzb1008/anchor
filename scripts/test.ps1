@@ -11,16 +11,16 @@ if (Test-Path (Join-Path $localDotnet 'dotnet.exe')) {
     $env:PATH = "$localDotnet;$env:PATH"
 }
 
-Write-Host '== Core rules, storage, reliability & AI review (77 tests) =='
+Write-Host '== Core rules, storage, reliability & AI review (87 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.Core.Tests\Anchor.Core.Tests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Core tests FAILED'; exit $LASTEXITCODE }
 
-Write-Host '== Loopback HTTP integration (12 tests) =='
+Write-Host '== Loopback HTTP integration (18 tests) =='
 & dotnet run --project (Join-Path $root 'tests\Anchor.IntegrationTests\Anchor.IntegrationTests.csproj') -c Release --nologo
 if ($LASTEXITCODE -ne 0) { Write-Host 'Integration tests FAILED'; exit $LASTEXITCODE }
 
 if (Get-Command node -ErrorAction SilentlyContinue) {
-    Write-Host '== Browser extension behaviour (14 tests, Node) =='
+    Write-Host '== Browser extension behaviour (21 tests, Node) =='
     & node (Join-Path $root 'tests\extension.test.mjs')
     if ($LASTEXITCODE -ne 0) { Write-Host 'Extension tests FAILED'; exit $LASTEXITCODE }
 } else {

@@ -3,14 +3,27 @@
 // Run: node tests/extension.test.mjs  (from the repository root)
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createHash, createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+const authSource = readFileSync(new URL('../extension/auth.js', import.meta.url), 'utf8');
 const popupSource = readFileSync(new URL('../extension/popup.js', import.meta.url), 'utf8');
+const offlineSource = readFileSync(new URL('../extension/offline.js', import.meta.url), 'utf8');
 const API_PREFIX = 'http://127.0.0.1:18731';
+const TEST_CLIENT_ID = 'test-client-0001';
+const TEST_SECRET = 'A'.repeat(43);
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
+
+function sha256Base64Url(text) {
+  return createHash('sha256').update(text || '').digest('base64url');
+}
+
+function hmacBase64Url(secret, canonical) {
+  return createHmac('sha256', secret).update(canonical).digest('base64url');
+}
 
 async function startServer() {
   const state = {
@@ -21,22 +34,86 @@ async function startServer() {
     idleThresholdSeconds: 60,
     rules: [{ domain: 'youtube.com', displayName: 'YouTube', enabled: true, dailyLimitMinutes: 1 }],
     categorySites: [],
+    secrets: new Map([[TEST_CLIENT_ID, TEST_SECRET]]),
+    pairingCode: '123456',
+    authFailures: 0,
+    badResponseSignature: false,
+    forceUnauthorized: false,
   };
   const server = http.createServer((req, res) => {
-    let raw = '';
-    req.on('data', (chunk) => { raw += chunk; });
+    const chunks = [];
+    req.on('data', (chunk) => { chunks.push(chunk); });
     req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
       state.requests.push({ method: req.method, url: req.url });
       if (state.mode === 'offline') {
         req.socket.destroy();
         return;
       }
-      res.setHeader('Content-Type', 'application/json');
+      const sendJson = (status, payload, auth = null, pairing = false) => {
+        const body = JSON.stringify(payload);
+        const headers = { 'Content-Type': 'application/json' };
+        if (auth) {
+          const canonical = pairing
+            ? ['pair', String(status), sha256Base64Url(body)].join('\n')
+            : ['response', String(req.headers['x-anchor-nonce'] || ''), String(status), sha256Base64Url(body)].join('\n');
+          headers['X-Anchor-Response-Signature'] = state.badResponseSignature ? 'AAAA' : hmacBase64Url(auth, canonical);
+        }
+        res.writeHead(status, headers);
+        res.end(body);
+      };
+      const verifySignedRequest = () => {
+        const clientId = String(req.headers['x-anchor-client-id'] || '');
+        const timestamp = String(req.headers['x-anchor-timestamp'] || '');
+        const nonce = String(req.headers['x-anchor-nonce'] || '');
+        const signature = String(req.headers['x-anchor-signature'] || '');
+        const secret = state.secrets.get(clientId);
+        if (!secret || !timestamp || !nonce || !signature) return null;
+        const canonical = [req.method, req.url, timestamp, nonce, sha256Base64Url(raw)].join('\n');
+        return hmacBase64Url(secret, canonical) === signature ? secret : null;
+      };
+      if (req.method === 'POST' && req.url === '/api/pair') {
+        let data = {};
+        try { data = JSON.parse(raw); } catch (_) {}
+        if (data.code !== state.pairingCode || !data.clientId || !data.secret) {
+          state.authFailures++;
+          sendJson(400, { success: false, error: '配对码不正确或已失效，请在锚点设置页确认后重试。' });
+          return;
+        }
+        state.secrets.set(data.clientId, data.secret);
+        state.pairingCode = null;
+        sendJson(200, { success: true, clientId: data.clientId, name: data.name || '浏览器扩展' }, data.secret, true);
+        return;
+      }
+      if (req.method === 'GET' && req.url === '/api/health') {
+        sendJson(200, { ok: true, version: '0.12.0', ticketsRemaining: 2 });
+        return;
+      }
+      const protectedPath = req.url === '/api/rules' || req.url === '/api/site/heartbeat' || req.url === '/api/unlock/page';
+      if (!protectedPath) {
+        sendJson(404, { error: 'not found' });
+        return;
+      }
+      if (state.forceUnauthorized) {
+        state.authFailures++;
+        sendJson(401, { error: 'pairing required', code: 'pairing_required' });
+        return;
+      }
+      const secret = verifySignedRequest();
+      if (!secret) {
+        state.authFailures++;
+        sendJson(401, { error: 'pairing required', code: 'pairing_required' });
+        return;
+      }
       if (req.url === '/api/rules') {
-        res.end(JSON.stringify({
+        sendJson(200, {
           siteRules: state.rules, categorySites: state.categorySites, ticketsRemaining: 2,
           idleThresholdSeconds: state.idleThresholdSeconds,
-        }));
+        }, secret);
+        return;
+      }
+      if (req.url === '/api/unlock/page') {
+        sendJson(200, { success: true, token: 'page-token-123' }, secret);
         return;
       }
       if (req.url === '/api/site/heartbeat') {
@@ -45,19 +122,17 @@ async function startServer() {
         state.heartbeats.push(data);
         if (state.mode === 'hang') return; // deliberately never answer; the client timeout must recover
         if (state.blocked) {
-          res.end(JSON.stringify({
+          sendJson(200, {
             allowed: false, code: 'limit', target: 'site:youtube.com', ruleName: 'YouTube',
             message: '今天的额度已经用完', usedSeconds: 60, limitSeconds: 60, ticketsRemaining: 2,
-          }));
+          }, secret);
         } else {
-          res.end(JSON.stringify({
+          sendJson(200, {
             allowed: true, code: 'allowed', target: 'site:youtube.com', ruleName: 'YouTube', ticketsRemaining: 2,
-          }));
+          }, secret);
         }
         return;
       }
-      res.statusCode = 404;
-      res.end('{}');
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -84,7 +159,11 @@ function loadBackground(server, options = {}) {
   const updates = [];
   const warnings = [];
   const alarms = [];
-  const storage = { ...(options.storage ?? {}) };
+  const storage = {
+    anchorClientId: TEST_CLIENT_ID,
+    anchorClientSecret: TEST_SECRET,
+    ...(options.storage ?? {}),
+  };
   const listeners = {
     installed: [], startup: [], alarm: [], activated: [], updated: [], focus: [], idle: [],
   };
@@ -147,6 +226,9 @@ function loadBackground(server, options = {}) {
     URL,
     Date: FakeDate,
     AbortController,
+    crypto: globalThis.crypto,
+    btoa,
+    TextEncoder,
     console: { warn: (...args) => warnings.push(args.join(' ')) },
     fetch: (input, init) => fetch(String(input).replace(API_PREFIX, server.base), init),
     setInterval: (callback) => { intervalCallback = callback; return 1; },
@@ -154,7 +236,8 @@ function loadBackground(server, options = {}) {
     setTimeout,
     clearTimeout,
   };
-  vm.runInNewContext(source, sandbox, { filename: 'background.js' });
+  const backgroundSource = source.replace("importScripts('auth.js');", '');
+  vm.runInNewContext(authSource + '\n' + backgroundSource, sandbox, { filename: 'background.js' });
   assert.equal(typeof intervalCallback, 'function', 'background script must install its tick interval');
   return {
     state, updates, warnings, alarms, storage, listeners, server: server.state,
@@ -165,9 +248,14 @@ function loadBackground(server, options = {}) {
 function loadPopup(options = {}) {
   const storage = { ...(options.storage ?? {}) };
   const elements = {};
-  for (const id of ['status', 'statusText', 'hint', 'tickets', 'rules', 'night', 'refreshBtn', 'trackUntracked', 'trackHint']) {
+  for (const id of [
+    'status', 'statusText', 'hint', 'tickets', 'rules', 'night', 'refreshBtn', 'trackUntracked', 'trackHint',
+    'pairTitle', 'pairBadge', 'pairHint', 'pairForm', 'pairCode', 'pairBtn', 'repairBtn', 'pairError',
+  ]) {
     elements[id] = {
-      id, checked: false, textContent: '', innerHTML: '',
+      id, checked: false, textContent: '', innerHTML: '', value: '', disabled: false,
+      hidden: id === 'repairBtn',
+      focus() {},
       classList: { add() {}, remove() {} },
       append() {},
       listeners: {},
@@ -194,14 +282,72 @@ function loadPopup(options = {}) {
       },
     },
   };
-  const fetch = async (input) => ({
+  const fakeFetch = async (input) => ({
+    status: 200,
+    headers: { get() { return null; } },
+    text: async () => JSON.stringify(String(input).includes('/api/health')
+      ? { version: '0.7.0', ticketsRemaining: 2 }
+      : { siteRules: [{ enabled: true }], nightLock: { enabled: true, start: '00:00', end: '07:00' } }),
     ok: true,
     json: async () => (String(input).includes('/api/health')
       ? { version: '0.7.0', ticketsRemaining: 2 }
       : { siteRules: [{ enabled: true }], nightLock: { enabled: true, start: '00:00', end: '07:00' } }),
   });
-  vm.runInNewContext(popupSource, { chrome, document, fetch, console });
+  const fetchImpl = options.useServer
+    ? (input, init) => globalThis.fetch(String(input).replace(API_PREFIX, options.useServer.base), init)
+    : fakeFetch;
+  vm.runInNewContext(authSource + '\n' + popupSource, {
+    chrome, document, fetch: fetchImpl, console, AbortController, crypto: globalThis.crypto,
+    btoa, TextEncoder, setTimeout, clearTimeout, navigator: { userAgent: 'Mozilla/5.0 Edg/130.0' },
+  });
   return { storage, elements };
+}
+
+function loadOfflinePage(server, options = {}) {
+  const storage = { anchorClientId: TEST_CLIENT_ID, anchorClientSecret: TEST_SECRET, ...(options.storage ?? {}) };
+  const elements = {
+    hostName: { textContent: '' },
+    retryLink: { href: '', hidden: false, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } },
+    checkBtn: { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } },
+  };
+  let replaced = null;
+  const intervals = [];
+  const location = {
+    search: '?return=' + encodeURIComponent('https://www.youtube.com/watch?v=abc')
+      + '&host=www.youtube.com&name=YouTube',
+    replace(url) { replaced = url; },
+  };
+  const sandbox = {
+    chrome: {
+      storage: {
+        local: {
+          get: async (keys) => {
+            const out = {};
+            for (const key of keys) if (key in storage) out[key] = storage[key];
+            return out;
+          },
+        },
+      },
+    },
+    document: { getElementById: (id) => elements[id] },
+    location,
+    URLSearchParams,
+    AbortController,
+    crypto: globalThis.crypto,
+    btoa,
+    TextEncoder,
+    fetch: (input, init) => globalThis.fetch(String(input).replace(API_PREFIX, server.base), init),
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    console,
+  };
+  vm.runInNewContext(authSource + '\n' + offlineSource, sandbox, { filename: 'offline.js' });
+  return {
+    elements,
+    get replaced() { return replaced; },
+    interval: () => intervals[0](),
+  };
 }
 
 test('active tab heartbeats, blocks, redirects, then skips the local unlock page', async () => {
@@ -226,6 +372,7 @@ test('active tab heartbeats, blocks, redirects, then skips the local unlock page
     assert.equal(dest.searchParams.get('target'), 'site:youtube.com');
     assert.equal(dest.searchParams.get('name'), 'YouTube');
     assert.equal(dest.searchParams.get('return'), 'https://www.youtube.com/watch?v=abc');
+    assert.equal(dest.searchParams.get('pt'), 'page-token-123');
     assert.equal(bg.updates[0].id, 7);
 
     // Once the tab is the local unlock page, the extension must neither count it nor redirect it again.
@@ -234,6 +381,7 @@ test('active tab heartbeats, blocks, redirects, then skips the local unlock page
     assert.equal(server.state.heartbeats.length, 2);
     assert.equal(bg.updates.length, 1);
     assert.equal(bg.warnings.length, 0);
+    assert.equal(server.state.authFailures, 0);
   } finally {
     await server.close();
   }
@@ -570,6 +718,146 @@ test('popup tracking switch defaults off, persists the opt-in and reverts on sto
   assert.equal(failing.elements.trackUntracked.checked, false);
   assert.equal(failing.storage.anchorTrackUntracked, undefined);
   assert.ok(failing.elements.trackHint.textContent.includes('保存设置失败'));
+});
+
+test('loopback API rejects unsigned requests and rejects tampered response signatures', async () => {
+  const server = await startServer();
+  try {
+    const unsigned = await fetch(server.base + '/api/rules');
+    assert.equal(unsigned.status, 401);
+    assert.equal(server.state.authFailures, 1);
+
+    // A valid signature from the extension still works after the rejection.
+    const bg = loadBackground(server);
+    await bg.tick();
+    assert.equal(server.state.heartbeats.length, 1);
+    assert.equal(server.state.authFailures, 1);
+
+    // If a port squatter cannot sign the response, the extension must not trust its rules.
+    server.state.badResponseSignature = true;
+    server.state.rules = [{ domain: 'evil.example', displayName: '假规则', enabled: true, dailyLimitMinutes: 1 }];
+    const bg2 = loadBackground(server, { storage: {} });
+    await bg2.tick();
+    assert.equal(bg2.storage.anchorRules, undefined, 'unverified rules must not be stored');
+  } finally {
+    await server.close();
+  }
+});
+
+test('a browser without a pairing secret sends no protected requests', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server, { storage: { anchorClientId: '', anchorClientSecret: '' } });
+    await bg.tick();
+    assert.equal(server.state.requests.length, 0);
+    assert.equal(server.state.authFailures, 0);
+    assert.equal(bg.updates.length, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('an unsigned 401 cannot silently disable remembered rules; it fails closed and can recover', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server);
+    await bg.tick();
+    assert.equal(bg.storage.anchorRules.length, 1);
+    assert.equal(server.state.heartbeats.length, 1);
+
+    // A port squatter can answer 401 without knowing the pairing secret. That response cannot be
+    // trusted as a real revocation, so remembered enabled rules must continue to fail closed.
+    server.state.forceUnauthorized = true;
+    bg.state.now += 5000;
+    await bg.tick();
+    assert.equal(bg.updates.length, 1);
+    assert.equal(new URL(bg.updates[0].url).pathname, '/offline.html');
+    assert.equal(bg.storage.anchorRules.length, 1, 'cached rules must not be erased on an unverifiable 401');
+
+    // Once a signed rules request succeeds again, the same warning flag clears and heartbeats resume.
+    server.state.forceUnauthorized = false;
+    bg.state.tab = { id: 7, url: 'https://www.youtube.com/watch?v=abc' };
+    bg.state.now += 61000;
+    await bg.tick();
+    assert.equal(server.state.heartbeats.length, 2);
+    assert.equal(bg.storage.anchorRules.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test('popup pairs with a six-digit code, checks the signed response, and then loads signed rules', async () => {
+  const server = await startServer();
+  try {
+    const popup = loadPopup({ useServer: server, storage: {} });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(popup.elements.pairForm.hidden, false);
+    assert.match(popup.elements.statusText.textContent, /需要完成配对/);
+
+    popup.elements.pairCode.value = '000000';
+    await popup.elements.pairBtn.fire('click');
+    assert.equal(popup.storage.anchorClientId, undefined);
+    assert.match(popup.elements.pairError.textContent, /配对码|配对失败/);
+
+    popup.elements.pairCode.value = '123456';
+    await popup.elements.pairBtn.fire('click');
+    assert.ok(popup.storage.anchorClientId && popup.storage.anchorClientSecret);
+    assert.equal(popup.elements.pairForm.hidden, true);
+    assert.equal(popup.elements.pairTitle.textContent, '已配对');
+    assert.match(popup.elements.statusText.textContent, /锚点正在守护/);
+    assert.equal(popup.elements.rules.textContent, '1 条');
+  } finally {
+    await server.close();
+  }
+});
+
+test('popup with a stored pairing signs its rules request and shows connected state', async () => {
+  const server = await startServer();
+  try {
+    const popup = loadPopup({
+      useServer: server,
+      storage: { anchorClientId: TEST_CLIENT_ID, anchorClientSecret: TEST_SECRET },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(popup.elements.pairTitle.textContent, '已配对');
+    assert.match(popup.elements.statusText.textContent, /锚点正在守护/);
+    assert.equal(popup.elements.rules.textContent, '1 条');
+    assert.equal(server.state.authFailures, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('offline page waits for signed rules, not a public health response, before auto-returning', async () => {
+  const server = await startServer();
+  try {
+    // A revoked pairing (or a port squatter answering health) must not bounce the tab back to the
+    // site every few seconds. Only a correctly signed /api/rules request may trigger the return.
+    server.state.forceUnauthorized = true;
+    const page = loadOfflinePage(server);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(page.replaced, null);
+    await page.interval();
+    assert.equal(page.replaced, null);
+
+    server.state.forceUnauthorized = false;
+    await page.interval();
+    assert.equal(page.replaced, 'https://www.youtube.com/watch?v=abc');
+  } finally {
+    await server.close();
+  }
+});
+
+test('auth.js request signature matches the fixed C#/cross-language vector', async () => {
+  const auth = vm.runInNewContext(authSource + '\n;AnchorAuth', {
+    crypto: globalThis.crypto,
+    btoa,
+    TextEncoder,
+  });
+  const signature = await auth.signRequest(
+    'test-secret', 'POST', '/api/site/heartbeat',
+    '{"domain":"youtube.com","seconds":5}', '1700000000000', 'nonce-123');
+  assert.equal(signature, 'OgXwjd4yPlz628cUXoiFoCqXXPIZS5fufR1PUhTBBvQ');
 });
 
 let passed = 0;

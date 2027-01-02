@@ -1,9 +1,11 @@
 using Anchor.Core;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 var tests = new List<(string Name, Action Run)>();
 var passed = 0;
@@ -87,6 +89,74 @@ Test("normalize process names and domains", () =>
     Eq("bilibili.com", RuleEvaluator.NormalizeDomain("www.bilibili.com"));
     Eq("music.youtube.com", RuleEvaluator.NormalizeDomain("music.youtube.com/path"));
     Eq("site:youtube.com", RuleEvaluator.SiteKey("https://www.youtube.com/"));
+});
+
+Test("launcher children inherit the nearest enabled ancestor rule while direct rules win", () =>
+{
+    var config = AnchorConfig.CreateDefault();
+    config.AppRules.Clear();
+    config.AppRules.Add(new AppRule { ProcessName = "steam.exe", DisplayName = "Steam", Enabled = true, DailyLimitMinutes = 60, ServiceGroup = "steam" });
+    config.AppRules.Add(new AppRule { ProcessName = "game.exe", DisplayName = "Game", Enabled = true, DailyLimitMinutes = 10 });
+    config.AppRules.Add(new AppRule { ProcessName = "disabled.exe", Enabled = false, DailyLimitMinutes = 5 });
+    config.AppRules.Add(new AppRule { ProcessName = "src.exe", Enabled = true, DailyLimitMinutes = 20 });
+    config.AppRules.Add(new AppRule { ProcessName = "mid.exe", Enabled = true, DailyLimitMinutes = 15 });
+    config.AppRules.Add(new AppRule { ProcessName = "explorer.exe", Enabled = true, DailyLimitMinutes = 5 });
+    config.ServiceCategories["group:steam"] = "游戏";
+
+    // A game launched by Steam inherits Steam when it has no enabled rule of its own.
+    Eq("steam.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "game-child.exe",
+        () => new[] { "steam.exe", "explorer.exe" }));
+    // A direct enabled rule is more specific and always wins over any ancestor.
+    Eq("game.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "game.exe",
+        () => new[] { "steam.exe" }));
+    // A direct disabled rule does not opt a process out of an enabled ancestor's inherited rule.
+    Eq("steam.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "disabled.exe",
+        () => new[] { "steam.exe" }));
+    // Verify the effective launcher keeps its group and category mapping.
+    Eq("group:steam", RuleEvaluator.ServiceId(config, "app:steam.exe"));
+    Eq("游戏", RuleEvaluator.GetCategoryForService(config, "app:steam.exe"));
+    // Disabled ancestors are skipped; the nearest enabled ancestor wins.
+    Eq("mid.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "mid.exe", "src.exe" }));
+    Eq("src.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "disabled.exe", "src.exe" }));
+    // Explorer/system hosts are not inheritance sources, but a direct rule on Explorer still applies.
+    Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => new[] { "explorer.exe", "svchost.exe" }));
+    Eq("explorer.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "explorer.exe"));
+    Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
+        () => Array.Empty<string>()));
+});
+
+Test("process tree inspector finds a live child's parent chain", () =>
+{
+    if (!OperatingSystem.IsWindows()) return;
+    using var child = Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 15 127.0.0.1 >nul")
+    {
+        CreateNoWindow = true,
+        UseShellExecute = false,
+    });
+    True(child is not null);
+    try
+    {
+        IReadOnlyList<string> ancestors = Array.Empty<string>();
+        for (var i = 0; i < 20 && ancestors.Count == 0; i++)
+        {
+            Thread.Sleep(100);
+            ancestors = ProcessTreeInspector.GetAncestorProcessNames(child!.Id);
+        }
+        True(ancestors.Count > 0);
+        var self = Path.GetFileName(Environment.ProcessPath ?? "");
+        if (!ancestors.Any(a => string.Equals(a, self, StringComparison.OrdinalIgnoreCase)))
+            throw new Exception($"expected {self} in [{string.Join(", ", ancestors)}]");
+    }
+    finally
+    {
+        try { if (!child!.HasExited) child.Kill(entireProcessTree: true); } catch { /* best effort */ }
+        try { child!.Dispose(); } catch { /* best effort */ }
+    }
+    Eq(0, ProcessTreeInspector.GetAncestorProcessNames(0).Count);
+    Eq(0, ProcessTreeInspector.GetAncestorProcessNames(int.MaxValue).Count);
 });
 
 Test("time windows including midnight boundaries", () =>
@@ -525,6 +595,140 @@ Test("midnight rollover flushes the old day's debounced usage before switching f
     Eq(5, oldDay!.AppSeconds["steam.exe"]);
     var newDay = store.LoadUsage("2026-12-27");
     True(newDay is not null);
+});
+
+Test("API key is encrypted with current-user DPAPI on disk and decrypted in memory", () =>
+{
+    var root = NewRoot("dpapi-roundtrip");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.Enabled = true;
+    config.Ai.ApiKey = "sk-dpapi-secret-123";
+    store.SaveConfig(config);
+    var raw = File.ReadAllText(store.Paths.ConfigFile);
+    True(!raw.Contains("sk-dpapi-secret-123"));
+    True(raw.Contains(DpapiSecretProtector.Prefix));
+    var backupRaw = File.ReadAllText(store.Paths.ConfigBackupFile);
+    True(!backupRaw.Contains("sk-dpapi-secret-123"));
+    True(backupRaw.Contains(DpapiSecretProtector.Prefix));
+    var reopened = new AnchorStore(new AnchorPaths(root));
+    var loaded = reopened.LoadConfig();
+    Eq("sk-dpapi-secret-123", loaded.Ai.ApiKey);
+    False(reopened.ApiKeyUnavailable);
+    True(DpapiSecretProtector.IsProtected(DpapiSecretProtector.Protect("x")));
+    Eq("秘密-🔑", DpapiSecretProtector.Unprotect(DpapiSecretProtector.Protect("秘密-🔑")));
+    True(!string.IsNullOrEmpty(config.Ai.ApiKey)); // storage must not mutate the live config
+    Eq("sk-dpapi-secret-123", config.Ai.ApiKey);
+});
+
+Test("legacy plaintext API key migrates to DPAPI on first load", () =>
+{
+    var root = NewRoot("dpapi-legacy");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.Enabled = true;
+    config.Ai.ApiKey = "sk-legacy-plaintext";
+    File.WriteAllText(store.Paths.ConfigFile, JsonSerializer.Serialize(config));
+    True(File.ReadAllText(store.Paths.ConfigFile).Contains("sk-legacy-plaintext"));
+    var reopened = new AnchorStore(new AnchorPaths(root));
+    var loaded = reopened.LoadConfig();
+    Eq("sk-legacy-plaintext", loaded.Ai.ApiKey);
+    True(reopened.ApiKeyMigrated);
+    True(string.IsNullOrEmpty(reopened.LastLoadWarning)); // routine migration is a settings note, not a recovery warning
+    var raw = File.ReadAllText(store.Paths.ConfigFile);
+    False(raw.Contains("sk-legacy-plaintext"));
+    True(raw.Contains(DpapiSecretProtector.Prefix));
+    var backupRaw = File.ReadAllText(store.Paths.ConfigBackupFile);
+    False(backupRaw.Contains("sk-legacy-plaintext"));
+    True(backupRaw.Contains(DpapiSecretProtector.Prefix));
+    Eq("sk-legacy-plaintext", new AnchorStore(new AnchorPaths(root)).LoadConfig().Ai.ApiKey);
+});
+
+Test("an unreadable API key ciphertext is preserved on save and replaced only by a new key", () =>
+{
+    var root = NewRoot("dpapi-unreadable");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.ApiKey = "sk-before-tamper";
+    store.SaveConfig(config);
+    var badToken = DpapiSecretProtector.Prefix + "AAAA";
+    var node = JsonNode.Parse(File.ReadAllText(store.Paths.ConfigFile))!.AsObject();
+    node["Ai"]!["ApiKey"] = badToken;
+    File.WriteAllText(store.Paths.ConfigFile, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+    var reopened = new AnchorStore(new AnchorPaths(root));
+    var loaded = reopened.LoadConfig();
+    Eq("", loaded.Ai.ApiKey);
+    True(reopened.ApiKeyUnavailable);
+    True(!string.IsNullOrEmpty(reopened.LastLoadWarning));
+    True(reopened.LastLoadWarning!.Contains("无法"));
+    True(File.ReadAllText(store.Paths.ConfigFile).Contains(badToken));
+
+    loaded.UnlockTicketsPerDay = 7;
+    reopened.SaveConfig(loaded);
+    True(File.ReadAllText(store.Paths.ConfigFile).Contains(badToken));
+    True(reopened.ApiKeyUnavailable);
+    Eq(7, new AnchorStore(new AnchorPaths(root)).LoadConfig().UnlockTicketsPerDay);
+
+    loaded.Ai.ApiKey = "sk-replacement";
+    reopened.SaveConfig(loaded);
+    False(reopened.ApiKeyUnavailable);
+    var replacementRaw = File.ReadAllText(store.Paths.ConfigFile);
+    False(replacementRaw.Contains("sk-replacement"));
+    False(replacementRaw.Contains(badToken));
+    Eq("sk-replacement", new AnchorStore(new AnchorPaths(root)).LoadConfig().Ai.ApiKey);
+});
+
+Test("update backup config copy removes the API key without touching the original", () =>
+{
+    var root = NewRoot("dpapi-backup");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.ApiKey = "sk-backup-secret";
+    config.UnlockTicketsPerDay = 3;
+    store.SaveConfig(config);
+    var original = File.ReadAllBytes(store.Paths.ConfigFile);
+    var destination = Path.Combine(root, "updates", "backup", "config.json");
+    AnchorStore.WriteRedactedConfigCopy(store.Paths.ConfigFile, destination);
+    var raw = File.ReadAllText(destination);
+    False(raw.Contains("sk-backup-secret"));
+    False(raw.Contains(DpapiSecretProtector.Prefix));
+    var backupConfig = JsonSerializer.Deserialize<AnchorConfig>(raw, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+    Eq("", backupConfig.Ai.ApiKey);
+    Eq(3, backupConfig.UnlockTicketsPerDay);
+    True(original.SequenceEqual(File.ReadAllBytes(store.Paths.ConfigFile)));
+    Eq("sk-backup-secret", new AnchorStore(new AnchorPaths(root)).LoadConfig().Ai.ApiKey);
+});
+
+Test("corrupt config diagnostic copy redacts a legacy plaintext API key", () =>
+{
+    var root = NewRoot("corrupt-redact");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.ApiKey = "sk-corrupt-secret-456";
+    File.WriteAllText(store.Paths.ConfigFile, JsonSerializer.Serialize(config) + "\n{ this is not json");
+    var loaded = new AnchorStore(new AnchorPaths(root)).LoadConfig();
+    True(loaded is not null);
+    var corrupt = Directory.GetFiles(root, "config.corrupt-*.json").Single();
+    var raw = File.ReadAllText(corrupt);
+    False(raw.Contains("sk-corrupt-secret-456"));
+    True(raw.Contains("\"ApiKey\":\"\""));
+});
+
+Test("update backup copy of a corrupt config still redacts the key instead of blocking", () =>
+{
+    var root = NewRoot("backup-corrupt-redact");
+    var store = new AnchorStore(new AnchorPaths(root));
+    var config = AnchorConfig.CreateDefault();
+    config.Ai.ApiKey = "sk-corrupt-backup-789";
+    var raw = JsonSerializer.Serialize(config) + "\n{ trailing garbage";
+    File.WriteAllText(store.Paths.ConfigFile, raw);
+    var destination = Path.Combine(root, "backup", "config.json");
+    AnchorStore.WriteRedactedConfigCopy(store.Paths.ConfigFile, destination);
+    var backup = File.ReadAllText(destination);
+    False(backup.Contains("sk-corrupt-backup-789"));
+    True(backup.Contains("\"ApiKey\":\"\""));
+    Eq(raw, File.ReadAllText(store.Paths.ConfigFile));
 });
 
 Test("high-frequency usage ticks are queued and flushed off the calling thread", () =>
@@ -1361,6 +1565,7 @@ Test("global night lock blocks every enabled rule 00:00–07:00 regardless of re
 {
     var clock = new Clock(new DateTime(2026, 12, 27, 0, 30, 0));
     var svc = NewService(clock, "night-lock-basic");
+    svc.UpdateConfig(c => c.NightLock.IncludeRuleless = false);
     // Defaults: enabled, 00:00–07:00, every day.
     True(svc.Config.NightLock.Enabled);
     Eq("00:00", svc.Config.NightLock.Start);
@@ -1478,6 +1683,7 @@ Test("night lock supports custom overnight windows, skips disabled rules, and sa
     svc.UpdateConfig(c =>
     {
         c.NightLock.Enabled = true;
+        c.NightLock.IncludeRuleless = false;
         c.NightLock.Start = "22:00";
         c.NightLock.End = "06:00";
     });
@@ -2555,6 +2761,7 @@ Test("night lock can cover only selected services or categories", () =>
     {
         c.UsageCategories = new List<string> { "学习", "游戏", "娱乐" };
         c.NightLock.Enabled = true;
+        c.NightLock.IncludeRuleless = false;
         c.NightLock.Start = "00:00";
         c.NightLock.End = "07:00";
         c.NightLock.ScopeAll = false;
@@ -2634,6 +2841,130 @@ Test("night lock can cover only selected services or categories", () =>
     True(svc.Config.NightLock.ScopeTargets.SequenceEqual(new[] { "group:bili", "site:youtube.com" }));
     True(svc.Config.NightLock.ScopeCategories.SequenceEqual(new[] { "娱乐" }));
     False(RuleEvaluator.EvaluateApp(svc.Config, svc.Usage, "bili.exe", clock.Now).Allowed);
+});
+
+Test("night lock covers classified unruled and disabled targets by default, exempts shell/browsers, and lets them unlock", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 1, 0, 0));
+    var svc = NewService(clock, "night-ruleless-all");
+    svc.UpdateConfig(c =>
+    {
+        c.UnlockWaitSeconds = 0;
+        c.UnlockTicketsPerDay = 3;
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = true;
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.UsageCategories = new List<string> { "其他" };
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["app:notepad.exe"] = "其他",
+            ["app:disabled.exe"] = "其他",
+            ["app:msedge.exe"] = "其他",
+            ["site:example.org"] = "其他",
+        };
+    });
+    True(svc.Config.NightLock.IncludeRuleless); // default on, including for upgraded configs without the property
+    EnableApp(svc, "explicit.exe", 0);
+    EnableApp(svc, "disabled.exe", 0);
+    svc.UpdateConfig(c => c.AppRules.First(r => r.ProcessName == "disabled.exe").Enabled = false);
+    EnableApp(svc, "explorer.exe", 0); // an explicit enabled rule is never exempt
+
+    var unruled = svc.GetAppDecision("notepad.exe");
+    False(unruled.Allowed);
+    Eq(DecisionCode.NightBlocked, unruled.Code);
+    Eq("app:notepad.exe", unruled.Target);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("disabled.exe").Code);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("explicit.exe").Code);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("explorer.exe").Code);
+    // Shell/input helpers stay usable when they have no enabled rule of their own.
+    True(svc.GetAppDecision("searchhost.exe").Allowed);
+    True(svc.GetAppDecision("taskmgr.exe").Allowed);
+    True(svc.GetAppDecision("anchor.exe").Allowed);
+    // An unclassified ruleless app is not swept up by "all"; it needs a category or explicit target.
+    True(svc.GetAppDecision("unclassified.exe").Allowed);
+    False(svc.StartUnlock("app:unclassified.exe").Success);
+    // Browser processes are not app-night-blocked unless the user adds an explicit enabled app rule;
+    // websites still get blocked per-site by the extension, which keeps the local unlock page reachable.
+    True(svc.GetAppDecision("msedge.exe").Allowed);
+    // A classified website with no rule is covered when reported (ScopeAll); its target can be unlocked.
+    var unruledSite = svc.GetSiteDecision("example.org");
+    False(unruledSite.Allowed);
+    Eq(DecisionCode.NightBlocked, unruledSite.Code);
+    Eq("site:example.org", unruledSite.Target);
+
+    True(svc.StartUnlock("app:notepad.exe").Success);
+    var appUnlock = svc.CompleteUnlockWithoutAi("app:notepad.exe", "夜里需要临时记一条笔记，五分钟够。");
+    True(appUnlock.Success);
+    True(svc.GetAppDecision("notepad.exe").ActiveUnlock);
+    True(svc.StartUnlock("site:example.org").Success);
+    var siteUnlock = svc.CompleteUnlockWithoutAi("site:example.org", "查一条紧急资料的原文，五分钟够。");
+    True(siteUnlock.Success);
+    True(svc.GetSiteDecision("example.org").ActiveUnlock);
+    Eq(1, svc.TicketsRemaining);
+
+    // Outside the window ruleless targets are allowed and cannot be unlocked for no reason.
+    clock.Now = new DateTime(2026, 12, 27, 9, 0, 0);
+    True(svc.GetAppDecision("notepad.exe").Allowed);
+    False(svc.StartUnlock("app:notepad.exe").Success);
+
+    // Turning the option off restores the previous "enabled rules only" behavior.
+    svc.UpdateConfig(c => c.NightLock.IncludeRuleless = false);
+    clock.Now = new DateTime(2026, 12, 27, 1, 0, 0);
+    True(svc.GetAppDecision("notepad.exe").Allowed);
+    True(svc.GetSiteDecision("example.org").Allowed);
+    False(svc.StartUnlock("app:notepad.exe").Success);
+    Eq(DecisionCode.NightBlocked, svc.GetAppDecision("explicit.exe").Code);
+});
+
+Test("night ruleless coverage follows selected categories and explicit targets", () =>
+{
+    var clock = new Clock(new DateTime(2026, 12, 27, 1, 0, 0));
+    var svc = NewService(clock, "night-ruleless-scope");
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = false;
+        c.NightLock.ScopeCategories = new List<string> { "游戏" };
+        c.NightLock.ScopeTargets.Clear();
+        c.AppRules.Clear();
+        c.SiteRules.Clear();
+        c.UsageCategories = new List<string> { "学习", "游戏" };
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["app:game.exe"] = "游戏",
+            ["app:read.exe"] = "学习",
+            ["site:game.example"] = "游戏",
+            ["site:read.example"] = "学习",
+        };
+    });
+    False(svc.GetAppDecision("game.exe").Allowed);
+    True(svc.GetAppDecision("read.exe").Allowed);
+    False(svc.GetSiteDecision("game.example").Allowed);
+    True(svc.GetSiteDecision("read.example").Allowed);
+    // A ruleless target covered by its category can be unlocked.
+    True(svc.StartUnlock("app:game.exe").Success);
+    True(svc.StartUnlock("site:game.example").Success);
+
+    // Explicit targets are a union with selected categories; unselected ruleless targets stay free.
+    svc.UpdateConfig(c =>
+    {
+        c.NightLock.ScopeCategories.Clear();
+        c.NightLock.ScopeTargets = new List<string> { "app:read.exe", "site:read.example" };
+    });
+    True(svc.GetAppDecision("game.exe").Allowed);
+    False(svc.GetAppDecision("read.exe").Allowed);
+    True(svc.GetSiteDecision("game.example").Allowed);
+    False(svc.GetSiteDecision("read.example").Allowed);
+    True(svc.StartUnlock("app:read.exe").Success);
+
+    clock.Now = new DateTime(2026, 12, 27, 9, 0, 0);
+    True(svc.GetAppDecision("read.exe").Allowed);
+    True(svc.GetSiteDecision("read.example").Allowed);
 });
 
 Test("AI night-lock context only applies to targets inside the custom night scope", () =>

@@ -11,6 +11,7 @@ dist/
 .devdata/
 .tourdata/
 .uitestdata/
+tmp-e2e-*/
 TestResults/
 
 # tooling

@@ -1,8 +1,10 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Anchor;
 using Anchor.Core;
 
@@ -30,6 +32,13 @@ static async Task<JsonElement> ReadJson(HttpResponseMessage response)
     return doc.RootElement.Clone();
 }
 
+static async Task<string> MintPageTokenAsync(ApiFixture fixture, string target, string name = "")
+{
+    var response = await fixture.Client.PostAsync("/api/unlock/page", Json(new { target, name }));
+    Eq(HttpStatusCode.OK, response.StatusCode);
+    return (await ReadJson(response)).GetProperty("token").GetString()!;
+}
+
 Test("health, rules and CORS preflight", async () =>
 {
     using var f = new ApiFixture("cors");
@@ -41,7 +50,7 @@ Test("health, rules and CORS preflight", async () =>
     var h = await ReadJson(health);
     True(h.GetProperty("ok").GetBoolean());
     Eq("anchor", h.GetProperty("name").GetString());
-    Eq("0.11.0", h.GetProperty("version").GetString());
+    Eq("0.12.0", h.GetProperty("version").GetString());
     Eq(2, h.GetProperty("ticketsRemaining").GetInt32());
 
     using var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
@@ -51,6 +60,8 @@ Test("health, rules and CORS preflight", async () =>
     True(rulesRes.Headers.TryGetValues("Access-Control-Allow-Origin", out var acao));
     Eq(ExtensionOrigin, acao!.Single());
     True(rulesRes.Headers.TryGetValues("Vary", out var vary) && vary!.Single().Contains("Origin"));
+    True(rulesRes.Headers.TryGetValues("Access-Control-Expose-Headers", out var expose)
+         && expose!.Single().Contains("X-Anchor-Response-Signature"));
     var rules = await ReadJson(rulesRes);
     var enabled = rules.GetProperty("siteRules").EnumerateArray().Where(r => r.GetProperty("enabled").GetBoolean()).ToList();
     Eq(1, enabled.Count);
@@ -76,6 +87,270 @@ Test("health, rules and CORS preflight", async () =>
     evilPre.Headers.TryAddWithoutValidation("Origin", "https://evil.example");
     var evilRes = await f.Client.SendAsync(evilPre);
     Eq(HttpStatusCode.Forbidden, evilRes.StatusCode);
+});
+
+Test("local API requires signed pairing requests, rejects replays and signs responses", async () =>
+{
+    using var f = new ApiFixture("auth-hmac");
+    EnableSite(f.Service, "youtube.com", 1);
+
+    // Unsigned callers (a random local script, curl or a web page that somehow passed CORS) are rejected.
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.GetAsync("/api/rules")).StatusCode);
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.PostAsync("/api/unlock/start", Json(new { target = "site:youtube.com" }))).StatusCode);
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.PostAsync("/api/site/heartbeat", Json(new { domain = "youtube.com", seconds = 5 }))).StatusCode);
+    Eq(0, f.Service.Usage.SiteSeconds.TryGetValue("youtube.com", out var beforeSeconds) ? beforeSeconds : 0);
+
+    var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+    var nonce = LocalApiProtocol.RandomToken(16);
+    var bodyText = "{\"domain\":\"www.youtube.com\",\"seconds\":5}";
+    var bodyBytes = Encoding.UTF8.GetBytes(bodyText);
+    var signature = LocalApiProtocol.SignRequest(f.Secret, "POST", "/api/site/heartbeat", timestamp, nonce, bodyBytes);
+    HttpRequestMessage Build(string payload, string nonceValue, string timestampValue, string signatureValue)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/site/heartbeat")
+        {
+            Content = new ByteArrayContent(Encoding.UTF8.GetBytes(payload)),
+        };
+        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+        request.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+        request.Headers.TryAddWithoutValidation("X-Anchor-Client-Id", f.ClientId);
+        request.Headers.TryAddWithoutValidation("X-Anchor-Timestamp", timestampValue);
+        request.Headers.TryAddWithoutValidation("X-Anchor-Nonce", nonceValue);
+        request.Headers.TryAddWithoutValidation("X-Anchor-Signature", signatureValue);
+        return request;
+    }
+
+    using (var first = Build(bodyText, nonce, timestamp, signature))
+    {
+        var res = await f.RawClient.SendAsync(first);
+        Eq(HttpStatusCode.OK, res.StatusCode);
+        var responseBytes = await res.Content.ReadAsByteArrayAsync();
+        True(res.Headers.TryGetValues("X-Anchor-Response-Signature", out var responseSignatures));
+        Eq(LocalApiProtocol.SignResponse(f.Secret, nonce, 200, responseBytes), responseSignatures!.Single());
+    }
+    Eq(5, f.Service.Usage.SiteSeconds["youtube.com"]);
+
+    // The same signed request cannot be replayed.
+    using (var replay = Build(bodyText, nonce, timestamp, signature))
+        Eq(HttpStatusCode.Unauthorized, (await f.RawClient.SendAsync(replay)).StatusCode);
+    Eq(5, f.Service.Usage.SiteSeconds["youtube.com"]);
+
+    // Changing the body invalidates the signature even with a fresh nonce/timestamp.
+    var nonce2 = LocalApiProtocol.RandomToken(16);
+    var timestamp2 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+    var tamperedBody = "{\"domain\":\"www.youtube.com\",\"seconds\":30}";
+    var signatureForOriginal = LocalApiProtocol.SignRequest(f.Secret, "POST", "/api/site/heartbeat", timestamp2, nonce2, bodyBytes);
+    using (var tampered = Build(tamperedBody, nonce2, timestamp2, signatureForOriginal))
+        Eq(HttpStatusCode.Unauthorized, (await f.RawClient.SendAsync(tampered)).StatusCode);
+    Eq(5, f.Service.Usage.SiteSeconds["youtube.com"]);
+
+    // A stale timestamp is rejected; a fresh correctly signed GET succeeds and its response verifies.
+    var oldTimestamp = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeMilliseconds().ToString();
+    var oldNonce = LocalApiProtocol.RandomToken(16);
+    using (var oldReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules"))
+    {
+        oldReq.Headers.TryAddWithoutValidation("X-Anchor-Client-Id", f.ClientId);
+        oldReq.Headers.TryAddWithoutValidation("X-Anchor-Timestamp", oldTimestamp);
+        oldReq.Headers.TryAddWithoutValidation("X-Anchor-Nonce", oldNonce);
+        oldReq.Headers.TryAddWithoutValidation("X-Anchor-Signature",
+            LocalApiProtocol.SignRequest(f.Secret, "GET", "/api/rules", oldTimestamp, oldNonce, Array.Empty<byte>()));
+        Eq(HttpStatusCode.Unauthorized, (await f.RawClient.SendAsync(oldReq)).StatusCode);
+    }
+    using (var rulesReq = new HttpRequestMessage(HttpMethod.Get, "/api/rules"))
+    {
+        var rulesTimestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+        var rulesNonce = LocalApiProtocol.RandomToken(16);
+        rulesReq.Headers.TryAddWithoutValidation("X-Anchor-Client-Id", f.ClientId);
+        rulesReq.Headers.TryAddWithoutValidation("X-Anchor-Timestamp", rulesTimestamp);
+        rulesReq.Headers.TryAddWithoutValidation("X-Anchor-Nonce", rulesNonce);
+        rulesReq.Headers.TryAddWithoutValidation("X-Anchor-Signature",
+            LocalApiProtocol.SignRequest(f.Secret, "GET", "/api/rules", rulesTimestamp, rulesNonce, Array.Empty<byte>()));
+        var rulesResponse = await f.RawClient.SendAsync(rulesReq);
+        Eq(HttpStatusCode.OK, rulesResponse.StatusCode);
+        var bytes = await rulesResponse.Content.ReadAsByteArrayAsync();
+        True(rulesResponse.Headers.TryGetValues("X-Anchor-Response-Signature", out var sigs));
+        Eq(LocalApiProtocol.SignResponse(f.Secret, rulesNonce, 200, bytes), sigs!.Single());
+    }
+});
+
+Test("pairing code expiry/attempts, one-time use and revocation are enforced", () =>
+{
+    var root = Path.Combine(AppContext.BaseDirectory, "pairing-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(root);
+    try
+    {
+        var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
+        var auth = new LocalApiAuth(root, () => now);
+        var id = "client-" + LocalApiProtocol.RandomToken(8);
+        var secret = LocalApiProtocol.RandomToken(32);
+
+        // Wrong codes count toward a per-code attempt limit.
+        var wrongCodeInfo = auth.CreatePairingCode();
+        var wrongCode = wrongCodeInfo.Code == "000000" ? "111111" : "000000";
+        for (var i = 0; i < LocalApiAuth.MaxPairingAttempts; i++)
+            False(auth.TryPair(wrongCode, id, secret, "测试扩展", out _, out _));
+        False(auth.TryPair(wrongCodeInfo.Code, id, secret, "测试扩展", out _, out var lockedError));
+        True(lockedError.Contains("次数过多"));
+        // Regenerate a fresh code; the previous failed code is gone.
+        var code = auth.CreatePairingCode().Code;
+        True(auth.TryPair(code, id, secret, "测试扩展", out var client, out var error));
+        Eq(id, client!.Id);
+        // Pairing codes are one-time.
+        False(auth.TryPair(code, "another-" + id, secret, "测试扩展", out _, out _));
+
+        Dictionary<string, string> Headers(string nonce, string timestamp, string signature) => new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["X-Anchor-Client-Id"] = id,
+            ["X-Anchor-Timestamp"] = timestamp,
+            ["X-Anchor-Nonce"] = nonce,
+            ["X-Anchor-Signature"] = signature,
+        };
+        var timestamp = new DateTimeOffset(now).ToUnixTimeMilliseconds().ToString();
+        var nonce = LocalApiProtocol.RandomToken(16);
+        var empty = Array.Empty<byte>();
+        var signature = LocalApiProtocol.SignRequest(secret, "GET", "/api/rules", timestamp, nonce, empty);
+        True(auth.TryAuthenticate(Headers(nonce, timestamp, signature), "GET", "/api/rules", empty, out var context, out _));
+        Eq(id, context!.ClientId);
+        False(auth.TryAuthenticate(Headers(nonce, timestamp, signature), "GET", "/api/rules", empty, out _, out _));
+
+        // Expired pairing codes cannot enroll a browser.
+        var expiring = new LocalApiAuth(root + "-expired", () => now);
+        var expiringCode = expiring.CreatePairingCode().Code;
+        now = now.AddSeconds(LocalApiAuth.PairingCodeLifetimeSeconds + 1);
+        False(expiring.TryPair(expiringCode, id, secret, "测试扩展", out _, out var expiredError));
+        True(expiredError.Contains("过期"));
+
+        var expiringPageToken = auth.CreatePageToken("site:youtube.com", id);
+        True(auth.ValidatePageToken(expiringPageToken, "site:youtube.com"));
+        now = now.AddSeconds(LocalApiAuth.PageTokenLifetimeSeconds + 1);
+        False(auth.ValidatePageToken(expiringPageToken, "site:youtube.com"));
+
+        True(auth.RevokeClient(id));
+        var afterRevokeTimestamp = new DateTimeOffset(now).ToUnixTimeMilliseconds().ToString();
+        var afterRevokeNonce = LocalApiProtocol.RandomToken(16);
+        var afterRevokeSignature = LocalApiProtocol.SignRequest(secret, "GET", "/api/rules",
+            afterRevokeTimestamp, afterRevokeNonce, empty);
+        False(auth.TryAuthenticate(Headers(afterRevokeNonce, afterRevokeTimestamp, afterRevokeSignature),
+            "GET", "/api/rules", empty, out _, out _));
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        try { Directory.Delete(root + "-expired", recursive: true); } catch { /* best effort */ }
+    }
+    return Task.CompletedTask;
+});
+
+Test("HMAC protocol matches the fixed cross-language test vector", () =>
+{
+    var body = Encoding.UTF8.GetBytes("{\"domain\":\"youtube.com\",\"seconds\":5}");
+    var signature = LocalApiProtocol.SignRequest("test-secret", "POST", "/api/site/heartbeat",
+        "1700000000000", "nonce-123", body);
+    Eq("OgXwjd4yPlz628cUXoiFoCqXXPIZS5fufR1PUhTBBvQ", signature);
+    return Task.CompletedTask;
+});
+
+Test("pairing database recovers from last-good and never overwrites unreadable files", async () =>
+{
+    var root = Path.Combine(AppContext.BaseDirectory, "pairing-file-" + Guid.NewGuid().ToString("N")[..8]);
+    var brokenRoot = root + "-broken";
+    Directory.CreateDirectory(root);
+    Directory.CreateDirectory(brokenRoot);
+    try
+    {
+        var now = new DateTime(2026, 12, 26, 10, 0, 0, DateTimeKind.Utc);
+        var auth = new LocalApiAuth(root, () => now);
+        var id = "client-" + LocalApiProtocol.RandomToken(8);
+        var secret = LocalApiProtocol.RandomToken(32);
+        True(auth.TryPair(auth.CreatePairingCode().Code, id, secret, "测试扩展", out _, out _));
+        var pairingFile = Path.Combine(root, "pairing.json");
+        var backupFile = Path.Combine(root, "pairing.last-good.json");
+        True(File.Exists(pairingFile));
+        True(File.Exists(backupFile));
+        File.WriteAllText(pairingFile, "{ broken");
+        var recovered = new LocalApiAuth(root, () => now);
+        Eq(1, recovered.ListClients().Count);
+        True(recovered.LastWarning!.Contains("恢复"));
+        True(File.ReadAllText(pairingFile).Contains("\"Clients\""));
+        var timestamp = new DateTimeOffset(now).ToUnixTimeMilliseconds().ToString();
+        var nonce = LocalApiProtocol.RandomToken(16);
+        var signature = LocalApiProtocol.SignRequest(secret, "GET", "/api/rules", timestamp, nonce, Array.Empty<byte>());
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["X-Anchor-Client-Id"] = id,
+            ["X-Anchor-Timestamp"] = timestamp,
+            ["X-Anchor-Nonce"] = nonce,
+            ["X-Anchor-Signature"] = signature,
+        };
+        True(recovered.TryAuthenticate(headers, "GET", "/api/rules", Array.Empty<byte>(), out _, out _));
+
+        // With no usable backup, a transient/corrupt read must block writes instead of replacing the file.
+        var brokenFile = Path.Combine(brokenRoot, "pairing.json");
+        File.WriteAllText(brokenFile, "{ broken");
+        var blocked = new LocalApiAuth(brokenRoot, () => now);
+        True(!string.IsNullOrEmpty(blocked.LastWarning));
+        var code = blocked.CreatePairingCode().Code;
+        True(!blocked.TryPair(code, id, secret, "测试扩展", out _, out var error));
+        True(error.Contains("暂时不可用"));
+        Eq("{ broken", File.ReadAllText(brokenFile));
+        Eq(0, blocked.ListClients().Count);
+    }
+    finally
+    {
+        try { Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        try { Directory.Delete(brokenRoot, recursive: true); } catch { /* best effort */ }
+    }
+    await Task.CompletedTask;
+});
+
+Test("unlock page token authorizes only its target and never uses the extension secret", async () =>
+{
+    using var f = new ApiFixture("page-token");
+    EnableSite(f.Service, "youtube.com", 1);
+    // The page is not an anonymous token dispenser: without a token it is denied, and the token
+    // endpoint itself requires a signed paired-extension request.
+    var anonymousPage = await f.RawClient.GetAsync("/unlock?target=" + Uri.EscapeDataString("site:youtube.com") + "&name=YouTube");
+    Eq(HttpStatusCode.Forbidden, anonymousPage.StatusCode);
+    False((await anonymousPage.Content.ReadAsStringAsync()).Contains("var PAGE_TOKEN ="));
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.PostAsync("/api/unlock/page", Json(new { target = "site:youtube.com" }))).StatusCode);
+
+    var mintedToken = await MintPageTokenAsync(f, "site:youtube.com");
+    var html = await f.RawClient.GetStringAsync("/unlock?target=" + Uri.EscapeDataString("site:youtube.com") + "&pt=" + mintedToken + "&name=YouTube");
+    var match = Regex.Match(html, "var PAGE_TOKEN = \"([A-Za-z0-9_-]+)\";");
+    True(match.Success);
+    var pageToken = match.Groups[1].Value;
+    Eq(mintedToken, pageToken);
+    var request = new HttpRequestMessage(HttpMethod.Post, "/api/unlock/start")
+    {
+        Content = Json(new { target = "site:youtube.com" }),
+    };
+    request.Headers.TryAddWithoutValidation("X-Anchor-Page-Token", pageToken);
+    var start = await f.RawClient.SendAsync(request);
+    Eq(HttpStatusCode.OK, start.StatusCode);
+    True((await ReadJson(start)).GetProperty("success").GetBoolean());
+
+    var wrong = new HttpRequestMessage(HttpMethod.Post, "/api/unlock/start")
+    {
+        Content = Json(new { target = "site:example.org" }),
+    };
+    wrong.Headers.TryAddWithoutValidation("X-Anchor-Page-Token", pageToken);
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.SendAsync(wrong)).StatusCode);
+
+    // Very long targets are truncated consistently for the token, the page JS and later POSTs.
+    var longTarget = "site:" + new string('a', 240);
+    var longToken = await MintPageTokenAsync(f, longTarget);
+    var longPage = await f.RawClient.GetAsync("/unlock?target=" + Uri.EscapeDataString(longTarget) + "&name=x&pt=" + longToken);
+    Eq(HttpStatusCode.OK, longPage.StatusCode);
+
+    // A client that has been revoked in the desktop settings can no longer call the API.
+    True(f.Server.RevokePairingClient(f.ClientId));
+    Eq(HttpStatusCode.Unauthorized, (await f.Client.GetAsync("/api/rules")).StatusCode);
+    var revokedPage = new HttpRequestMessage(HttpMethod.Post, "/api/unlock/start")
+    {
+        Content = Json(new { target = "site:youtube.com" }),
+    };
+    revokedPage.Headers.TryAddWithoutValidation("X-Anchor-Page-Token", pageToken);
+    Eq(HttpStatusCode.Unauthorized, (await f.RawClient.SendAsync(revokedPage)).StatusCode);
 });
 
 Test("rules expose category-limited grouped and unruled sites to the extension", async () =>
@@ -114,6 +389,59 @@ Test("rules expose category-limited grouped and unruled sites to the extension",
     var hb = await ReadJson(await f.Client.SendAsync(heartbeat));
     True(hb.GetProperty("allowed").GetBoolean());
     Eq(5, f.Service.Usage.SiteSeconds["youtube.com"]);
+});
+
+Test("rules expose night-scoped unruled sites and a ruleless night block can be unlocked", async () =>
+{
+    using var f = new ApiFixture("night-unruled-http");
+    f.Clock.Now = new DateTime(2026, 12, 26, 2, 0, 0);
+    f.Service.UpdateConfig(c =>
+    {
+        c.NightLock.Enabled = true;
+        c.NightLock.Start = "00:00";
+        c.NightLock.End = "07:00";
+        c.NightLock.ScopeAll = false;
+        c.NightLock.ScopeCategories = new List<string> { "游戏" };
+        c.NightLock.ScopeTargets = new List<string> { "site:night.example" };
+        c.CategoryLimits.Clear();
+        c.SiteRules.Clear();
+        c.SiteRules.Add(new SiteRule
+        {
+            Domain = "youtube.com", DisplayName = "YouTube", Enabled = false, DailyLimitMinutes = 1, ServiceGroup = "vid",
+        });
+        c.ServiceCategories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["group:vid"] = "游戏",
+            ["site:example.org"] = "游戏",
+            ["site:read.example"] = "学习",
+        };
+    });
+    using var req = new HttpRequestMessage(HttpMethod.Get, "/api/rules");
+    req.Headers.TryAddWithoutValidation("Origin", ExtensionOrigin);
+    var rules = await ReadJson(await f.Client.SendAsync(req));
+    var categorySites = rules.GetProperty("categorySites").EnumerateArray()
+        .Select(x => x.GetProperty("domain").GetString())
+        .ToList();
+    True(categorySites.Contains("youtube.com"));
+    True(categorySites.Contains("example.org"));
+    True(categorySites.Contains("night.example"));
+    False(categorySites.Contains("read.example"));
+
+    // A site reported by the extension because it is in the night list is blocked even without a rule.
+    var hb = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "night.example", seconds = 0 })));
+    False(hb.GetProperty("allowed").GetBoolean());
+    Eq("night", hb.GetProperty("code").GetString());
+    Eq("site:night.example", hb.GetProperty("target").GetString());
+    var start = await ReadJson(await f.Client.PostAsync("/api/unlock/start", Json(new { target = "site:night.example" })));
+    True(start.GetProperty("success").GetBoolean());
+    var unlocked = await ReadJson(await f.Client.PostAsync("/api/unlock", Json(new
+    {
+        target = "site:night.example", reason = "夜里临时查一条紧急资料，一分钟够。",
+    })));
+    True(unlocked.GetProperty("success").GetBoolean());
+    var allowed = await ReadJson(await f.Client.PostAsync("/api/site/heartbeat", Json(new { domain = "night.example", seconds = 0 })));
+    True(allowed.GetProperty("allowed").GetBoolean());
+    Eq(1, allowed.GetProperty("ticketsRemaining").GetInt32());
 });
 
 Test("site heartbeat blocks at the limit and foreign origins are rejected", async () =>
@@ -231,9 +559,11 @@ Test("loopback unlock page escapes query input and rejects unsafe return URLs", 
     using var f = new ApiFixture("html");
     EnableSite(f.Service, "youtube.com", 1);
     var maliciousName = "抖音<script>alert('x')</script>&\"";
+    var pageToken = await MintPageTokenAsync(f, "site:youtube.com", maliciousName);
     var url = "/unlock?target=" + Uri.EscapeDataString("site:youtube.com")
               + "&name=" + Uri.EscapeDataString(maliciousName)
-              + "&return=" + Uri.EscapeDataString("https://www.youtube.com/watch?v=1");
+              + "&return=" + Uri.EscapeDataString("https://www.youtube.com/watch?v=1")
+              + "&pt=" + pageToken;
     var res = await f.Client.GetAsync(url);
     Eq(HttpStatusCode.OK, res.StatusCode);
     Eq("text/html", res.Content.Headers.ContentType!.MediaType);
@@ -251,12 +581,14 @@ Test("loopback unlock page escapes query input and rejects unsafe return URLs", 
     Eq(1, CountOccurrences(html, "<script"));
     Eq(1, CountOccurrences(html, "</script>"));
 
-    var badReturn = "/unlock?target=site:youtube.com&name=x&return=" + Uri.EscapeDataString("javascript:alert(1)");
+    var badReturn = "/unlock?target=site:youtube.com&name=x&pt=" + pageToken + "&return=" + Uri.EscapeDataString("javascript:alert(1)");
     var badHtml = await f.Client.GetStringAsync(badReturn);
     True(badHtml.Contains("var RETURN_URL = \"\";"));
     False(badHtml.Contains("javascript:alert"));
 
-    var maliciousTarget = "/unlock?target=" + Uri.EscapeDataString("site:youtube.com\"</script><script>alert(1)</script>") + "&name=x";
+    var maliciousTargetValue = "site:youtube.com\"</script><script>alert(1)</script>";
+    var maliciousToken = await MintPageTokenAsync(f, maliciousTargetValue);
+    var maliciousTarget = "/unlock?target=" + Uri.EscapeDataString(maliciousTargetValue) + "&name=x&pt=" + maliciousToken;
     var targetHtml = await f.Client.GetStringAsync(maliciousTarget);
     False(targetHtml.Contains("</script><script>alert(1)"));
     Eq(1, CountOccurrences(targetHtml, "</script>"));
@@ -748,7 +1080,10 @@ sealed class ApiFixture : IDisposable
     public Clock Clock { get; }
     public AnchorService Service { get; }
     public LocalApiServer Server { get; }
+    public HttpClient RawClient { get; }
     public HttpClient Client { get; }
+    public string ClientId { get; }
+    public string Secret { get; }
     public int Port { get; }
 
     public ApiFixture(string name, IAiJudge? judge = null)
@@ -767,7 +1102,22 @@ sealed class ApiFixture : IDisposable
         Server = new LocalApiServer(Service, Port);
         Server.Start();
         if (!Server.IsRunning) throw new Exception("test server failed to start: " + Server.LastError);
-        Client = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{Port}"), Timeout = TimeSpan.FromSeconds(10) };
+        var baseAddress = new Uri($"http://127.0.0.1:{Port}");
+        RawClient = new HttpClient { BaseAddress = baseAddress, Timeout = TimeSpan.FromSeconds(10) };
+        ClientId = "test-" + LocalApiProtocol.RandomToken(12);
+        Secret = LocalApiProtocol.RandomToken(32);
+        var code = Server.CreatePairingCode().Code;
+        var pairResponse = RawClient.PostAsync("/api/pair", new StringContent(JsonSerializer.Serialize(new
+        {
+            code, clientId = ClientId, secret = Secret, name = "集成测试浏览器",
+        }), Encoding.UTF8, "application/json")).GetAwaiter().GetResult();
+        if (!pairResponse.IsSuccessStatusCode)
+            throw new Exception("test client pairing failed: " + pairResponse.StatusCode + " " +
+                                pairResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult());
+        Client = new HttpClient(new SignedApiHandler(ClientId, Secret))
+        {
+            BaseAddress = baseAddress, Timeout = TimeSpan.FromSeconds(10),
+        };
     }
 
     private static int FreePort()
@@ -782,8 +1132,55 @@ sealed class ApiFixture : IDisposable
     public void Dispose()
     {
         Client.Dispose();
+        RawClient.Dispose();
         Server.Dispose();
         try { Directory.Delete(_root, recursive: true); } catch { /* best effort */ }
+    }
+}
+
+sealed class SignedApiHandler : DelegatingHandler
+{
+    private readonly string _clientId;
+    private readonly string _secret;
+
+    public SignedApiHandler(string clientId, string secret) : base(new HttpClientHandler())
+    {
+        _clientId = clientId;
+        _secret = secret;
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var pathAndQuery = request.RequestUri?.PathAndQuery ?? "/";
+        var isPublic = pathAndQuery.StartsWith("/api/health", StringComparison.Ordinal)
+                       || pathAndQuery.StartsWith("/api/pair", StringComparison.Ordinal)
+                       || pathAndQuery.StartsWith("/unlock", StringComparison.Ordinal)
+                       || request.Method == HttpMethod.Options;
+        if (!isPublic)
+        {
+            var bodyBytes = request.Content is null
+                ? Array.Empty<byte>()
+                : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+            if (request.Content is not null)
+            {
+                var replacement = new ByteArrayContent(bodyBytes);
+                foreach (var header in request.Content.Headers)
+                    replacement.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                request.Content = replacement;
+            }
+            var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+            var nonce = LocalApiProtocol.RandomToken(16);
+            var signature = LocalApiProtocol.SignRequest(_secret, request.Method.Method, pathAndQuery, timestamp, nonce, bodyBytes);
+            request.Headers.Remove("X-Anchor-Client-Id");
+            request.Headers.Remove("X-Anchor-Timestamp");
+            request.Headers.Remove("X-Anchor-Nonce");
+            request.Headers.Remove("X-Anchor-Signature");
+            request.Headers.TryAddWithoutValidation("X-Anchor-Client-Id", _clientId);
+            request.Headers.TryAddWithoutValidation("X-Anchor-Timestamp", timestamp);
+            request.Headers.TryAddWithoutValidation("X-Anchor-Nonce", nonce);
+            request.Headers.TryAddWithoutValidation("X-Anchor-Signature", signature);
+        }
+        return await base.SendAsync(request, cancellationToken);
     }
 }
 

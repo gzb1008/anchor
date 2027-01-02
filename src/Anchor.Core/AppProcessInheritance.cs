@@ -1,0 +1,171 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+
+namespace Anchor.Core;
+
+/// <summary>
+/// Automatic launcher inheritance: a foreground app with no enabled rule of its own inherits the
+/// nearest enabled app rule found on its parent chain. A direct enabled rule always wins. Usage,
+/// limits, categories and unlock targets are attributed to the inherited launcher process.
+/// </summary>
+public static class AppProcessInheritance
+{
+    // A rule on the desktop shell must not suddenly cover every app the user launches from it.
+    // System hosts that commonly parent unrelated applications are excluded as inheritance sources.
+    private static readonly HashSet<string> InheritanceExemptParents = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "explorer.exe", "searchhost.exe", "runtimebroker.exe", "svchost.exe", "services.exe",
+        "wininit.exe", "winlogon.exe", "userinit.exe", "taskhostw.exe", "sihost.exe",
+        "shellhost.exe", "dllhost.exe", "applicationframehost.exe", "startmenuexperiencehost.exe",
+        "shellexperiencehost.exe", "ctfmon.exe", "textinputhost.exe",
+    };
+
+    public static bool IsInheritanceExemptParent(string? processName)
+        => InheritanceExemptParents.Contains(RuleEvaluator.NormalizeProcessName(processName));
+
+    public static string ResolveEffectiveProcess(AnchorConfig config, string? directProcessName,
+        Func<IReadOnlyList<string>>? ancestorProvider = null)
+    {
+        var direct = RuleEvaluator.NormalizeProcessName(directProcessName);
+        if (direct.Length == 0) return "";
+        var directRule = RuleEvaluator.FindAppRule(config, direct);
+        if (directRule is { Enabled: true }) return direct;
+
+        var ancestors = ancestorProvider?.Invoke() ?? Array.Empty<string>();
+        foreach (var raw in ancestors)
+        {
+            var ancestor = RuleEvaluator.NormalizeProcessName(raw);
+            if (ancestor.Length == 0 || ancestor == direct) continue;
+            if (IsInheritanceExemptParent(ancestor)) continue;
+            var rule = RuleEvaluator.FindAppRule(config, ancestor);
+            if (rule is { Enabled: true }) return ancestor;
+        }
+        return direct;
+    }
+}
+
+/// <summary>
+/// Windows Toolhelp process-parent lookup with a creation-time check that rejects stale parent PIDs
+/// left behind after a process exited and its PID was reused.
+/// </summary>
+public static class ProcessTreeInspector
+{
+    private const uint Th32CsSnapProcess = 0x00000002;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private static readonly IntPtr InvalidHandleValue = new(-1);
+
+    public static IReadOnlyList<string> GetAncestorProcessNames(int processId)
+    {
+        if (!OperatingSystem.IsWindows() || processId <= 0) return Array.Empty<string>();
+        try
+        {
+            var processes = Snapshot();
+            if (processes.Count == 0) return Array.Empty<string>();
+            var result = new List<string>();
+            var visited = new HashSet<int>();
+            var childPid = processId;
+            var childCreation = GetCreationTimeUtc(childPid);
+            for (var depth = 0; depth < 16; depth++)
+            {
+                if (!processes.TryGetValue(childPid, out var child)) break;
+                var parentPid = child.ParentPid;
+                if (parentPid <= 0 || parentPid == childPid) break;
+                if (!processes.TryGetValue(parentPid, out var parent)) break;
+                if (!visited.Add(parentPid)) break;
+                var parentCreation = GetCreationTimeUtc(parentPid);
+                // A newer "parent" means the PID was reused after the real parent exited.
+                if (childCreation is not null && parentCreation is not null && parentCreation > childCreation) break;
+                if (!string.IsNullOrWhiteSpace(parent.Name)) result.Add(parent.Name);
+                childPid = parentPid;
+                childCreation = parentCreation;
+            }
+            return result;
+        }
+        catch
+        {
+            return Array.Empty<string>();
+        }
+    }
+
+    private static Dictionary<int, ProcessEntry> Snapshot()
+    {
+        var map = new Dictionary<int, ProcessEntry>();
+        var snapshot = CreateToolhelp32Snapshot(Th32CsSnapProcess, 0);
+        if (snapshot == InvalidHandleValue || snapshot == IntPtr.Zero) return map;
+        try
+        {
+            var entry = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32>() };
+            if (!Process32First(snapshot, ref entry)) return map;
+            do
+            {
+                map[(int)entry.th32ProcessID] = new ProcessEntry(
+                    (int)entry.th32ParentProcessID, entry.szExeFile ?? "");
+            } while (Process32Next(snapshot, ref entry));
+        }
+        finally
+        {
+            CloseHandle(snapshot);
+        }
+        return map;
+    }
+
+    private static DateTime? GetCreationTimeUtc(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            if (!GetProcessTimes(handle, out var creation, out _, out _, out _)) return null;
+            return DateTime.FromFileTimeUtc(creation);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    private sealed record ProcessEntry(int ParentPid, string Name);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(IntPtr hProcess, out long lpCreationTime, out long lpExitTime,
+        out long lpKernelTime, out long lpUserTime);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+}

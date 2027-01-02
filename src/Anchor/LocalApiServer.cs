@@ -21,6 +21,7 @@ public sealed class LocalApiServer : IDisposable
     };
 
     private readonly AnchorService _service;
+    private readonly LocalApiAuth _auth;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private long _lastExtensionSeenTicksUtc;
@@ -43,7 +44,14 @@ public sealed class LocalApiServer : IDisposable
     {
         _service = service;
         Port = port;
+        _auth = new LocalApiAuth(service.RootDir);
     }
+
+    public PairingCodeInfo CreatePairingCode() => _auth.CreatePairingCode();
+    public IReadOnlyList<PairingClientInfo> PairedClients => _auth.ListClients();
+    public bool RevokePairingClient(string clientId) => _auth.RevokeClient(clientId);
+    public DateTime? CurrentPairingCodeExpiresUtc => _auth.CurrentCodeExpiresUtc;
+    public string? PairingWarning => _auth.LastWarning;
 
     public void Start()
     {
@@ -172,26 +180,64 @@ public sealed class LocalApiServer : IDisposable
 
                 if (method == "OPTIONS")
                 {
-                    var extra = new List<string> { "Access-Control-Allow-Methods: GET, POST, OPTIONS", "Access-Control-Allow-Headers: Content-Type", "Access-Control-Max-Age: 600" };
+                    var extra = new List<string>
+                    {
+                        "Access-Control-Allow-Methods: GET, POST, OPTIONS",
+                        "Access-Control-Allow-Headers: Content-Type, X-Anchor-Client-Id, X-Anchor-Timestamp, X-Anchor-Nonce, X-Anchor-Signature",
+                        "Access-Control-Max-Age: 600",
+                    };
                     await WriteResponseAsync(stream, 204, "text/plain; charset=utf-8", "", origin, extra, token);
                     return;
                 }
 
-                var body = contentLength > 0 ? Encoding.UTF8.GetString(bytes, headerEnd + 4, contentLength) : "";
+                if (bytes.Length < headerEnd + 4 + contentLength) return;
+                var bodyBytes = contentLength > 0 ? bytes.AsSpan(headerEnd + 4, contentLength).ToArray() : Array.Empty<byte>();
+                var body = contentLength > 0 ? Encoding.UTF8.GetString(bodyBytes) : "";
                 var query = ParseQuery(queryRaw);
 
                 if (method == "GET" && path == "/api/health")
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.11.0",
+                        ok = true, name = "anchor", version = "0.12.0",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
                     return;
                 }
 
+                if (method == "POST" && path == "/api/pair")
+                {
+                    using var pairDoc = TryParseJson(body);
+                    if (pairDoc is null || pairDoc.RootElement.ValueKind != JsonValueKind.Object)
+                    {
+                        await WriteJsonAsync(stream, 400, new { success = false, error = "invalid json" }, origin, token);
+                        return;
+                    }
+                    string ReadText(string name) => pairDoc.RootElement.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String
+                        ? el.GetString() ?? "" : "";
+                    // The pairing code is the authorization factor for this one endpoint. The response
+                    // is signed with the newly supplied secret so the extension can reject a fake success.
+                    var pairCode = ReadText("code");
+                    var pairClientId = ReadText("clientId");
+                    var pairSecret = ReadText("secret");
+                    var pairName = ReadText("name");
+                    if (!_auth.TryPair(pairCode, pairClientId, pairSecret, pairName, out var paired, out var pairError))
+                    {
+                        await WriteJsonAsync(stream, 400, new { success = false, error = pairError }, origin, token);
+                        return;
+                    }
+                    Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
+                    await WriteJsonAsync(stream, 200, new
+                    {
+                        success = true, clientId = paired!.Id, name = paired.Name, version = "0.12.0",
+                    }, origin, token, pairingSecret: pairSecret);
+                    return;
+                }
+
                 if (method == "GET" && path == "/api/rules")
                 {
+                    var auth = AuthenticateExtension(headers, method, rawTarget, bodyBytes);
+                    if (auth is null) { await WriteUnauthorizedAsync(stream, origin, token); return; }
                     Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
                     var cfg = _service.Config;
                     var categorySiteDomains = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -206,19 +252,27 @@ public sealed class LocalApiServer : IDisposable
                         var domain = RuleEvaluator.NormalizeDomain(pair.Key[5..]);
                         if (domain.Length > 0) categorySiteDomains.Add(domain);
                     }
+                    foreach (var target in cfg.NightLock?.ScopeTargets ?? new List<string>())
+                    {
+                        if (!target.StartsWith("site:", StringComparison.OrdinalIgnoreCase)) continue;
+                        var domain = RuleEvaluator.NormalizeDomain(target[5..]);
+                        if (domain.Length > 0) categorySiteDomains.Add(domain);
+                    }
                     var categorySites = categorySiteDomains
                         .Select(domain => new
                         {
                             domain,
                             categoryName = RuleEvaluator.GetCategoryForService(cfg, "site:" + domain),
                         })
-                        .Where(p => p.categoryName.Length > 0
-                                    && RuleEvaluator.GetCategoryLimitMinutes(cfg, p.categoryName) > 0)
+                        .Where(p =>
+                            (p.categoryName.Length > 0
+                             && RuleEvaluator.GetCategoryLimitMinutes(cfg, p.categoryName) > 0)
+                            || RuleEvaluator.IsNightLockRulelessInScope(cfg, "site:" + p.domain))
                         .OrderBy(p => p.domain, StringComparer.OrdinalIgnoreCase)
                         .ToList();
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.11.0", now = _service.Now,
+                        name = "anchor", version = "0.12.0", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,
@@ -243,18 +297,20 @@ public sealed class LocalApiServer : IDisposable
                         // Unruled/disabled-rule sites (including grouped site rules) still need heartbeats
                         // when their effective category has a shared limit.
                         categorySites,
-                    }, origin, token);
+                    }, origin, token, auth);
                     return;
                 }
 
                 if (method == "POST" && path == "/api/site/heartbeat")
                 {
+                    var auth = AuthenticateExtension(headers, method, rawTarget, bodyBytes);
+                    if (auth is null) { await WriteUnauthorizedAsync(stream, origin, token); return; }
                     Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
                     using var doc = TryParseJson(body);
-                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token, auth); return; }
                     if (!doc.RootElement.TryGetProperty("domain", out var dEl) || dEl.ValueKind != JsonValueKind.String)
                     {
-                        await WriteJsonAsync(stream, 400, new { error = "domain is required" }, origin, token);
+                        await WriteJsonAsync(stream, 400, new { error = "domain is required" }, origin, token, auth);
                         return;
                     }
                     var seconds = doc.RootElement.TryGetProperty("seconds", out var sEl) && sEl.TryGetInt32(out var s) ? s : 0;
@@ -274,15 +330,37 @@ public sealed class LocalApiServer : IDisposable
                         usedSeconds = d.UsedSeconds, limitSeconds = d.LimitSeconds, remainingSeconds = d.RemainingSeconds,
                         activeUnlock = d.ActiveUnlock, unlockUntil = d.UnlockUntil,
                         ticketsRemaining = _service.TicketsRemaining,
-                    }, origin, token);
+                    }, origin, token, auth);
+                    return;
+                }
+
+                if (method == "POST" && path == "/api/unlock/page")
+                {
+                    // Only a paired extension may mint a page token. The token is bound to one
+                    // target and embedded in the unlock URL; /unlock itself never issues tokens.
+                    var auth = AuthenticateExtension(headers, method, rawTarget, bodyBytes);
+                    if (auth is null) { await WriteUnauthorizedAsync(stream, origin, token); return; }
+                    using var pageDoc = TryParseJson(body);
+                    if (pageDoc is null || pageDoc.RootElement.ValueKind != JsonValueKind.Object)
+                    {
+                        await WriteJsonAsync(stream, 400, new { success = false, error = "invalid json" }, origin, token, auth);
+                        return;
+                    }
+                    var pageTarget = pageDoc.RootElement.TryGetProperty("target", out var pageTargetEl) && pageTargetEl.ValueKind == JsonValueKind.String
+                        ? pageTargetEl.GetString() ?? "" : "";
+                    Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
+                    var pageToken = _auth.CreatePageToken(NormalizePageTarget(pageTarget), auth.ClientId);
+                    await WriteJsonAsync(stream, 200, new { success = true, token = pageToken }, origin, token, auth);
                     return;
                 }
 
                 if (method == "POST" && path == "/api/unlock/start")
                 {
                     using var doc = TryParseJson(body);
-                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
-                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var target = doc is not null && doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var (authorized, auth) = AuthorizeUnlock(headers, method, rawTarget, bodyBytes, target);
+                    if (!authorized) { await WriteUnauthorizedAsync(stream, origin, token); return; }
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token, auth); return; }
                     var r = _service.StartUnlock(target);
                     await WriteJsonAsync(stream, 200, new
                     {
@@ -291,7 +369,7 @@ public sealed class LocalApiServer : IDisposable
                         maxGrantMinutes = r.MaxGrantMinutes, maxRounds = r.AiMaxRounds,
                         round = r.Round, hasOffer = r.HasOffer, offeredMinutes = r.OfferedMinutes,
                         aiComment = r.AiComment, aiChecked = r.AiChecked,
-                    }, origin, token);
+                    }, origin, token, auth);
                     return;
                 }
 
@@ -300,19 +378,21 @@ public sealed class LocalApiServer : IDisposable
                 if (method == "POST" && path == "/api/unlock")
                 {
                     using var doc = TryParseJson(body);
-                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
-                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var target = doc is not null && doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var (authorized, auth) = AuthorizeUnlock(headers, method, rawTarget, bodyBytes, target);
+                    if (!authorized) { await WriteUnauthorizedAsync(stream, origin, token); return; }
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token, auth); return; }
                     var reason = doc.RootElement.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() ?? "" : "";
                     var cfg = _service.Config;
                     if (cfg.Ai is not null && cfg.Ai.Enabled)
                     {
                         var negotiated = await _service.NegotiateAsync(target, reason, token);
-                        await WriteJsonAsync(stream, 200, NegotiationPayload(negotiated), origin, token);
+                        await WriteJsonAsync(stream, 200, NegotiationPayload(negotiated), origin, token, auth);
                     }
                     else
                     {
                         var r = _service.CompleteUnlockWithoutAi(target, reason);
-                        await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token);
+                        await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token, auth);
                     }
                     return;
                 }
@@ -320,21 +400,25 @@ public sealed class LocalApiServer : IDisposable
                 if (method == "POST" && path == "/api/unlock/negotiate")
                 {
                     using var doc = TryParseJson(body);
-                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
-                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var target = doc is not null && doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var (authorized, auth) = AuthorizeUnlock(headers, method, rawTarget, bodyBytes, target);
+                    if (!authorized) { await WriteUnauthorizedAsync(stream, origin, token); return; }
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token, auth); return; }
                     var message = doc.RootElement.TryGetProperty("message", out var mEl) && mEl.ValueKind == JsonValueKind.String ? mEl.GetString() ?? "" : "";
                     var r = await _service.NegotiateAsync(target, message, token);
-                    await WriteJsonAsync(stream, 200, NegotiationPayload(r), origin, token);
+                    await WriteJsonAsync(stream, 200, NegotiationPayload(r), origin, token, auth);
                     return;
                 }
 
                 if (method == "POST" && path == "/api/unlock/accept")
                 {
                     using var doc = TryParseJson(body);
-                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token); return; }
-                    var target = doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var target = doc is not null && doc.RootElement.TryGetProperty("target", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? "" : "";
+                    var (authorized, auth) = AuthorizeUnlock(headers, method, rawTarget, bodyBytes, target);
+                    if (!authorized) { await WriteUnauthorizedAsync(stream, origin, token); return; }
+                    if (doc is null) { await WriteJsonAsync(stream, 400, new { error = "invalid json" }, origin, token, auth); return; }
                     var r = _service.AcceptNegotiationOffer(target);
-                    await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token);
+                    await WriteJsonAsync(stream, 200, UnlockPayload(r), origin, token, auth);
                     return;
                 }
 
@@ -343,12 +427,19 @@ public sealed class LocalApiServer : IDisposable
                     query.TryGetValue("target", out var target);
                     query.TryGetValue("name", out var name);
                     query.TryGetValue("return", out var returnUrl);
-                    var html = UnlockPage.Render(target, name, returnUrl);
+                    query.TryGetValue("pt", out var pageToken);
                     var pageHeaders = new List<string>
                     {
                         "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
                         "X-Frame-Options: DENY",
                     };
+                    if (string.IsNullOrEmpty(pageToken) || !_auth.ValidatePageToken(pageToken, NormalizePageTarget(target)))
+                    {
+                        var denied = UnlockPage.RenderDenied("解锁页面只能从已配对的浏览器扩展进入。请重新加载扩展并完成配对，再从被拦截的网站进入；本页不会匿名发放解锁令牌。");
+                        await WriteResponseAsync(stream, 403, "text/html; charset=utf-8", denied, null, pageHeaders, token);
+                        return;
+                    }
+                    var html = UnlockPage.Render(target, name, returnUrl, pageToken);
                     await WriteResponseAsync(stream, 200, "text/html; charset=utf-8", html, null, pageHeaders, token);
                     return;
                 }
@@ -372,10 +463,57 @@ public sealed class LocalApiServer : IDisposable
             || origin.Equals($"http://localhost:{Port}", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task WriteJsonAsync(Stream stream, int status, object payload, string? origin, CancellationToken token)
+    private LocalApiAuthContext? AuthenticateExtension(IReadOnlyDictionary<string, string> headers, string method,
+        string pathAndQuery, byte[] bodyBytes)
+    {
+        return _auth.TryAuthenticate(headers, method, pathAndQuery, bodyBytes, out var context, out _) ? context : null;
+    }
+
+    private bool IsPageAuthorized(IReadOnlyDictionary<string, string> headers, string? target)
+        => headers.TryGetValue("X-Anchor-Page-Token", out var pageToken) && _auth.ValidatePageToken(pageToken, target);
+
+    public static string NormalizePageTarget(string? target)
+    {
+        var value = (target ?? "").Trim();
+        return value.Length > 200 ? value[..200] : value;
+    }
+
+    private (bool Allowed, LocalApiAuthContext? Context) AuthorizeUnlock(IReadOnlyDictionary<string, string> headers,
+        string method, string rawTarget, byte[] bodyBytes, string? target)
+    {
+        var context = AuthenticateExtension(headers, method, rawTarget, bodyBytes);
+        if (context is not null) return (true, context);
+        // The desktop-served unlock page has its own short-lived page token. It is scoped to the
+        // target and never exposes the extension's HMAC secret in a URL.
+        return (IsPageAuthorized(headers, target), null);
+    }
+
+    private static async Task WriteUnauthorizedAsync(Stream stream, string? origin, CancellationToken token)
+    {
+        await WriteJsonAsync(stream, 401, new
+        {
+            error = "本机接口需要浏览器扩展配对。请在锚点「设置 → 本机接口与浏览器配对」生成配对码，再到扩展弹窗输入。",
+            code = "pairing_required",
+        }, origin, token);
+    }
+
+    private static async Task WriteJsonAsync(Stream stream, int status, object payload, string? origin, CancellationToken token,
+        LocalApiAuthContext? auth = null, string? pairingSecret = null)
     {
         var json = JsonSerializer.Serialize(payload, JsonOut);
-        await WriteResponseAsync(stream, status, "application/json; charset=utf-8", json, origin, null, token);
+        var bodyBytes = Encoding.UTF8.GetBytes(json);
+        List<string>? extra = null;
+        if (auth is not null)
+        {
+            var signature = LocalApiProtocol.SignResponse(auth.Secret, auth.Nonce, status, bodyBytes);
+            extra = new List<string> { "X-Anchor-Response-Signature: " + signature };
+        }
+        else if (!string.IsNullOrEmpty(pairingSecret))
+        {
+            var signature = LocalApiProtocol.SignPairingResponse(pairingSecret!, status, bodyBytes);
+            extra = new List<string> { "X-Anchor-Response-Signature: " + signature };
+        }
+        await WriteResponseAsync(stream, status, "application/json; charset=utf-8", json, origin, extra, token);
     }
 
     private static async Task WriteResponseAsync(Stream stream, int status, string contentType, string body, string? origin,
@@ -394,6 +532,8 @@ public sealed class LocalApiServer : IDisposable
         {
             sb.Append("Access-Control-Allow-Origin: ").Append(origin).Append("\r\n");
             sb.Append("Vary: Origin\r\n");
+            // The extension must read the response MAC in its (cross-origin) loopback fetch.
+            sb.Append("Access-Control-Expose-Headers: X-Anchor-Response-Signature\r\n");
         }
         if (extraHeaders is not null)
             foreach (var header in extraHeaders) sb.Append(header).Append("\r\n");
@@ -406,7 +546,7 @@ public sealed class LocalApiServer : IDisposable
 
     private static string ReasonPhrase(int status) => status switch
     {
-        200 => "OK", 204 => "No Content", 400 => "Bad Request", 403 => "Forbidden",
+        200 => "OK", 204 => "No Content", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden",
         404 => "Not Found", 413 => "Payload Too Large", 500 => "Internal Server Error", _ => "OK",
     };
 
