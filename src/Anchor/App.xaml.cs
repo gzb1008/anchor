@@ -139,7 +139,7 @@ public partial class App : Application
 
             Service = AnchorService.CreateDefault();
             AppLog.Configure(Service.RootDir);
-            AppLog.Write("---- Anchor 0.12.1 starting ----");
+            AppLog.Write("---- Anchor 0.12.2 starting ----");
             AppLog.Write("data dir: " + Service.RootDir);
 
             if (Service.Config.AutoStart)

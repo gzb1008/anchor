@@ -1019,8 +1019,11 @@ public sealed class AnchorService
         if (raw.StartsWith("site:", StringComparison.OrdinalIgnoreCase))
         {
             var host = RuleEvaluator.NormalizeDomain(raw[5..]);
-            var key = "site:" + host;
             var rule = RuleEvaluator.FindSiteRule(_config, host);
+            // Evaluation (RuleEvaluator.EvaluateSite) keys a matched rule by its canonical domain even
+            // when that rule is disabled. Unlock grants and tickets must use the same key, otherwise a
+            // subdomain such as m.youtube.com would consume a ticket but never match the block.
+            var key = "site:" + (rule is not null ? RuleEvaluator.NormalizeDomain(rule.Domain) : host);
             if (rule is null || !rule.Enabled)
             {
                 var category = RuleEvaluator.GetCategoryForService(_config, key);
@@ -1043,7 +1046,9 @@ public sealed class AnchorService
         if (blocked && !wasBlocked)
         {
             _usage.BlocksToday++;
-            SaveUsageImmediateLocked();
+            // Never block the overlay on a disk write, and never retry the counter in a tight loop
+            // if the disk is full or denied: persist through the regular debounced/exit flush.
+            MarkUsageDirtyLocked();
         }
         _blockStates[target] = blocked;
     }
@@ -1137,9 +1142,21 @@ public sealed class AnchorService
         var snapshot = CloneUsage(_usage);
         lock (_usageWriteGate)
         {
-            _store.SaveUsage(snapshot);
-            Volatile.Write(ref _usageSavedRevision, revision);
-            if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+            try
+            {
+                if (!_store.SaveUsage(snapshot))
+                {
+                    Interlocked.Exchange(ref _usageDirty, 1);
+                    return;
+                }
+                Volatile.Write(ref _usageSavedRevision, revision);
+                if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Keep the state dirty so exit/next flush retries; never let a disk failure stop blocking.
+                Interlocked.Exchange(ref _usageDirty, 1);
+            }
         }
     }
 
@@ -1148,9 +1165,20 @@ public sealed class AnchorService
         lock (_usageWriteGate)
         {
             if (revision <= Volatile.Read(ref _usageSavedRevision)) return;
-            _store.SaveUsage(snapshot);
-            Volatile.Write(ref _usageSavedRevision, revision);
-            if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+            try
+            {
+                if (!_store.SaveUsage(snapshot))
+                {
+                    Interlocked.Exchange(ref _usageDirty, 1);
+                    return;
+                }
+                Volatile.Write(ref _usageSavedRevision, revision);
+                if (Volatile.Read(ref _usageRevision) == revision) Interlocked.Exchange(ref _usageDirty, 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Interlocked.Exchange(ref _usageDirty, 1);
+            }
         }
     }
 

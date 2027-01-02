@@ -330,13 +330,14 @@ async function tick() {
   try {
     await loadActiveAccount();
     await loadPairing();
-    if (!pairing) {
-      rulesCache = [];
-      categorySites = [];
-      return;
-    }
     await loadCachedRules();
-    if (pairingRejected) {
+    const hasPairing = Boolean(pairing);
+    if (!hasPairing) {
+      // Without keys we cannot send heartbeats, but we still must not let cached restricted
+      // sites open freely. They go to the offline page and stay there until pairing is restored.
+      pairingRejected = true;
+      rulesFetchedAt = Date.now();
+    } else if (pairingRejected) {
       // An unverifiable 401 can be a squatter or a revoked pairing. Back off to one refresh per
       // minute but keep using the cached rules so remembered enabled rules fail closed.
       if (now - rulesFetchedAt > RULES_MAX_AGE_MS) await refreshRules();
@@ -364,7 +365,10 @@ async function tick() {
       const tracked = matchCachedRule(hostname) !== null || matchCategorySite(hostname) !== null;
       if (!tracked && !untracked) continue;
 
-      const countable = idleActive && win.focused === true;
+      // A focused tab that is actually producing audio (e.g. a long video) keeps counting even
+      // when no mouse/keyboard input has arrived for a while. Otherwise 60 s of watching would
+      // silently stop the clock and long videos would never consume their quota.
+      const countable = hasPairing && win.focused === true && (idleActive || tab.audible === true);
       const seconds = countable ? elapsedSeconds(now, tab.id, hostname) : 0;
 
       let data;

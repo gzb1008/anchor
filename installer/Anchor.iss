@@ -1,7 +1,7 @@
 ; 锚点 Anchor — Inno Setup 安装脚本（Windows x64，当前用户安装，无需管理员）
 #define MyAppName "锚点 Anchor"
 #ifndef MyAppVersion
-  #define MyAppVersion "0.12.1"
+  #define MyAppVersion "0.12.2"
 #endif
 #ifndef LanguageFile
   #define LanguageFile "ChineseSimplified.isl"

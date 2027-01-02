@@ -126,6 +126,15 @@ Test("launcher children inherit the nearest enabled ancestor rule while direct r
     Eq("explorer.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "explorer.exe"));
     Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "child.exe",
         () => Array.Empty<string>()));
+    // Browsers never inherit app rules; sites are handled by the extension.
+    Eq("msedge.exe", AppProcessInheritance.ResolveEffectiveProcess(config, "msedge.exe",
+        () => new[] { "steam.exe" }));
+    // With no enabled app rules at all, do not even ask for the process tree.
+    var noEnabled = AnchorConfig.CreateDefault(); // presets are disabled
+    var ancestorCalls = 0;
+    Eq("child.exe", AppProcessInheritance.ResolveEffectiveProcess(noEnabled, "child.exe",
+        () => { ancestorCalls++; return new[] { "steam.exe" }; }));
+    Eq(0, ancestorCalls);
 });
 
 Test("process tree inspector finds a live child's parent chain", () =>
@@ -537,7 +546,7 @@ Test("transient config read errors never overwrite the file and fall back to the
     Eq(4, reopened.UnlockTicketsPerDay);
 });
 
-Test("transient usage read errors preserve the file and skip writes for that day", () =>
+Test("transient usage read errors preserve the file and later writes recover", () =>
 {
     var root = NewRoot("usage-io");
     var store = new AnchorStore(new AnchorPaths(root));
@@ -547,22 +556,44 @@ Test("transient usage read errors preserve the file and skip writes for that day
     var before = File.ReadAllBytes(path);
     True(File.Exists(store.Paths.UsageBackupFile(date)));
 
+    var blocked = new AnchorStore(new AnchorPaths(root));
+    DailyUsage? loaded;
     using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
     {
-        var blocked = new AnchorStore(new AnchorPaths(root));
-        var loaded = blocked.LoadUsage(date);
+        loaded = blocked.LoadUsage(date);
         True(loaded is not null);
         Eq(300, loaded!.AppSeconds["steam.exe"]);
         True(!string.IsNullOrEmpty(blocked.LastLoadWarning));
         True(blocked.LastLoadWarning!.Contains("暂时无法读取"));
         loaded.AppSeconds["steam.exe"] = 999;
-        blocked.SaveUsage(loaded);
+        False(blocked.SaveUsage(loaded)); // while still locked, no saved revision may advance
     }
 
     True(before.SequenceEqual(File.ReadAllBytes(path))); // a locked usage file must never be replaced with empty/partial data
+    True(blocked.SaveUsage(loaded!)); // retry after the lock is released
     var reopened = new AnchorStore(new AnchorPaths(root)).LoadUsage(date);
-    Eq(300, reopened!.AppSeconds["steam.exe"]);
+    Eq(999, reopened!.AppSeconds["steam.exe"]);
     True(new AnchorStore(new AnchorPaths(root)).ListUsageDates().SequenceEqual(new[] { new DateTime(2026, 12, 26) }));
+});
+
+Test("block counting never prevents the overlay and recovers when the usage file unlocks", () =>
+{
+    var root = NewRoot("usage-block-lock");
+    var clock = new Clock(new DateTime(2026, 12, 26, 10, 0, 0));
+    var store = new AnchorStore(new AnchorPaths(root));
+    var svc = new AnchorService(store, () => clock.Now);
+    var path = store.Paths.UsageFile(svc.Usage.Date);
+    using (var hold = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+    {
+        svc.NoteBlockState("site:youtube.com", true);
+        Eq(1, svc.Usage.BlocksToday);
+        svc.NoteBlockState("site:youtube.com", true);
+        Eq(1, svc.Usage.BlocksToday);
+        svc.FlushUsage(); // locked; must not throw or falsely mark the state saved
+    }
+    svc.FlushUsage();
+    var reopened = new AnchorStore(new AnchorPaths(root)).LoadUsage(svc.Usage.Date);
+    Eq(1, reopened!.BlocksToday);
 });
 
 Test("a missing main usage file is restored from last-good instead of overwriting it with empty data", () =>

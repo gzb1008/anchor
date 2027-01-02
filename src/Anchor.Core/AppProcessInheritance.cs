@@ -30,6 +30,10 @@ public static class AppProcessInheritance
         if (direct.Length == 0) return "";
         var directRule = RuleEvaluator.FindAppRule(config, direct);
         if (directRule is { Enabled: true }) return direct;
+        // Browsers are handled per-site by the extension. Letting a browser launched by a launcher
+        // inherit that launcher's app rule would minimize the browser and double-count website time.
+        if (UsageDisplay.IsBrowserProcess("app:" + direct)) return direct;
+        if (!config.AppRules.Any(r => r.Enabled)) return direct;
 
         var ancestors = ancestorProvider?.Invoke() ?? Array.Empty<string>();
         foreach (var raw in ancestors)
@@ -53,18 +57,31 @@ public static class ProcessTreeInspector
     private const uint Th32CsSnapProcess = 0x00000002;
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private static readonly IntPtr InvalidHandleValue = new(-1);
+    private static readonly object CacheSync = new();
+    private static readonly Dictionary<(int Pid, long CreationTicks), CachedChain> Cache = new();
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(5);
 
     public static IReadOnlyList<string> GetAncestorProcessNames(int processId)
     {
         if (!OperatingSystem.IsWindows() || processId <= 0) return Array.Empty<string>();
         try
         {
+            var processCreation = GetCreationTimeUtc(processId);
+            var cacheKey = (processId, processCreation?.Ticks ?? 0);
+            if (processCreation is not null)
+            {
+                lock (CacheSync)
+                {
+                    if (Cache.TryGetValue(cacheKey, out var cached) && DateTime.UtcNow - cached.At < CacheLifetime)
+                        return cached.Names;
+                }
+            }
             var processes = Snapshot();
             if (processes.Count == 0) return Array.Empty<string>();
             var result = new List<string>();
             var visited = new HashSet<int>();
             var childPid = processId;
-            var childCreation = GetCreationTimeUtc(childPid);
+            var childCreation = processCreation;
             for (var depth = 0; depth < 16; depth++)
             {
                 if (!processes.TryGetValue(childPid, out var child)) break;
@@ -79,7 +96,21 @@ public static class ProcessTreeInspector
                 childPid = parentPid;
                 childCreation = parentCreation;
             }
-            return result;
+            var names = result.ToArray();
+            if (processCreation is not null && names.Length > 0)
+            {
+                lock (CacheSync)
+                {
+                    if (Cache.Count >= 256)
+                    {
+                        foreach (var stale in Cache.Where(p => DateTime.UtcNow - p.Value.At >= CacheLifetime).Select(p => p.Key).ToList())
+                            Cache.Remove(stale);
+                        if (Cache.Count >= 256) Cache.Clear();
+                    }
+                    Cache[cacheKey] = new CachedChain(DateTime.UtcNow, names);
+                }
+            }
+            return names;
         }
         catch
         {
@@ -129,6 +160,7 @@ public static class ProcessTreeInspector
     }
 
     private sealed record ProcessEntry(int ParentPid, string Name);
+    private sealed record CachedChain(DateTime At, string[] Names);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PROCESSENTRY32

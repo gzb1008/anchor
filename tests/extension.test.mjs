@@ -95,7 +95,7 @@ async function startServer() {
         return;
       }
       if (req.method === 'GET' && req.url === '/api/health') {
-        sendJson(200, { ok: true, version: '0.12.1', ticketsRemaining: 2 });
+        sendJson(200, { ok: true, version: '0.12.2', ticketsRemaining: 2 });
         return;
       }
       const protectedPath = req.url === '/api/rules' || req.url === '/api/site/heartbeat' || req.url === '/api/unlock/page';
@@ -444,6 +444,24 @@ test('idle and unfocused windows still check for blocks but never accrue time; l
   }
 });
 
+test('a focused tab playing audio (long video) keeps counting while the system is idle', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server, {
+      tab: { id: 7, url: 'https://www.youtube.com/watch?v=long', audible: true },
+    });
+    bg.state.idle = 'idle';
+    await bg.tick();
+    assert.deepEqual(server.state.heartbeats, [{ domain: 'www.youtube.com', seconds: 0 }]);
+    bg.state.now += 5000;
+    await bg.tick();
+    assert.equal(server.state.heartbeats.length, 2);
+    assert.equal(server.state.heartbeats[1].seconds, 5);
+  } finally {
+    await server.close();
+  }
+});
+
 test('ticks are throttled and rules are refreshed after a minute', async () => {
   const server = await startServer();
   try {
@@ -761,6 +779,25 @@ test('a browser without a pairing secret sends no protected requests', async () 
     assert.equal(server.state.requests.length, 0);
     assert.equal(server.state.authFailures, 0);
     assert.equal(bg.updates.length, 0);
+  } finally {
+    await server.close();
+  }
+});
+
+test('a browser without a pairing secret still fails closed for cached enabled rules', async () => {
+  const server = await startServer();
+  try {
+    const bg = loadBackground(server, {
+      storage: {
+        anchorClientId: '',
+        anchorClientSecret: '',
+        anchorRules: [{ domain: 'youtube.com', displayName: 'YouTube', enabled: true, dailyLimitMinutes: 1 }],
+      },
+    });
+    await bg.tick();
+    assert.equal(server.state.requests.length, 0, 'an unpaired extension must not send protected requests');
+    assert.equal(bg.updates.length, 1);
+    assert.equal(new URL(bg.updates[0].url).pathname, '/offline.html');
   } finally {
     await server.close();
   }

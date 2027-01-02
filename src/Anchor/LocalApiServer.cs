@@ -199,7 +199,7 @@ public sealed class LocalApiServer : IDisposable
                 {
                     await WriteJsonAsync(stream, 200, new
                     {
-                        ok = true, name = "anchor", version = "0.12.1",
+                        ok = true, name = "anchor", version = "0.12.2",
                         ticketsRemaining = _service.TicketsRemaining, now = _service.Now,
                     }, origin, token);
                     return;
@@ -229,7 +229,7 @@ public sealed class LocalApiServer : IDisposable
                     Volatile.Write(ref _lastExtensionSeenTicksUtc, DateTime.UtcNow.Ticks);
                     await WriteJsonAsync(stream, 200, new
                     {
-                        success = true, clientId = paired!.Id, name = paired.Name, version = "0.12.1",
+                        success = true, clientId = paired!.Id, name = paired.Name, version = "0.12.2",
                     }, origin, token, pairingSecret: pairSecret);
                     return;
                 }
@@ -272,7 +272,7 @@ public sealed class LocalApiServer : IDisposable
                         .ToList();
                     await WriteJsonAsync(stream, 200, new
                     {
-                        name = "anchor", version = "0.12.1", now = _service.Now,
+                        name = "anchor", version = "0.12.2", now = _service.Now,
                         ticketsRemaining = _service.TicketsRemaining,
                         unlockWaitSeconds = cfg.UnlockWaitSeconds,
                         unlockDurationMinutes = cfg.UnlockDurationMinutes,

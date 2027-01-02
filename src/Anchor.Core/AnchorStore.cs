@@ -265,12 +265,25 @@ public sealed class AnchorStore
         }
     }
 
-    public void SaveUsage(DailyUsage usage)
+    public bool SaveUsage(DailyUsage usage)
     {
-        if (_usageWriteBlocked.Contains(usage.Date)) return;
+        if (_usageWriteBlocked.Contains(usage.Date))
+        {
+            // A read error at startup must not permanently suppress writes for the rest of the day.
+            // Keep refusing only while the existing main file is still unreadable.
+            var path = Paths.UsageFile(usage.Date);
+            if (File.Exists(path))
+            {
+                try { _ = ReadAllTextWithRetry(path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            }
+            _usageWriteBlocked.Remove(usage.Date);
+        }
         var json = JsonSerializer.Serialize(usage, JsonOptions);
-        WriteAtomic(Paths.UsageFile(usage.Date), json);
+        try { WriteAtomic(Paths.UsageFile(usage.Date), json); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         try { WriteAtomic(Paths.UsageBackupFile(usage.Date), json); } catch { /* main file is already safely written */ }
+        return true;
     }
 
     /// <summary>Dates that have a real usage-YYYY-MM-DD.json file (corrupt backups and other files are ignored).</summary>

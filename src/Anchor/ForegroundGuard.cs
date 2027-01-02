@@ -54,8 +54,9 @@ public sealed class ForegroundGuard : IDisposable
 
             var info = ForegroundInspector.Capture();
             if (info is null) return;
-            // Our own dashboard / overlay is never counted or judged as a blocked app.
-            if (info.ProcessName.Equals("Anchor.exe", StringComparison.OrdinalIgnoreCase)) return;
+            // Our own dashboard / overlay is never counted or judged as a blocked app. Compare the
+            // actual process id, not the file name: any unrelated program can be named Anchor.exe.
+            if (info.Pid == Environment.ProcessId) return;
 
             var idleSeconds = ForegroundInspector.GetIdleSeconds();
             var idleThreshold = _service.ProcessIdleThresholdSeconds;
